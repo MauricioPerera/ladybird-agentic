@@ -3741,7 +3741,9 @@ Messages::WebContentClient::DidRequestStorageUsageResponse WebContentPage::did_r
     auto canonical_key = canonical_storage_key(environment_id);
     if (!canonical_key.has_value())
         return 0;
-    return client().session().storage_jar->usage(*canonical_key);
+    auto usage = client().session().storage_jar->usage(*canonical_key);
+    usage += IndexedDBRegistry::the().usage(client().session(), *canonical_key);
+    return usage;
 }
 
 void WebContentPage::did_post_broadcast_channel_message(Web::HTML::PostedBroadcastChannelMessage message)

@@ -92,6 +92,7 @@ set(SOURCES
     Skills/SkillStore.cpp
     Skills/SkillTypes.cpp
     IndexedDBRegistry.cpp
+    IndexedDBStore.cpp
     StorageAreaRegistry.cpp
     StorageJar.cpp
     SystemProbeClient.cpp
