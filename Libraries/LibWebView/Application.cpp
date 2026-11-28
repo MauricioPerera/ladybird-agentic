@@ -670,7 +670,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     });
     args_parser.add_option(mcp_token, "Authentication token for the embedded MCP server", "mcp-token", 0, "token");
     args_parser.add_option(mcp_upload_dir, "Restrict MCP upload_file tool to files inside this directory", "mcp-upload-dir", 0, "directory");
-    args_parser.add_option(mcp_allow_extension_install, "Allow installing unpacked extensions via the MCP server", "mcp-allow-extension-install", 0);
+    args_parser.add_option(mcp_allow_extension_install, "Allow registering and enabling unpacked extensions via the MCP server with native approval", "mcp-allow-extension-install", 0);
     args_parser.add_option(mcp_allow_skill_write, "Allow creating, editing, or deleting Agent Skills via the MCP server", "mcp-allow-skill-write", 0);
     args_parser.add_option(mcp_vault_passphrase, "Passphrase for decrypting/encrypting the blind Credential Vault (alternative to OS keychain / LADYBIRD_VAULT_PASSPHRASE)", "mcp-vault-passphrase", 0, "passphrase");
     args_parser.add_option(mcp_allowed_containers_arg, "Comma-separated list of tab container IDs that MCP may open or access", "mcp-allowed-containers", 0, "containers");
@@ -684,7 +684,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     args_parser.add_option(mcp_webmcp_only, "Restrict MCP server to WebMCP-only privacy mode (blocks DOM reads, screenshots, eval_js, navigation, console/network logs; allows only list_tabs, get_active_tab, list_page_tools, call_page_tool)", "mcp-webmcp-only", 0);
     args_parser.add_option(mcp_disable_screenshots, "Disable MCP take_screenshot tool and flow screenshot steps for visual prompt-injection hardening", "mcp-disable-screenshots", 0);
     args_parser.add_option(mcp_redact_screenshot_media, "Automatically redact untrusted visual media (<img>, <video>, <canvas>, <svg>, CSS backgrounds) during MCP screenshots", "mcp-redact-screenshot-media", 0);
-    args_parser.add_option(mcp_auto_approve, "Auto-approve sensitive MCP actions (uploads, blind logins, consequential WebMCP tools, egress decisions, extension installs) without UI prompt in --headless mode only (ignored with GUI)", "mcp-auto-approve", 0);
+    args_parser.add_option(mcp_auto_approve, "Auto-approve sensitive MCP actions (uploads, blind logins, consequential WebMCP tools, egress decisions, extension installs and enabling) without UI prompt in --headless mode only (ignored with GUI)", "mcp-auto-approve", 0);
     args_parser.add_option(mcp_max_tabs, "Maximum concurrent MCP-accessible tabs allowed (default: 16)", "mcp-max-tabs", 0, "count");
     args_parser.add_option(app_manifest_path, "Launch Ladybird in App Mode using the specified ladybird-app.json manifest", "app-manifest", 0, "path");
     args_parser.add_option(app_dir_path, "Launch Ladybird in App Mode serving a local web app directory", "app-dir", 0, "directory");
@@ -12157,8 +12157,8 @@ void Application::install_unpacked_extension(String path, MCP::OnToolCallComplet
         return;
     }
 
-    auto summary = MUST(String::formatted("Install unpacked extension from {}", path));
-    auto details = path;
+    auto summary = MUST(String::formatted("Register disabled unpacked extension from {}", path));
+    auto details = MUST(String::formatted("Ladybird will validate and register this local extension, but it will remain disabled until you separately review and approve enabling it.\n\nPath: {}", path));
     request_mcp_user_approval_any_view("install_extension"_string, move(summary), move(details), [this, path = move(path), on_complete = move(on_complete)](bool approved) mutable {
         if (m_mcp_paused) {
             on_complete(mcp_error_result("MCP automation is currently paused by the user"sv));
@@ -12169,7 +12169,7 @@ void Application::install_unpacked_extension(String path, MCP::OnToolCallComplet
             return;
         }
         (void)extension_manager();
-        auto installed = extension_store().install_unpacked(path.to_byte_string());
+        auto installed = extension_store().install_unpacked(path.to_byte_string(), ExtensionInstallState::Disabled);
         if (installed.is_error()) {
             on_complete(mcp_error_result(MUST(String::formatted("Failed to install unpacked extension: {}", installed.error()))));
             return;
@@ -12177,6 +12177,7 @@ void Application::install_unpacked_extension(String path, MCP::OnToolCallComplet
         auto refreshed = extension_store().get_extension(installed.value().manifest.id).value_or(installed.release_value());
         JsonObject result;
         result.set("installed"sv, true);
+        result.set("requires_enable_approval"sv, true);
         result.set("extension"sv, serialize_extension(refreshed));
         on_complete(mcp_ok_json(JsonValue { move(result) }));
     });
@@ -12185,16 +12186,59 @@ void Application::install_unpacked_extension(String path, MCP::OnToolCallComplet
 void Application::set_extension_enabled(String extension_id, bool enabled, MCP::OnToolCallComplete on_complete)
 {
     (void)extension_manager();
-    auto updated = extension_store().set_enabled(extension_id, enabled);
-    if (updated.is_error()) {
-        on_complete(mcp_error_result(MUST(String::formatted("Failed updating extension: {}", updated.error()))));
+    auto existing = extension_store().get_extension(extension_id);
+    if (!existing.has_value()) {
+        on_complete(mcp_error_result("Failed updating extension: Extension not found"sv));
         return;
     }
-    auto refreshed = extension_store().get_extension(extension_id).value_or(updated.release_value());
-    JsonObject result;
-    result.set("updated"sv, true);
-    result.set("extension"sv, serialize_extension(refreshed));
-    on_complete(mcp_ok_json(JsonValue { move(result) }));
+
+    auto update_enabled_state = [this](String const& id, bool new_enabled, MCP::OnToolCallComplete callback) {
+        auto updated = extension_store().set_enabled(id, new_enabled);
+        if (updated.is_error()) {
+            callback(mcp_error_result(MUST(String::formatted("Failed updating extension: {}", updated.error()))));
+            return;
+        }
+        auto refreshed = extension_store().get_extension(id).value_or(updated.release_value());
+        JsonObject result;
+        result.set("updated"sv, true);
+        result.set("extension"sv, serialize_extension(refreshed));
+        callback(mcp_ok_json(JsonValue { move(result) }));
+    };
+
+    if (!enabled || existing->enabled) {
+        update_enabled_state(extension_id, enabled, move(on_complete));
+        return;
+    }
+
+    if (!m_browser_options.mcp_allow_extension_install) {
+        on_complete(mcp_error_result("Enabling extensions via MCP is disabled by default for security. Enable via about:extensions or launch Ladybird with --mcp-allow-extension-install"sv));
+        return;
+    }
+    if (m_mcp_paused) {
+        on_complete(mcp_error_result("MCP automation is currently paused by the user"sv));
+        return;
+    }
+
+    auto expected_updated_at_ms = existing->updated_at_ms;
+    auto review = JsonValue { serialize_extension(*existing) }.serialized();
+    auto summary = MUST(String::formatted("Enable extension '{}' globally, including matching tabs without MCP access", existing->manifest.name));
+    auto details = MUST(String::formatted("Review this extension's permissions and matching origins before enabling it:\n\n{}\n\nEnabling runs its scripts automatically in matching normal tabs, including tabs where MCP access is blocked.", review));
+    request_mcp_user_approval_any_view("enable_extension"_string, move(summary), move(details), [this, extension_id = move(extension_id), expected_updated_at_ms, expected_review = move(review), update_enabled_state = move(update_enabled_state), on_complete = move(on_complete)](bool approved) mutable {
+        if (m_mcp_paused) {
+            on_complete(mcp_error_result("MCP automation is currently paused by the user"sv));
+            return;
+        }
+        if (!approved) {
+            on_complete(mcp_error_result("Extension enabling rejected by user (or no interactive approval UI available)"sv));
+            return;
+        }
+        auto current = extension_store().get_extension(extension_id);
+        if (!current.has_value() || current->updated_at_ms != expected_updated_at_ms || current->enabled || JsonValue { serialize_extension(*current) }.serialized() != expected_review) {
+            on_complete(mcp_error_result("Extension changed while enable approval was pending; review it again before enabling"sv));
+            return;
+        }
+        update_enabled_state(extension_id, true, move(on_complete));
+    });
 }
 
 void Application::reload_extension(String extension_id, MCP::OnToolCallComplete on_complete)
