@@ -86,6 +86,7 @@ Optional<NavigationLoader::ResponseDocument> NavigationLoader::response_document
         auto origin = *result().inline_content_origin;
         return ResponseDocument {
             .is_inline_content = true,
+            .web_ui_host = {},
             .coop_enforcement_result = { .url = URL::about_error(), .origin = origin, .opener_policy = {} },
             .response_url = URL::about_error(),
             .request_current_url = {},
@@ -508,13 +509,13 @@ void NavigationLoader::read_web_ui_page_for_response()
     m_result->redirected_url.clear();
     if (navigation_params->request.has_value())
         navigation_params->request->url_list = { m_requested_url };
-    navigation_params->response = Web::HTML::NavigationResponseDescriptor {
-        .url_list = { m_requested_url },
-        .status = 200,
-        .status_message = "OK"sv,
-        .headers = { { "Content-Type"sv, "text/html; charset=UTF-8"sv } },
-        .body = resource.value()->clone_data(),
-    };
+    Web::HTML::NavigationResponseDescriptor response {};
+    response.url_list = { m_requested_url };
+    response.status = 200;
+    response.status_message = "OK"sv;
+    response.headers = { { "Content-Type"sv, "text/html; charset=UTF-8"sv } };
+    response.body = resource.value()->clone_data();
+    navigation_params->response = move(response);
     m_web_ui_response_is_trusted = true;
     did_acquire(true);
 }

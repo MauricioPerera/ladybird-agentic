@@ -1212,6 +1212,7 @@ void CanonicalNavigable::did_create_populated_document_with_an_origin_of_its_own
 
     NavigationLoader::ResponseDocument response_document {
         .is_inline_content = is_inline_content,
+        .web_ui_host = {},
         .coop_enforcement_result = { .url = url, .origin = origin, .opener_policy = {} },
         .response_url = url,
         .request_current_url = {},
