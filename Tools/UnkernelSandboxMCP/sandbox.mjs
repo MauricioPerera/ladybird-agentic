@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { createKernel, defaultCacheDir, fetchDistro, MemoryFs } from "unkernel/node";
+import { createKernel, defaultCacheDir, fetchDistro, FsError, MemoryFs, nodeFs, openDisk } from "unkernel/node";
 
 const ARTIFACT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const DEFAULT_EXEC_TIMEOUT_MS = 15_000;
@@ -60,8 +61,18 @@ function validateLadybirdMcpUrl(rawUrl) {
 function extensionForArtifact(mimeType, kind) {
   const baseMime = String(mimeType || "").split(";")[0].trim().toLowerCase();
   if (baseMime === "image/png" || kind === "screenshot") return ".png";
+  if (baseMime === "image/jpeg") return ".jpg";
+  if (baseMime === "image/webp") return ".webp";
+  if (baseMime === "image/svg+xml") return ".svg";
   if (baseMime === "text/markdown" || kind === "markdown") return ".md";
   if (baseMime === "application/json" || kind === "webmcp_tool") return ".json";
+  if (baseMime === "text/csv") return ".csv";
+  if (baseMime === "application/zip") return ".zip";
+  if (baseMime === "application/pdf") return ".pdf";
+  if (baseMime === "application/gzip") return ".gz";
+  if (baseMime === "application/x-tar") return ".tar";
+  if (baseMime === "application/xml" || baseMime === "text/xml") return ".xml";
+  if (baseMime === "text/html") return ".html";
   if (baseMime === "text/plain" || kind === "text") return ".txt";
   return ".bin";
 }
@@ -82,6 +93,95 @@ function truncateUtf8OrBytes(bytes, maxBytes) {
   };
 }
 
+function validateInputDir(rawDir) {
+  if (!rawDir || !String(rawDir).trim()) return null;
+  const resolved = fs.realpathSync(String(rawDir).trim());
+  const st = fs.statSync(resolved);
+  if (!st.isDirectory()) {
+    throw new Error(`UNKERNEL_INPUT_DIR '${resolved}' is not a directory`);
+  }
+  const parsedRoot = path.parse(resolved).root;
+  if (resolved.toLowerCase() === parsedRoot.toLowerCase()) {
+    throw new Error(`UNKERNEL_INPUT_DIR cannot be a filesystem root (${resolved})`);
+  }
+  const homeDir = fs.realpathSync(os.homedir());
+  if (resolved.toLowerCase() === homeDir.toLowerCase()) {
+    throw new Error("UNKERNEL_INPUT_DIR cannot be the user's home root directory");
+  }
+  const normLower = resolved.replace(/\\/g, "/").toLowerCase();
+  const forbiddenFragments = [
+    "/.ssh",
+    "/.gnupg",
+    "/.aws",
+    "/.kube",
+    "/.azure",
+    "/appdata/",
+    "/ladybird/profiles",
+    "/program files",
+    "/programdata",
+  ];
+  if (
+    normLower === "c:/windows" ||
+    normLower.startsWith("c:/windows/") ||
+    forbiddenFragments.some((frag) => normLower.includes(frag))
+  ) {
+    throw new Error(`UNKERNEL_INPUT_DIR refuses sensitive/system path: ${resolved}`);
+  }
+  return resolved;
+}
+
+function wrapReadOnlyInputFs(innerFs) {
+  const rejectRo = () => {
+    throw new FsError("EROFS", "/mnt/input is mounted read-only");
+  };
+  return {
+    async getattr(p) {
+      const attr = await innerFs.getattr(p);
+      if (attr.type === "symlink") {
+        throw new FsError("EACCES", "Symlinks are disabled in /mnt/input");
+      }
+      return {
+        ...attr,
+        mode: attr.type === "dir" ? 0o555 : 0o444,
+      };
+    },
+    async readdir(p) {
+      const entries = await innerFs.readdir(p);
+      return entries.filter((e) => e.type !== "symlink" && !e.name.startsWith("."));
+    },
+    async readlink() {
+      throw new FsError("EACCES", "Symlinks are disabled in /mnt/input");
+    },
+    async open(p, flags) {
+      if (flags && (flags.write || flags.truncate)) {
+        rejectRo();
+      }
+      const attr = await innerFs.getattr(p);
+      if (attr.type !== "file") {
+        throw new FsError("EACCES", "Only regular files may be opened in /mnt/input");
+      }
+      return await innerFs.open(p, { ...flags, read: true, write: false, truncate: false });
+    },
+    create: rejectRo,
+    mkdir: rejectRo,
+    symlink: rejectRo,
+    remove: rejectRo,
+    rename: rejectRo,
+    setattr: rejectRo,
+    statfs: () => innerFs.statfs(),
+  };
+}
+
+function validateDataDisk(rawPath) {
+  if (!rawPath || !String(rawPath).trim()) return null;
+  const resolved = fs.realpathSync(String(rawPath).trim());
+  const st = fs.statSync(resolved);
+  if (!st.isFile()) {
+    throw new Error(`UNKERNEL_DATA_DISK '${resolved}' is not a regular file`);
+  }
+  return resolved;
+}
+
 export class UnkernelSandbox {
   constructor() {
     this.distroName = (process.env.UNKERNEL_DISTRO || "base").trim().toLowerCase();
@@ -89,6 +189,8 @@ export class UnkernelSandbox {
       throw new Error(`Unsupported UNKERNEL_DISTRO '${this.distroName}' (expected base, alpine, or debian)`);
     }
     this.allowDistroDownload = process.env.UNKERNEL_ALLOW_DISTRO_DOWNLOAD === "1";
+    this.inputDir = validateInputDir(process.env.UNKERNEL_INPUT_DIR);
+    this.dataDiskPath = validateDataDisk(process.env.UNKERNEL_DATA_DISK);
     const defaultMem = this.distroName === "base" ? 256 : 512;
     this.memoryMiB = clampInt(
       process.env.UNKERNEL_MEM_MIB ? Number.parseInt(process.env.UNKERNEL_MEM_MIB, 10) : defaultMem,
@@ -97,6 +199,7 @@ export class UnkernelSandbox {
       2048,
     );
     this.vm = null;
+    this.activeDisk = null;
     this.bootPromise = null;
     this.bootMs = null;
     this.artifactsFs = new MemoryFs();
@@ -142,26 +245,51 @@ export class UnkernelSandbox {
     this.bootPromise = (async () => {
       const started = Date.now();
       const distro = await this.resolveDistroSpec();
-      // Airgap + host isolation: NEVER pass `net` and NEVER mount `nodeFs()`.
+      const mounts = {
+        "/mnt/artifacts": { fs: this.artifactsFs, readOnly: true },
+        "/mnt/out": { fs: this.outFs, readOnly: false },
+      };
+      if (this.inputDir) {
+        mounts["/mnt/input"] = { fs: wrapReadOnlyInputFs(nodeFs(this.inputDir)), readOnly: true };
+      }
+      const disks = [];
+      let openedDisk = null;
+      if (this.dataDiskPath) {
+        // Attach pre-provisioned ext4 image in snapshot (in-memory CoW) mode so host file never mutates.
+        openedDisk = await openDisk(this.dataDiskPath, { snapshot: true });
+        disks.push(openedDisk);
+      }
+      // Airgap invariant: NEVER pass `net`.
       const vm = await createKernel({
         distro,
+        disks: disks.length > 0 ? disks : undefined,
         memoryMiB: this.memoryMiB,
-        mounts: {
-          "/mnt/artifacts": { fs: this.artifactsFs, readOnly: true },
-          "/mnt/out": { fs: this.outFs, readOnly: false },
-        },
+        mounts,
       });
       this.vm = vm;
+      this.activeDisk = openedDisk;
       this.bootMs = Date.now() - started;
       vm.exited
         .then(() => {
           if (this.vm === vm) {
             this.vm = null;
           }
+          if (openedDisk) {
+            try {
+              openedDisk.close();
+            } catch {}
+            if (this.activeDisk === openedDisk) this.activeDisk = null;
+          }
         })
         .catch(() => {
           if (this.vm === vm) {
             this.vm = null;
+          }
+          if (openedDisk) {
+            try {
+              openedDisk.close();
+            } catch {}
+            if (this.activeDisk === openedDisk) this.activeDisk = null;
           }
         });
       return vm;
@@ -208,6 +336,19 @@ export class UnkernelSandbox {
     return results;
   }
 
+  listInputFiles() {
+    if (!this.inputDir) return [];
+    const results = [];
+    for (const entry of fs.readdirSync(this.inputDir, { withFileTypes: true })) {
+      if (entry.name.startsWith(".")) continue;
+      if (entry.isFile()) {
+        const st = fs.statSync(path.join(this.inputDir, entry.name));
+        results.push({ path: entry.name, size: st.size });
+      }
+    }
+    return results;
+  }
+
   status() {
     return {
       running: Boolean(this.vm),
@@ -216,7 +357,10 @@ export class UnkernelSandbox {
       memory_mib: this.memoryMiB,
       boot_ms: this.bootMs,
       network_enabled: false,
-      host_fs_enabled: false,
+      host_fs_enabled: Boolean(this.inputDir),
+      input_mount: this.inputDir ? "/mnt/input (read-only)" : null,
+      input_files: this.listInputFiles(),
+      data_disk_configured: Boolean(this.dataDiskPath),
       artifacts_mount: "/mnt/artifacts (read-only MemoryFs)",
       out_mount: "/mnt/out (read-write MemoryFs)",
       mounted_artifacts: Array.from(this.mountedArtifacts.values()),
@@ -443,13 +587,22 @@ export class UnkernelSandbox {
 
   async reset() {
     const currentVm = this.vm;
+    const disk = this.activeDisk;
     this.vm = null;
+    this.activeDisk = null;
     this.bootMs = null;
     if (currentVm) {
       try {
         await currentVm.stop({ code: 0, reason: "sandbox_reset" });
       } catch {
         // Ignore if already exited
+      }
+    }
+    if (disk) {
+      try {
+        disk.close();
+      } catch {
+        // Ignore if already closed
       }
     }
     this.artifactsFs = new MemoryFs();
