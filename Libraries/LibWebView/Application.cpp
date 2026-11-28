@@ -5567,7 +5567,9 @@ static bool is_view_mcp_eligible(ViewImplementation const& view, bool require_mc
         return false;
     if (!mcp_container_is_allowed_by_policy(view.container_id(), policy))
         return false;
-    if (enforce_domain_policy && mcp_validate_url_against_policy(view.url(), policy).is_error())
+    if (enforce_domain_policy
+        && !(Application::is_initialized() && Application::the().is_mcp_artifact_preview_url(view.url()))
+        && mcp_validate_url_against_policy(view.url(), policy).is_error())
         return false;
     return true;
 }
@@ -14566,6 +14568,16 @@ void Application::stop_mcp_artifact_preview_server()
         m_mcp_preview_server->on_ready_to_accept = {};
         m_mcp_preview_server.clear();
     }
+}
+
+bool Application::is_mcp_artifact_preview_url(URL::URL const& url) const
+{
+    if (!m_mcp_preview_port.has_value())
+        return false;
+    return url.scheme() == "http"sv
+        && url.port() == *m_mcp_preview_port
+        && url.serialized_host() == "127.0.0.1"sv
+        && url.serialize_path().starts_with("/preview/"sv);
 }
 
 void Application::handle_mcp_artifact_preview_client()

@@ -518,6 +518,7 @@ public:
     u64 start_automation_download_wait(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete);
     void cancel_automation_download_wait(u64 wait_id);
     void capture_automation_download_artifact(u64 download_id, Optional<String> label, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete);
+    bool is_mcp_artifact_preview_url(URL::URL const&) const;
     ByteString effective_upload_directory() const;
     bool upload_directory_overridden_by_cli() const;
     ErrorOr<void> open_upload_directory() const;
