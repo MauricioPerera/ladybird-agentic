@@ -32,6 +32,7 @@ jobs:
     outputs:
       packages-cache-key: ${{ steps.release-checksums.outputs.cache-key }}
       manifest-digest: ${{ steps.release-checksums.outputs.manifest-digest }}
+      source-sha: ${{ steps.source-commit.outputs.sha }}
 
     steps:
       - name: Validate release version input
@@ -53,6 +54,22 @@ jobs:
           df -h /
 
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify checked-out source commit
+        id: source-commit
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.sha }}
+        run: |
+          actual_source_sha="$(git rev-parse HEAD)"
+          if [[ "$actual_source_sha" != "$EXPECTED_SOURCE_SHA" ]]; then
+            echo "Checked out $actual_source_sha instead of expected source commit $EXPECTED_SOURCE_SHA" >&2
+            exit 1
+          fi
+          echo "sha=$actual_source_sha" >> "$GITHUB_OUTPUT"
 
       - name: Test Linux release publishing
         run: python3 -B Meta/test_publish_linux_release.py
@@ -250,6 +267,9 @@ jobs:
   publish-release:
     name: Publish Ubuntu 24.04 Release
     needs: build-ubuntu-2404-x86_64
+    if: >-
+      github.ref_protected &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -257,7 +277,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ needs.build-ubuntu-2404-x86_64.outputs.source-sha }}
           persist-credentials: false
+
+      - name: Verify release source commit
+        shell: bash
+        env:
+          BUILD_SOURCE_SHA: ${{ needs.build-ubuntu-2404-x86_64.outputs.source-sha }}
+          EVENT_SOURCE_SHA: ${{ github.sha }}
+        run: |
+          checked_out_sha="$(git rev-parse HEAD)"
+          if [[ ! "$BUILD_SOURCE_SHA" =~ ^[a-f0-9]{40}$ \
+                || "$BUILD_SOURCE_SHA" != "$EVENT_SOURCE_SHA" \
+                || "$checked_out_sha" != "$EVENT_SOURCE_SHA" ]]; then
+            echo "Build, event, and checked-out source commits do not match" >&2
+            exit 1
+          fi
 
       - name: Restore Linux packages for publication
         id: release-packages
