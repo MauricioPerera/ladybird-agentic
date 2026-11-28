@@ -187,6 +187,7 @@ TEST_CASE(response_browsing_context_is_activated_only_at_commit)
     auto destination_url = URL::Parser::basic_parse("https://ladybird.org/"sv).release_value();
     auto destination_document = traversable.create_and_initialize_a_document({
         .is_inline_content = false,
+        .web_ui_host = {},
         .coop_enforcement_result = {
             .needs_a_browsing_context_group_switch = true,
             .url = destination_url,
@@ -241,6 +242,7 @@ TEST_CASE(child_navigation_under_a_document_that_switched_groups_uses_its_group)
     auto destination_url = URL::Parser::basic_parse("https://ladybird.org/"sv).release_value();
     auto destination_document = traversable.create_and_initialize_a_document({
         .is_inline_content = false,
+        .web_ui_host = {},
         .coop_enforcement_result = {
             .needs_a_browsing_context_group_switch = true,
             .url = destination_url,
@@ -280,6 +282,7 @@ TEST_CASE(child_navigation_under_a_document_that_switched_groups_uses_its_group)
     auto frame_url = URL::Parser::basic_parse("https://example.org/"sv).release_value();
     auto document = frame.create_and_initialize_a_document({
         .is_inline_content = false,
+        .web_ui_host = {},
         .coop_enforcement_result = {
             .needs_a_browsing_context_group_switch = false,
             .url = frame_url,
@@ -454,6 +457,7 @@ static NonnullRefPtr<WebView::CanonicalDocument> navigate_to_a_new_group(WebView
     opener_policy.value = coop_value;
     auto document = traversable.create_and_initialize_a_document({
         .is_inline_content = false,
+        .web_ui_host = {},
         .coop_enforcement_result = {
             .needs_a_browsing_context_group_switch = true,
             .url = destination_url,
