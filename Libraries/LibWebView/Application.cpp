@@ -3563,7 +3563,11 @@ ErrorOr<int> Application::execute()
             if (is_headless_mcp) {
                 if (m_browser_options.urls.size() > 1)
                     return Error::from_string_literal("Headless mode currently only supports at most one URL");
-                auto initial_url = m_browser_options.urls.is_empty() ? URL::about_blank() : m_browser_options.urls.first();
+                // sanitize_urls() supplies the browser's new-tab page when the command line omits a URL.
+                bool has_requested_url = !m_browser_options.raw_urls.is_empty() || m_browser_options.app_mode.has_value();
+                auto initial_url = has_requested_url && !m_browser_options.urls.is_empty()
+                    ? m_browser_options.urls.first()
+                    : URL::about_blank();
                 auto effective_initial_container = view->container_id().is_empty() ? "agent"_string : view->container_id();
                 auto initial_mode = m_browser_options.mcp_webmcp_only
                     ? MCPAccessMode::WebMCPOnly
