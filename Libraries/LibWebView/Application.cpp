@@ -8011,6 +8011,156 @@ void Application::find_elements(u64 tab_id, String selector, String strategy, MC
 }
 
 static constexpr size_t max_mcp_buffered_events = 200;
+static constexpr size_t max_mcp_console_text_size = 16 * KiB;
+static constexpr size_t max_mcp_console_location_size = 4 * KiB;
+static constexpr size_t max_mcp_console_buffer_size = 1 * MiB;
+
+// Append as much valid UTF-8 as fits, marking a truncated value when possible.
+static bool append_mcp_console_text(StringBuilder& builder, StringView text, size_t maximum_size)
+{
+    if (builder.length() >= maximum_size)
+        return text.is_empty();
+    if (text.length() <= maximum_size - builder.length()) {
+        builder.append(text);
+        return true;
+    }
+
+    auto remaining = maximum_size - builder.length();
+    constexpr auto ellipsis = "..."sv;
+    auto ellipsis_size = min(remaining, ellipsis.length());
+    auto prefix_size = remaining - ellipsis_size;
+    Utf8View utf8_text { text };
+    for (auto iterator = utf8_text.begin(); !iterator.done(); ++iterator) {
+        auto code_point = *iterator;
+        size_t code_point_size = 4;
+        if (code_point <= 0x7f)
+            code_point_size = 1;
+        else if (code_point <= 0x7ff)
+            code_point_size = 2;
+        else if (code_point <= 0xffff)
+            code_point_size = 3;
+        if (code_point_size > prefix_size)
+            break;
+        builder.append_code_point(code_point);
+        prefix_size -= code_point_size;
+    }
+    builder.append(ellipsis.substring_view(0, ellipsis_size));
+    return false;
+}
+
+static Optional<size_t> mcp_console_json_escaped_size(StringView string, size_t maximum_size)
+{
+    size_t size = 0;
+    for (auto byte : string.bytes()) {
+        size_t escaped_size = 1;
+        switch (byte) {
+        case '\b':
+        case '\n':
+        case '\t':
+        case '"':
+        case '\\':
+            escaped_size = 2;
+            break;
+        default:
+            if (byte <= 0x1f)
+                escaped_size = 6;
+            break;
+        }
+        if (escaped_size > maximum_size - size)
+            return {};
+        size += escaped_size;
+    }
+    return size;
+}
+
+// Determine whether serialization fits before asking JsonValue to allocate or append the complete representation.
+static Optional<size_t> mcp_console_json_size(JsonValue const& value, size_t maximum_size)
+{
+    size_t size = 0;
+
+    auto add_size = [&](size_t additional_size) {
+        if (additional_size > maximum_size - size)
+            return false;
+        size += additional_size;
+        return true;
+    };
+
+    if (value.is_string()) {
+        if (!add_size(2))
+            return {};
+        auto escaped_size = mcp_console_json_escaped_size(value.as_string(), maximum_size - size);
+        if (!escaped_size.has_value() || !add_size(*escaped_size))
+            return {};
+    } else if (value.is_array()) {
+        if (!add_size(2))
+            return {};
+        bool fits = true;
+        bool first = true;
+        value.as_array().for_each([&](JsonValue const& item) {
+            if (!fits)
+                return;
+            if (!first && !add_size(1)) {
+                fits = false;
+                return;
+            }
+            first = false;
+            auto item_size = mcp_console_json_size(item, maximum_size - size);
+            if (!item_size.has_value() || !add_size(*item_size))
+                fits = false;
+        });
+        if (!fits)
+            return {};
+    } else if (value.is_object()) {
+        if (!add_size(2))
+            return {};
+        bool fits = true;
+        bool first = true;
+        value.as_object().for_each_member([&](String const& name, JsonValue const& member) {
+            if (!fits)
+                return;
+            if (!first && !add_size(1)) {
+                fits = false;
+                return;
+            }
+            first = false;
+            if (!add_size(3)) {
+                fits = false;
+                return;
+            }
+            auto name_size = mcp_console_json_escaped_size(name, maximum_size - size);
+            if (!name_size.has_value() || !add_size(*name_size)) {
+                fits = false;
+                return;
+            }
+            auto member_size = mcp_console_json_size(member, maximum_size - size);
+            if (!member_size.has_value() || !add_size(*member_size))
+                fits = false;
+        });
+        if (!fits)
+            return {};
+    } else {
+        auto serialized = value.serialized();
+        if (!add_size(serialized.bytes().size()))
+            return {};
+    }
+
+    return size;
+}
+
+static Optional<String> mcp_console_location(Optional<StackFrame> const& frame)
+{
+    if (!frame.has_value() || !frame->file.has_value())
+        return {};
+
+    StringBuilder location;
+    if (append_mcp_console_text(location, *frame->file, max_mcp_console_location_size)) {
+        append_mcp_console_text(location, ":"sv, max_mcp_console_location_size);
+        append_mcp_console_text(location, String::number(frame->line.value_or(0)), max_mcp_console_location_size);
+        append_mcp_console_text(location, ":"sv, max_mcp_console_location_size);
+        append_mcp_console_text(location, String::number(frame->column.value_or(0)), max_mcp_console_location_size);
+    }
+    return MUST(location.to_string());
+}
 
 static StringView mcp_console_level_name(JS::ConsoleLogLevel level)
 {
@@ -8054,8 +8204,6 @@ static StringView mcp_console_level_name(JS::ConsoleLogLevel level)
 void Application::record_mcp_console_output(u64 view_id, ConsoleOutput const& output)
 {
     auto& entries = m_mcp_console_logs.ensure(view_id, [] { return Vector<MCPConsoleEntry> {}; });
-    while (entries.size() >= max_mcp_buffered_events)
-        entries.take_first();
 
     MCPConsoleEntry entry;
     entry.timestamp_ms = output.timestamp.milliseconds_since_epoch();
@@ -8067,38 +8215,70 @@ void Application::record_mcp_console_output(u64 view_id, ConsoleOutput const& ou
             entry.level = String::from_utf8_without_validation(mcp_console_level_name(log.level).bytes());
             StringBuilder text;
             for (size_t i = 0; i < log.arguments.size(); ++i) {
-                if (i > 0)
-                    text.append(' ');
+                if (i > 0 && !append_mcp_console_text(text, " "sv, max_mcp_console_text_size))
+                    break;
                 auto const& arg = log.arguments[i];
-                if (arg.is_string())
-                    text.append(arg.as_string());
-                else
-                    text.append(arg.serialized());
+                if (arg.is_string()) {
+                    if (!append_mcp_console_text(text, arg.as_string(), max_mcp_console_text_size))
+                        break;
+                    continue;
+                }
+
+                auto remaining = max_mcp_console_text_size - text.length();
+                auto serialized_size = mcp_console_json_size(arg, remaining);
+                if (serialized_size.has_value()) {
+                    arg.serialize(text);
+                } else if (!append_mcp_console_text(text, "[value omitted]"sv, max_mcp_console_text_size)) {
+                    break;
+                }
             }
             entry.text = MUST(text.to_string());
-            if (log.location.has_value() && log.location->file.has_value())
-                entry.location = MUST(String::formatted("{}:{}:{}", *log.location->file, log.location->line.value_or(0), log.location->column.value_or(0)));
+            entry.location = mcp_console_location(log.location);
         },
         [&](ConsoleError const& err) {
             entry.kind = "exception"_string;
             entry.level = "error"_string;
-            entry.text = MUST(String::formatted("{}: {}", err.name, err.message));
-            if (!err.trace.is_empty() && err.trace.first().file.has_value())
-                entry.location = MUST(String::formatted("{}:{}:{}", *err.trace.first().file, err.trace.first().line.value_or(0), err.trace.first().column.value_or(0)));
+            StringBuilder text;
+            if (append_mcp_console_text(text, err.name, max_mcp_console_text_size)
+                && append_mcp_console_text(text, ": "sv, max_mcp_console_text_size))
+                append_mcp_console_text(text, err.message, max_mcp_console_text_size);
+            entry.text = MUST(text.to_string());
+            if (!err.trace.is_empty())
+                entry.location = mcp_console_location(err.trace.first());
         },
         [&](ConsoleTrace const& trace) {
             entry.kind = "trace"_string;
             entry.level = "trace"_string;
-            entry.text = trace.label;
-            if (!trace.stack.is_empty() && trace.stack.first().file.has_value())
-                entry.location = MUST(String::formatted("{}:{}:{}", *trace.stack.first().file, trace.stack.first().line.value_or(0), trace.stack.first().column.value_or(0)));
+            StringBuilder text;
+            append_mcp_console_text(text, trace.label, max_mcp_console_text_size);
+            entry.text = MUST(text.to_string());
+            if (!trace.stack.is_empty())
+                entry.location = mcp_console_location(trace.stack.first());
         },
         [&](ConsoleGroupEnd const&) {
             should_store = false;
         });
 
-    if (should_store)
-        entries.append(move(entry));
+    if (!should_store)
+        return;
+
+    auto entry_size = [](MCPConsoleEntry const& entry) {
+        return sizeof(MCPConsoleEntry) + entry.kind.bytes().size() + entry.level.bytes().size() + entry.text.bytes().size()
+            + entry.location.map([](String const& location) { return location.bytes().size(); }).value_or(0);
+    };
+    auto new_entry_size = entry_size(entry);
+    if (new_entry_size > max_mcp_console_buffer_size)
+        return;
+    size_t buffered_size = 0;
+    for (auto const& buffered_entry : entries)
+        buffered_size += entry_size(buffered_entry);
+
+    while (!entries.is_empty()
+        && (entries.size() >= max_mcp_buffered_events || buffered_size > max_mcp_console_buffer_size - new_entry_size)) {
+        buffered_size -= entry_size(entries.first());
+        entries.take_first();
+    }
+    entries.append(move(entry));
 }
 
 void Application::record_mcp_network_request_started(u64 view_id, u64 request_id, URL::URL const& url, ByteString const& method, Optional<String> const& initiator_type)
