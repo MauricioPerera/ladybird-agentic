@@ -11854,15 +11854,21 @@ void Application::take_screenshot(u64 tab_id, bool redact_media, MCP::OnToolCall
         return;
     }
 
-    auto restore_media = [this, tab_id]() {
+    auto redaction_marker = generate_mcp_boundary_nonce();
+    auto restore_media = [this, tab_id, redaction_marker]() {
         if (!Application::is_initialized())
             return;
         auto cleanup_js = R"JS(
+const marker = String(arguments[0] || '');
 const removeFromRoot = (root, seen = new Set()) => {
   if (!root || seen.has(root) || typeof root.querySelector !== 'function') return;
   seen.add(root);
-  const st = root.querySelector('#__ladybird_mcp_redact_media');
-  if (st && st.parentNode) st.parentNode.removeChild(st);
+  const styles = root.querySelectorAll('style[data-ladybird-mcp-redact-media]');
+  for (let i = 0; i < styles.length; i++) {
+    const st = styles[i];
+    if (st.getAttribute('data-ladybird-mcp-redact-media') === marker && st.parentNode)
+      st.parentNode.removeChild(st);
+  }
   const all = root.querySelectorAll('*');
   for (let i = 0; i < all.length; i++) {
     if (all[i].shadowRoot) removeFromRoot(all[i].shadowRoot, seen);
@@ -11876,22 +11882,27 @@ return { restored: true };
 )JS"_string;
         JsonObject cleanup_payload;
         cleanup_payload.set("script"sv, move(cleanup_js));
-        cleanup_payload.set("args"sv, JsonArray {});
+        JsonArray cleanup_args;
+        cleanup_args.must_append(redaction_marker);
+        cleanup_payload.set("args"sv, move(cleanup_args));
         enqueue_mcp_webdriver_command(tab_id, "execute_script"_string, move(cleanup_payload), {}, [](Web::WebDriver::Response) { });
     };
 
     auto redact_js = R"JS(
 const done = arguments[arguments.length - 1];
+const marker = String(arguments[0] || '');
 const cssText = 'img, picture, video, canvas, svg, object, embed, input[type="image"], iframe, frame { visibility: hidden !important; } * { background-image: none !important; border-image: none !important; list-style-image: none !important; mask-image: none !important; -webkit-mask-image: none !important; } *::before, *::after { content: none !important; background-image: none !important; }';
+const installedStyles = [];
 const injectIntoRoot = (root, ownerDoc, seen = new Set()) => {
   if (!root || seen.has(root)) return;
   seen.add(root);
   const target = (root === ownerDoc) ? (ownerDoc.head || ownerDoc.documentElement) : root;
-  if (target && typeof root.querySelector === 'function' && !root.querySelector('#__ladybird_mcp_redact_media')) {
+  if (target) {
     const st = ownerDoc.createElement('style');
-    st.id = '__ladybird_mcp_redact_media';
+    st.setAttribute('data-ladybird-mcp-redact-media', marker);
     st.textContent = cssText;
     target.appendChild(st);
+    installedStyles.push(st);
   }
   if (typeof root.querySelectorAll === 'function') {
     const all = root.querySelectorAll('*');
@@ -11908,7 +11919,18 @@ let finished = false;
 const finish = () => {
   if (finished) return;
   finished = true;
-  done({ redacted: true });
+  let redacted = marker.length > 0 && installedStyles.length > 0;
+  for (let i = 0; redacted && i < installedStyles.length; i++) {
+    const st = installedStyles[i];
+    redacted = st.isConnected
+      && st.getAttribute('data-ladybird-mcp-redact-media') === marker
+      && !st.hasAttribute('media')
+      && st.textContent === cssText
+      && st.sheet
+      && !st.sheet.disabled
+      && st.sheet.cssRules.length === 3;
+  }
+  done({ redacted, marker, installed: installedStyles.length });
 };
 if (typeof requestAnimationFrame === 'function') {
   requestAnimationFrame(() => requestAnimationFrame(finish));
@@ -11917,12 +11939,27 @@ setTimeout(finish, 120);
 )JS"_string;
     JsonObject redact_payload;
     redact_payload.set("script"sv, move(redact_js));
-    redact_payload.set("args"sv, JsonArray {});
+    JsonArray redact_args;
+    redact_args.must_append(redaction_marker);
+    redact_payload.set("args"sv, move(redact_args));
 
-    enqueue_mcp_webdriver_command(tab_id, "execute_async_script"_string, move(redact_payload), {}, [this, tab_id, restore_media = move(restore_media), build_screenshot_result = move(build_screenshot_result), on_complete = move(on_complete)](Web::WebDriver::Response redact_resp) mutable {
+    enqueue_mcp_webdriver_command(tab_id, "execute_async_script"_string, move(redact_payload), {}, [this, tab_id, redaction_marker = move(redaction_marker), restore_media = move(restore_media), build_screenshot_result = move(build_screenshot_result), on_complete = move(on_complete)](Web::WebDriver::Response redact_resp) mutable {
         if (redact_resp.is_error()) {
             restore_media();
             on_complete(mcp_error_result("Failed to redact media before screenshot; refusing unredacted capture"sv));
+            return;
+        }
+        if (!redact_resp.value().is_object()) {
+            restore_media();
+            on_complete(mcp_error_result("Failed to verify media redaction before screenshot; refusing unredacted capture"sv));
+            return;
+        }
+        auto const& redaction_result = redact_resp.value().as_object();
+        if (!redaction_result.get_bool("redacted"sv).value_or(false)
+            || redaction_result.get_string("marker"sv).value_or(String {}) != redaction_marker
+            || redaction_result.get_u64("installed"sv).value_or(0) == 0) {
+            restore_media();
+            on_complete(mcp_error_result("Failed to verify media redaction before screenshot; refusing unredacted capture"sv));
             return;
         }
         enqueue_mcp_webdriver_command(tab_id, "take_screenshot"_string, JsonValue {}, {}, [restore_media = move(restore_media), build_screenshot_result = move(build_screenshot_result), on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
