@@ -34,6 +34,7 @@ import {
   TRANSFORM_FRAME_CSP,
   TRANSFORM_FRAME_SANDBOX,
 } from '../src/lib/sandbox.js';
+import { buildTransformWorkerSource } from '../src/lib/transform-worker.js';
 import { createSecretStore, redactSecrets, stripSecretsFromExport } from '../src/lib/secrets.js';
 import { parseCronExpression, matchesCron, nextCronRuns, cronSlotKey } from '../src/lib/cron.js';
 import { normalizeRecordedEvents } from '../src/lib/recorder.js';
@@ -301,6 +302,11 @@ await test('Sandbox isolates globals, contains constructor escapes, and terminat
   assert.equal(TRANSFORM_FRAME_SANDBOX, 'allow-scripts');
   assert.ok(!TRANSFORM_FRAME_SANDBOX.includes('allow-same-origin'));
   assert.match(TRANSFORM_FRAME_CSP, /connect-src 'none'/);
+  assert.ok(!TRANSFORM_FRAME_CSP.includes('unsafe-eval'));
+  assert.ok(!buildTransformWorkerSource('return input;').includes('AsyncFunction'));
+
+  const scriptTagLiteral = await runSandboxedTransform("return '</script>';", {});
+  assert.equal(scriptTagLiteral, '</script>');
 
   const leakCheck = await runSandboxedTransform(
     'return { hasBridge: typeof ladybirdApp, hasFetch: typeof fetch, hasProcess: typeof process };',

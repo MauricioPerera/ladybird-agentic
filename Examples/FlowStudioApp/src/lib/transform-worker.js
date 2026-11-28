@@ -3,39 +3,46 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-// This source is instantiated only by the opaque-origin frame in sandbox.js.
-// Keeping it as data prevents callers from accidentally creating a same-origin
-// worker and treating identifier shadowing as a security boundary.
-export const TRANSFORM_WORKER_SOURCE = String.raw`
-'use strict';
+// These fragments are assembled into a per-run blob: Worker only inside the
+// opaque-origin frame in sandbox.js, avoiding AsyncFunction/'unsafe-eval'.
+export const TRANSFORM_WORKER_PREFIX = `'use strict';
+
+const __post = self.postMessage.bind(self);
+const __run = async function (
+  input,
+  outputs,
+  vars,
+  fetch,
+  XMLHttpRequest,
+  WebSocket,
+  EventSource,
+  importScripts,
+  self,
+  globalThis,
+  navigator,
+  indexedDB,
+  caches,
+  Worker,
+  SharedWorker,
+  BroadcastChannel
+) {
+  'use strict';
+`;
+
+export const TRANSFORM_WORKER_SUFFIX = `
+};
 
 self.onmessage = async (event) => {
-  const { code, input, outputs, vars } = event.data || {};
+  const { input, outputs, vars } = event.data || {};
   try {
-    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-    const fn = new AsyncFunction(
-      'input',
-      'outputs',
-      'vars',
-      'fetch',
-      'XMLHttpRequest',
-      'WebSocket',
-      'EventSource',
-      'importScripts',
-      'self',
-      'globalThis',
-      'navigator',
-      'indexedDB',
-      'caches',
-      'Worker',
-      'SharedWorker',
-      'BroadcastChannel',
-      '"use strict";\n' + String(code || 'return input;')
-    );
-    const result = await fn(input, outputs, vars);
-    self.postMessage({ ok: true, result });
+    const result = await __run(input, outputs, vars);
+    __post({ ok: true, result });
   } catch (error) {
-    self.postMessage({ ok: false, error: error?.message || String(error) });
+    __post({ ok: false, error: error?.message || String(error) });
   }
 };
 `;
+
+export function buildTransformWorkerSource(code) {
+  return `${TRANSFORM_WORKER_PREFIX}${String(code || 'return input;')}${TRANSFORM_WORKER_SUFFIX}`;
+}

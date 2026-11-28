@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-import { TRANSFORM_WORKER_SOURCE } from './transform-worker.js';
+import { TRANSFORM_WORKER_PREFIX, TRANSFORM_WORKER_SUFFIX } from './transform-worker.js';
 
 const isNodeRuntime = typeof process !== 'undefined' && Boolean(process.versions?.node) && typeof Worker !== 'function';
 
@@ -74,12 +74,14 @@ try {
 
 function buildTransformFrameDocument() {
   const escapedCsp = TRANSFORM_FRAME_CSP.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
-  const workerSource = JSON.stringify(TRANSFORM_WORKER_SOURCE).replaceAll('<', '\\u003c');
+  const workerPrefix = JSON.stringify(TRANSFORM_WORKER_PREFIX).replaceAll('<', '\\u003c');
+  const workerSuffix = JSON.stringify(TRANSFORM_WORKER_SUFFIX).replaceAll('<', '\\u003c');
   return `<!doctype html>
 <meta http-equiv="Content-Security-Policy" content="${escapedCsp}">
 <script>
 'use strict';
-const workerSource = ${workerSource};
+const workerPrefix = ${workerPrefix};
+const workerSuffix = ${workerSuffix};
 let worker = null;
 
 addEventListener('message', (event) => {
@@ -87,42 +89,50 @@ addEventListener('message', (event) => {
   const request = event.data;
   if (!request || request.type !== 'ladybird-transform-run') return;
 
+  let finished = false;
+  const finishWorker = (payload) => {
+    if (finished) return;
+    finished = true;
+    try { worker?.terminate(); } catch {}
+    parent.postMessage(payload, '*');
+  };
+
   let workerUrl = null;
   try {
-    workerUrl = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
+    const sourceParts = [workerPrefix, String(request.code || 'return input;'), workerSuffix];
+    workerUrl = URL.createObjectURL(new Blob(sourceParts, { type: 'text/javascript' }));
     worker = new Worker(workerUrl);
     URL.revokeObjectURL(workerUrl);
   } catch (error) {
     if (workerUrl) URL.revokeObjectURL(workerUrl);
-    parent.postMessage({
+    finishWorker({
       type: 'ladybird-transform-result',
       id: request.id,
       ok: false,
       error: error?.message || String(error),
-    }, '*');
+    });
     return;
   }
 
   worker.onmessage = (workerEvent) => {
     const reply = workerEvent.data || {};
-    parent.postMessage({
+    finishWorker({
       type: 'ladybird-transform-result',
       id: request.id,
       ok: reply.ok === true,
       result: reply.ok === true ? reply.result : undefined,
       error: reply.ok === true ? undefined : (reply.error || 'Transform failed in sandbox'),
-    }, '*');
+    });
   };
   worker.onerror = (workerEvent) => {
-    parent.postMessage({
+    finishWorker({
       type: 'ladybird-transform-result',
       id: request.id,
       ok: false,
       error: workerEvent?.message || 'Transform worker failed',
-    }, '*');
+    });
   };
   worker.postMessage({
-    code: String(request.code || 'return input;'),
     input: request.input,
     outputs: request.outputs,
     vars: request.vars,
