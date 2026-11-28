@@ -32,9 +32,22 @@ def sanitize_app_id(raw: str) -> str:
     return slug
 
 
+def normalize_storage_source(source_kind: str, canonical_source: str) -> str:
+    if sys.platform == "win32" and source_kind == "local":
+        normalized = canonical_source
+        if normalized.startswith(("\\\\?\\", "//?/")):
+            normalized = normalized[4:]
+        normalized = normalized.replace("\\", "/")
+        while len(normalized) > 1 and normalized.endswith("/") and not (len(normalized) == 3 and normalized[1] == ":"):
+            normalized = normalized[:-1]
+        return re.sub(r"[A-Z]", lambda match: match.group(0).lower(), normalized)
+    return canonical_source
+
+
 def source_bound_storage_id(app_id: str, source_kind: str, canonical_source: str) -> str:
     prefix = f"ladybird-app-storage:v1:{source_kind}:".encode("ascii")
-    encoded_source = os.fsencode(canonical_source) if source_kind == "local" else canonical_source.encode("utf-8")
+    normalized_source = normalize_storage_source(source_kind, canonical_source)
+    encoded_source = os.fsencode(normalized_source) if source_kind == "local" else normalized_source.encode("utf-8")
     source = prefix + encoded_source
     source_digest = hashlib.sha256(source).hexdigest()[:32]
     return f"{app_id[:31]}-{source_digest}"

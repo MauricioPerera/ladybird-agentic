@@ -59,10 +59,23 @@ def instance_data_dir() -> Path:
     return base / "Ladybird"
 
 
+def normalize_local_storage_source(canonical_source: str) -> str:
+    if sys.platform == "win32":
+        normalized = canonical_source
+        if normalized.startswith(("\\\\?\\", "//?/")):
+            normalized = normalized[4:]
+        normalized = normalized.replace("\\", "/")
+        while len(normalized) > 1 and normalized.endswith("/") and not (len(normalized) == 3 and normalized[1] == ":"):
+            normalized = normalized[:-1]
+        return re.sub(r"[A-Z]", lambda match: match.group(0).lower(), normalized)
+    return canonical_source
+
+
 def clean_test_account(app_root: Path, account_id: str) -> None:
     manifest = json.loads((app_root / "ladybird-app.json").read_text(encoding="utf-8"))
     app_id = manifest["id"]
-    source = b"ladybird-app-storage:v1:local:" + os.fsencode(app_root.resolve(strict=True))
+    canonical_root = normalize_local_storage_source(str(app_root.resolve(strict=True)))
+    source = b"ladybird-app-storage:v1:local:" + os.fsencode(canonical_root)
     storage_id = f"{app_id[:31]}-{hashlib.sha256(source).hexdigest()[:32]}"
     bases = [instance_data_dir()]
     if sys.platform == "win32" and os.environ.get("APPDATA"):

@@ -207,6 +207,15 @@ TEST_CASE(app_manifest_storage_identity_is_bound_to_canonical_source)
     EXPECT_NE(
         WebView::AppManifest::profile_name_for_account(first.storage_id, "work"sv),
         WebView::AppManifest::profile_name_for_account(colliding.storage_id, "work"sv));
+
+#if defined(AK_OS_WINDOWS)
+    auto backslash_path = MUST(MUST(String::from_byte_string(first_path)).replace("/"sv, "\\"sv, ReplaceMode::All));
+    auto upper_path = backslash_path.to_ascii_uppercase();
+    auto loaded_backslash = TRY_OR_FAIL(WebView::AppManifest::load_from_file(backslash_path.to_byte_string()));
+    auto loaded_upper = TRY_OR_FAIL(WebView::AppManifest::load_from_file(upper_path.to_byte_string()));
+    EXPECT_EQ(loaded_backslash.storage_id, first.storage_id);
+    EXPECT_EQ(loaded_upper.storage_id, first.storage_id);
+#endif
 }
 
 TEST_CASE(app_mode_server_assets_auth_and_fs_jail)

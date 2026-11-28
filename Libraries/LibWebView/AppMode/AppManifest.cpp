@@ -27,9 +27,36 @@ constexpr int MAX_WINDOW_HEIGHT = 4320;
 constexpr int MIN_BOUND_WIDTH = 160;
 constexpr int MIN_BOUND_HEIGHT = 160;
 
+ByteString normalize_storage_source(StringView source_kind, StringView canonical_source)
+{
+#if defined(AK_OS_WINDOWS)
+    if (source_kind == "local"sv) {
+        if (canonical_source.starts_with(R"(\\?\)"sv) || canonical_source.starts_with("//?/"sv))
+            canonical_source = canonical_source.substring_view(4);
+
+        StringBuilder builder;
+        for (auto ch : canonical_source) {
+            if (ch == '\\')
+                ch = '/';
+            else if (ch >= 'A' && ch <= 'Z')
+                ch = static_cast<char>(ch - 'A' + 'a');
+            builder.append(ch);
+        }
+        auto normalized = builder.to_byte_string();
+        while (normalized.length() > 1 && normalized.ends_with('/') && !(normalized.length() == 3 && normalized[1] == ':'))
+            normalized = normalized.substring(0, normalized.length() - 1);
+        return normalized;
+    }
+#else
+    (void)source_kind;
+#endif
+    return ByteString { canonical_source };
+}
+
 String source_bound_storage_id(StringView app_id, StringView source_kind, StringView canonical_source)
 {
-    auto source = ByteString::formatted("ladybird-app-storage:v1:{}:{}", source_kind, canonical_source);
+    auto normalized_source = normalize_storage_source(source_kind, canonical_source);
+    auto source = ByteString::formatted("ladybird-app-storage:v1:{}:{}", source_kind, normalized_source);
     auto digest = Crypto::Hash::digest(Crypto::Hash::HashKind::SHA256, source.bytes());
     auto app_id_prefix = app_id.substring_view(0, min(app_id.length(), 31uz));
     return MUST(String::formatted("{}-{}", app_id_prefix, encode_hex(digest.bytes().slice(0, 16))));
