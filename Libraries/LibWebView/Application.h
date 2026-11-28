@@ -1040,6 +1040,7 @@ private:
         AK_ALLOC_WITH_KMALLOC;
         Vector<PendingMCPContentCommand> queued;
         Optional<u64> in_flight_command_id;
+        bool in_flight_requires_mcp_permission { true };
         Function<void(Web::WebDriver::Response)> in_flight_callback;
         RefPtr<Core::Timer> in_flight_timer;
     };

@@ -50,6 +50,7 @@ public:
     bool cancel_run(StringView run_id);
     void cancel_mcp_runs(StringView reason = "Paused"sv);
     void cancel_all_runs(StringView reason = "Cancelled"sv);
+    void did_revoke_mcp_access_for_view(u64 view_id);
     void did_close_view(u64 view_id);
 
 private:

@@ -5628,8 +5628,13 @@ static bool is_view_mcp_eligible(ViewImplementation const& view, bool require_mc
         return false;
     if (!mcp_container_is_allowed_by_policy(view.container_id(), policy))
         return false;
+    auto const* application = Application::is_initialized() ? &Application::the() : nullptr;
+    bool is_same_origin_effective = view.mcp_access_mode() == MCPAccessMode::SameOrigin
+        || (application && application->effective_tab_capabilities(view).pin_origin);
+    if (is_same_origin_effective && !mcp_url_is_within_same_origin_boundary(view.url(), view.mcp_pinned_origin()))
+        return false;
     if (enforce_domain_policy
-        && !(Application::is_initialized() && Application::the().is_mcp_artifact_preview_url(view.url()))
+        && !(application && application->is_mcp_artifact_preview_url(view.url()))
         && mcp_validate_url_against_policy(view.url(), policy).is_error())
         return false;
     return true;
@@ -6525,6 +6530,10 @@ void Application::did_revoke_mcp_access_for_view(u64 view_id)
 {
     clear_mcp_network_intercept_rules_for_view(view_id);
     fail_mcp_requests_for_view(view_id, mcp_denied_message);
+    if (m_flow_runner)
+        m_flow_runner->did_revoke_mcp_access_for_view(view_id);
+    if (m_app_flow_runner)
+        m_app_flow_runner->did_revoke_mcp_access_for_view(view_id);
     clear_view_mcp_secret_taint(view_id);
     m_mcp_console_logs.remove(view_id);
     m_mcp_network_requests.remove(view_id);
@@ -6702,6 +6711,7 @@ void Application::dispatch_next_mcp_content_command(u64 view_id)
 
         auto command_id = m_next_mcp_command_id++;
         queue.in_flight_command_id = command_id;
+        queue.in_flight_requires_mcp_permission = command.require_mcp_permission;
         queue.in_flight_callback = move(command.on_complete);
         m_mcp_command_to_view.set(command_id, view_id);
 
@@ -6750,6 +6760,9 @@ bool Application::did_complete_mcp_content_command(u64 command_id, Web::WebDrive
         queue.in_flight_timer.clear();
     }
     queue.in_flight_command_id.clear();
+
+    if (!find_automation_view(*view_id, queue.in_flight_requires_mcp_permission).has_value())
+        response = Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, String::from_utf8_without_validation(mcp_denied_message.bytes()));
 
     if (auto callback = move(queue.in_flight_callback))
         callback(move(response));
