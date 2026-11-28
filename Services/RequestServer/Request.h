@@ -243,6 +243,7 @@ private:
     void continue_after_dns_lookup();
     void set_curl_resolve_list(Optional<ByteString> host_entry);
     StringView connect_host() const;
+    void authorize_network_access(RefPtr<DNS::LookupResult const>, bool proxy_resolves_hostnames);
     void reset_for_retry();
     void update_alternative_services();
     bool should_retry_without_alternative_service(int curl_result_code) const;
@@ -304,6 +305,7 @@ private:
     Requests::RequestTimingInfo acquire_timing_info() const;
 
     Requests::NetworkUsage m_performance_origin;
+    bool m_private_network_access_restricted { false };
     u64 m_performance_generation { 0 };
     u64 m_sampled_download_bytes { 0 };
     u64 m_sampled_upload_bytes { 0 };
