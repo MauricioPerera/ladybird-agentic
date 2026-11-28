@@ -3829,3 +3829,110 @@ TEST_CASE(mcp_artifact_reference_resolution)
     auto near_limit = WebView::mcp_resolve_artifact_references(JsonValue { two_refs }, huge_resolver, overflow_ids, 16, 20);
     EXPECT(near_limit.is_error());
 }
+
+TEST_CASE(mcp_capability_lattice_monotonicity)
+{
+    auto full = WebView::mcp_capabilities_for_mode_name("full"sv);
+    auto ro = WebView::mcp_capabilities_for_mode_name("read_only"sv);
+    auto so = WebView::mcp_capabilities_for_mode_name("same_origin"sv);
+    auto webmcp = WebView::mcp_capabilities_for_mode_name("webmcp_only"sv);
+    auto blocked = WebView::mcp_capabilities_for_mode_name("blocked"sv);
+    auto unknown = WebView::mcp_capabilities_for_mode_name("superuser"sv);
+
+    EXPECT(blocked.is_blocked());
+    EXPECT(unknown.is_blocked());
+    EXPECT_EQ(WebView::mcp_capability_set_mode_name(blocked), "blocked"sv);
+    EXPECT_EQ(WebView::mcp_capability_set_mode_name(unknown), "blocked"sv);
+
+    auto ro_webmcp = ro.intersect(webmcp);
+    EXPECT(!ro_webmcp.is_blocked());
+    EXPECT(ro_webmcp.has(WebView::MCPCapability::ReadMetadata));
+    EXPECT(ro_webmcp.has(WebView::MCPCapability::ReadWebMCP));
+    EXPECT(!ro_webmcp.has(WebView::MCPCapability::ReadDOM));
+    EXPECT(!ro_webmcp.has(WebView::MCPCapability::MutateDOM));
+    EXPECT(!ro_webmcp.has(WebView::MCPCapability::CallWebMCP));
+    EXPECT_EQ(WebView::mcp_capability_set_mode_name(ro_webmcp), "webmcp_read_only"sv);
+    EXPECT_EQ(ro_webmcp, webmcp.intersect(ro));
+
+    EXPECT(full.intersect(blocked).is_blocked());
+    EXPECT(blocked.intersect(full).is_blocked());
+
+    auto so_webmcp = so.intersect(webmcp);
+    EXPECT(so_webmcp.pin_origin);
+    EXPECT(so_webmcp.has(WebView::MCPCapability::ReadMetadata));
+    EXPECT(so_webmcp.has(WebView::MCPCapability::ReadWebMCP));
+    EXPECT(so_webmcp.has(WebView::MCPCapability::CallWebMCP));
+    EXPECT(!so_webmcp.has(WebView::MCPCapability::ReadDOM));
+
+    auto so_ro = so.intersect(ro);
+    EXPECT(so_ro.pin_origin);
+    EXPECT(so_ro.has(WebView::MCPCapability::ReadDOM));
+    EXPECT(!so_ro.has(WebView::MCPCapability::MutateDOM));
+    EXPECT_EQ(WebView::mcp_capability_set_mode_name(so_ro), "read_only"sv);
+
+    // Full mode bitmask checks + webmcp_only intersection with disable_webmcp must fail closed to blocked
+    EXPECT(full.has(WebView::MCPCapability::EvalJS));
+    EXPECT(full.has(WebView::MCPCapability::Navigate));
+    EXPECT(full.has(WebView::MCPCapability::ReadMetadata));
+    auto webmcp_disabled = webmcp;
+    webmcp_disabled.allowed &= ~(WebView::MCPCapability::ReadWebMCP | WebView::MCPCapability::CallWebMCP);
+    EXPECT(webmcp_disabled.is_blocked());
+    EXPECT_EQ(WebView::mcp_capability_set_mode_name(webmcp_disabled), "blocked"sv);
+}
+
+TEST_CASE(mcp_container_ephemeral_allowlist)
+{
+    WebView::MCPSecurityPolicy agent_only_policy;
+    agent_only_policy.allowed_containers = { "agent"_string };
+    EXPECT(WebView::mcp_container_is_allowed_by_policy("agent"_string, agent_only_policy));
+    EXPECT(WebView::mcp_container_is_allowed_by_policy("agent-ephemeral-123"_string, agent_only_policy));
+    EXPECT(!WebView::mcp_container_is_allowed_by_policy("work"_string, agent_only_policy));
+    auto resolved_ephem = WebView::mcp_resolve_container_against_policy("agent-ephemeral-123"_string, agent_only_policy);
+    EXPECT(!resolved_ephem.is_error());
+    EXPECT_EQ(resolved_ephem.value(), "agent-ephemeral-123"sv);
+
+    WebView::MCPSecurityPolicy work_only_policy;
+    work_only_policy.allowed_containers = { "work"_string };
+    EXPECT(!WebView::mcp_container_is_allowed_by_policy("agent-ephemeral-123"_string, work_only_policy));
+    EXPECT(WebView::mcp_container_is_allowed_by_policy("work"_string, work_only_policy));
+
+    agent_only_policy.container_policies.set("agent"_string, "blocked"_string);
+    EXPECT(!WebView::mcp_container_is_allowed_by_policy("agent-ephemeral-123"_string, agent_only_policy));
+}
+
+TEST_CASE(mcp_resolve_artifact_handle_references)
+{
+    JsonObject req;
+    req.set("doc"sv, "$artifact:art-text"_string);
+    req.set("bin"sv, "$artifact_handle:art-png"_string);
+    req.set("tag"sv, "plain"_string);
+
+    Vector<String> resolved_ids;
+    Vector<String> handle_ids;
+    Function<ErrorOr<JsonValue>(StringView, bool)> resolver = [&](StringView id, bool is_handle) -> ErrorOr<JsonValue> {
+        if (id == "art-text"sv && !is_handle)
+            return JsonValue { "# Summary"_string };
+        if (id == "art-png"sv && is_handle) {
+            JsonObject h;
+            h.set("artifact_id"sv, "art-png"_string);
+            h.set("url"sv, "/__ladybird_artifacts/art-png"_string);
+            return JsonValue { move(h) };
+        }
+        return Error::from_string_literal("Not found");
+    };
+
+    auto resolved = MUST(WebView::mcp_resolve_artifact_references_ex(JsonValue { req }, resolver, resolved_ids, handle_ids));
+    EXPECT(resolved.is_object());
+    EXPECT_EQ(resolved.as_object().get_string("doc"sv).value(), "# Summary"sv);
+    EXPECT_EQ(resolved.as_object().get_object("bin"sv)->get_string("url"sv).value(), "/__ladybird_artifacts/art-png"sv);
+    EXPECT_EQ(resolved.as_object().get_string("tag"sv).value(), "plain"sv);
+    EXPECT_EQ(resolved_ids.size(), 2uz);
+    EXPECT_EQ(handle_ids.size(), 1uz);
+    EXPECT_EQ(handle_ids[0], "art-png"sv);
+
+    JsonObject empty_handle;
+    empty_handle.set("bin"sv, "$artifact_handle:"_string);
+    Vector<String> empty_res;
+    Vector<String> empty_h;
+    EXPECT(WebView::mcp_resolve_artifact_references_ex(JsonValue { empty_handle }, resolver, empty_res, empty_h).is_error());
+}

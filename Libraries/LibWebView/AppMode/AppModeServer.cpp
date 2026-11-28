@@ -1085,6 +1085,72 @@ private:
         send_raw_http_response(200, content_type, body_buf.bytes(), send_body, "Accept-Ranges: bytes\r\n"sv, static_cast<size_t>(total_size));
     }
 
+    static bool is_valid_app_artifact_id(StringView id)
+    {
+        if (id.is_empty() || id.length() > 64)
+            return false;
+        for (auto ch : id) {
+            if (!is_ascii_alphanumeric(ch) && ch != '-' && ch != '_')
+                return false;
+        }
+        return true;
+    }
+
+    void handle_artifact_get(HTTP::HttpRequest const& request, StringView path_only, bool send_body)
+    {
+        if (count_headers(request, "X-Ladybird-App-Token"sv) > 1 || count_headers(request, "Origin"sv) > 1) {
+            send_ipc_error(400, "Bad Request: Duplicate auth or Origin header"sv);
+            return;
+        }
+        auto header_token = find_header(request, "X-Ladybird-App-Token"sv);
+        if (!header_token.has_value() || !constant_time_equals(header_token->trim_whitespace().bytes(), m_server->session_token().bytes())) {
+            send_ipc_error(403, "Forbidden: Invalid app artifact token"sv);
+            return;
+        }
+
+        if (auto sec_fetch_site = find_header(request, "Sec-Fetch-Site"sv); sec_fetch_site.has_value()) {
+            auto trimmed = sec_fetch_site->trim_whitespace();
+            if (!trimmed.equals_ignoring_ascii_case("same-origin"sv) && !trimmed.equals_ignoring_ascii_case("none"sv)) {
+                send_ipc_error(403, "Forbidden: Cross-site access to app artifact denied"sv);
+                return;
+            }
+        }
+        auto expected_origin = m_server->origin();
+        if (auto origin = find_header(request, "Origin"sv); origin.has_value() && !constant_time_equals(origin->trim_whitespace().bytes(), expected_origin.bytes())) {
+            send_ipc_error(403, "Forbidden: Origin mismatch on app artifact"sv);
+            return;
+        }
+        if (auto referer = find_header(request, "Referer"sv); referer.has_value()) {
+            if (auto parsed_ref = URL::Parser::basic_parse(*referer); !parsed_ref.has_value() || parsed_ref->origin().is_opaque() || parsed_ref->origin().serialize() != expected_origin) {
+                send_ipc_error(403, "Forbidden: Cross-origin Referer on app artifact"sv);
+                return;
+            }
+        }
+
+        auto decoded_id = URL::percent_decode(path_only.substring_view("/__ladybird_artifacts/"sv.length()));
+        auto id_sv = StringView { decoded_id.bytes() };
+        if (!is_valid_app_artifact_id(id_sv)) {
+            send_ipc_error(400, "Invalid app artifact ID"sv);
+            return;
+        }
+        if (!m_server->m_on_artifact_read) {
+            send_ipc_error(404, "App artifact delivery unavailable"sv);
+            return;
+        }
+        auto payload = m_server->m_on_artifact_read(id_sv);
+        if (!payload.has_value()) {
+            send_ipc_error(404, "Artifact not found or not granted to this app"sv);
+            return;
+        }
+
+        auto extra_headers = ByteString::formatted(
+            "X-Ladybird-Artifact-Id: {}\r\nX-Ladybird-Artifact-SHA256: {}\r\n",
+            payload->id,
+            payload->sha256);
+        auto content_type = payload->mime_type.is_empty() ? "application/octet-stream"_string : payload->mime_type;
+        send_raw_http_response(200, content_type, payload->bytes.bytes(), send_body, extra_headers, payload->bytes.size());
+    }
+
     void handle_http_request(HTTP::HttpRequest const& request)
     {
         if (!m_server) {
@@ -1135,6 +1201,10 @@ private:
         bool send_body = (request.method() == HTTP::HttpRequest::Method::GET);
         if (path_only.starts_with("/__ladybird_fs/"sv)) {
             handle_binary_fs_get(request, path_only, send_body);
+            return;
+        }
+        if (path_only.starts_with("/__ladybird_artifacts/"sv)) {
+            handle_artifact_get(request, path_only, send_body);
             return;
         }
         if (path_only == "/__ladybird_bridge.js"sv) {
@@ -2725,6 +2795,19 @@ private:
             return;
         }
 
+        if (*command == "artifacts.list"sv) {
+            JsonArray arr;
+            if (m_server->m_on_artifact_list) {
+                for (auto& item : m_server->m_on_artifact_list())
+                    arr.must_append(JsonValue { move(item) });
+            }
+            JsonObject result;
+            result.set("count"sv, static_cast<u64>(arr.size()));
+            result.set("artifacts"sv, move(arr));
+            send_ipc_ok(move(result));
+            return;
+        }
+
         send_ipc_error(400, "Unknown AppMode IPC command"sv);
     }
 
@@ -2858,7 +2941,18 @@ ErrorOr<NonnullOwnPtr<AppModeServer>> AppModeServer::create(AppModeServerConfig 
         if (auto bind_res = server->listen(IPv4Address { 127, 0, 0, 1 }, preferred_port, Core::TCPServer::AllowAddressReuse::Yes); !bind_res.is_error()) {
             using_stable_port = true;
         } else {
-            warnln("AppModeServer could not bind preferred stable port {} ({}); falling back to ephemeral port", preferred_port, bind_res.error());
+            if (!saved_port.has_value()) {
+                u16 base_port = (preferred_port >= 42000 && preferred_port <= 58999) ? preferred_port : 42000;
+                for (u32 attempt = 1; attempt <= 32 && !using_stable_port; ++attempt) {
+                    u16 candidate = static_cast<u16>(42000u + ((static_cast<u32>(base_port - 42000u) + attempt * 137u) % 17000u));
+                    if (auto probe_res = server->listen(IPv4Address { 127, 0, 0, 1 }, candidate, Core::TCPServer::AllowAddressReuse::Yes); !probe_res.is_error()) {
+                        using_stable_port = true;
+                        break;
+                    }
+                }
+            }
+            if (!using_stable_port)
+                warnln("AppModeServer could not bind preferred stable port {} ({}); falling back to ephemeral port", preferred_port, bind_res.error());
         }
     }
 
@@ -2906,6 +3000,7 @@ AppModeServer::AppModeServer(
     , m_server(move(server))
     , m_using_stable_port(using_stable_port)
     , m_enable_webmcp_shim(config.enable_webmcp_shim)
+    , m_webmcp_shim_token(move(config.webmcp_shim_token))
     , m_session_token(move(session_token))
     , m_mcp_port_provider(move(config.mcp_port_provider))
     , m_on_quit_requested(move(config.on_quit_requested))
@@ -2928,6 +3023,8 @@ AppModeServer::AppModeServer(
     , m_on_flows_list_runs(move(config.on_flows_list_runs))
     , m_on_flows_cancel_run(move(config.on_flows_cancel_run))
     , m_on_service_run_flow(move(config.on_service_run_flow))
+    , m_on_artifact_read(move(config.on_artifact_read))
+    , m_on_artifact_list(move(config.on_artifact_list))
 {
     load_dynamic_services_from_disk();
     load_triggers_from_disk();
@@ -3875,6 +3972,33 @@ String AppModeServer::build_bridge_script() const
     return '/__ladybird_fs/' + encodeFsPath(relPath) + '?token=' + encodeURIComponent(TOKEN);
   }
 
+  async function readArtifactBytes(artifactId) {
+    const id = String(artifactId || '');
+    if (!id) throw new Error('artifactId is required');
+    const resp = await fetch('/__ladybird_artifacts/' + encodeURIComponent(id), {
+      method: 'GET',
+      headers: { 'X-Ladybird-App-Token': TOKEN }
+    });
+    if (!resp.ok) {
+      let msg = 'App artifact read failed with HTTP ' + resp.status;
+      try {
+        const errJson = await resp.json();
+        if (errJson && errJson.error) msg = errJson.error;
+      } catch (e) {}
+      throw new Error(msg);
+    }
+    return resp.arrayBuffer();
+  }
+
+  async function readArtifactText(artifactId) {
+    const buf = await readArtifactBytes(artifactId);
+    return new TextDecoder('utf-8').decode(buf);
+  }
+
+  async function readArtifactJson(artifactId) {
+    return JSON.parse(await readArtifactText(artifactId));
+  }
+
   const sseChannels = {
     notification: new Set(),
     network: new Set(),
@@ -4006,6 +4130,12 @@ String AppModeServer::build_bridge_script() const
       writeBytes,
       fileUrl
     }),
+    artifacts: Object.freeze({
+      list: () => invoke('artifacts.list', {}),
+      readBytes: readArtifactBytes,
+      readText: readArtifactText,
+      readJson: readArtifactJson
+    }),
     kv: Object.freeze({
       get: (key) => invoke('kv.get', { key }),
       set: (key, value) => invoke('kv.set', { key, value }),
@@ -4108,6 +4238,7 @@ String AppModeServer::build_bridge_script() const
 )JS"sv);
     if (m_enable_webmcp_shim && m_manifest.mcp.enabled && m_manifest.mcp.allow_webmcp) {
         sb.append('\n');
+        sb.appendff("const __lbShimToken = {};\n", JsonValue(m_webmcp_shim_token).serialized());
         sb.append(webmcp_shim_javascript());
     }
     return sb.to_string_without_validation();

@@ -100,6 +100,18 @@ struct WEBVIEW_API AppTriggerConfig {
     u64 fire_count { 0 };
 };
 
+struct WEBVIEW_API AppArtifactPayload {
+    String id;
+    String kind;
+    String mime_type;
+    String label;
+    String source_origin;
+    String source_container;
+    String sha256;
+    bool is_binary { false };
+    ByteBuffer bytes;
+};
+
 struct WEBVIEW_API AppModeServerConfig {
     AppManifest manifest;
     ByteString data_directory;
@@ -109,6 +121,7 @@ struct WEBVIEW_API AppModeServerConfig {
     Optional<ByteString> accounts_registry_path {};
     bool disable_sql_database { false };
     bool enable_webmcp_shim { true };
+    String webmcp_shim_token {};
     Function<Optional<u16>()> mcp_port_provider {};
     Function<void()> on_quit_requested {};
     Function<ErrorOr<void>(StringView account_id)> on_launch_account {};
@@ -130,6 +143,8 @@ struct WEBVIEW_API AppModeServerConfig {
     Function<Vector<FlowRunRecord>(Optional<StringView> flow_id, size_t limit)> on_flows_list_runs {};
     Function<bool(StringView run_id)> on_flows_cancel_run {};
     Function<void(StringView service_id, Optional<String> flow_id, Optional<FlowDefinition> inline_flow, HashMap<String, String> variables, HashTable<String> tainted_variables, bool open_if_closed, bool activate, bool close_on_finish, bool wait_for_completion, Function<void(Optional<FlowRunRecord> run, Optional<String> error)> on_done)> on_service_run_flow {};
+    Function<Optional<AppArtifactPayload>(StringView artifact_id)> on_artifact_read {};
+    Function<Vector<JsonObject>()> on_artifact_list {};
 };
 
 class WEBVIEW_API AppModeServer final : public Weakable<AppModeServer> {
@@ -239,6 +254,7 @@ private:
     NonnullRefPtr<Core::TCPServer> m_server;
     bool m_using_stable_port { false };
     bool m_enable_webmcp_shim { true };
+    String m_webmcp_shim_token;
     String m_session_token;
     Function<Optional<u16>()> m_mcp_port_provider;
     Function<void()> m_on_quit_requested;
@@ -261,6 +277,8 @@ private:
     Function<Vector<FlowRunRecord>(Optional<StringView>, size_t)> m_on_flows_list_runs;
     Function<bool(StringView)> m_on_flows_cancel_run;
     Function<void(StringView, Optional<String>, Optional<FlowDefinition>, HashMap<String, String>, HashTable<String>, bool, bool, bool, bool, Function<void(Optional<FlowRunRecord>, Optional<String>)>)> m_on_service_run_flow;
+    Function<Optional<AppArtifactPayload>(StringView artifact_id)> m_on_artifact_read;
+    Function<Vector<JsonObject>()> m_on_artifact_list;
     Vector<AppServiceNotification> m_service_notifications;
     u64 m_next_notification_seq { 1 };
     Vector<AppServiceNetworkEvent> m_service_network_events;

@@ -65,13 +65,13 @@ Ladybird App Mode turns local web directories or remote origins into isolated, m
 
 ### Field Notes
 - `id`: `^[a-z0-9][a-z0-9_-]{0,63}$` (auto-derived from `name` if omitted).
-- `storage.port` / `preferred_port`: Optional fixed port in `[1024, 65535]`. When omitted, `AppModeServer` computes a deterministic port in `[42000, 58999]` from `SHA-256(app_id + "\n" + account_id)` and falls back to an ephemeral OS port if already in use.
+- `storage.port` / top-level `port`: Optional fixed port in `[1024, 65535]`. When omitted, `AppModeServer` computes a deterministic port in `[42000, 58999]` from `SHA-256(app_id + "\n" + account_id)` and falls back to an ephemeral OS port if already in use.
 - `mcp.access`:
   - `"full"` (default): Standard Ladybird MCP server capabilities.
   - `"webmcp-only"`: Requires `mcp.allowWebMCP: true`. Restricts MCP agents strictly to `list_tabs`, `get_active_tab`, `list_page_tools`, and `call_page_tool`.
 - `permissions.dynamicServices`: When `true`, enables `window.ladybirdApp.tabs.registerService(...)` and `removeService(...)` at runtime and persists dynamic services per account profile.
 - `permissions.network`: `"unrestricted"` (default) or `"offline"`. When `"offline"`, `AppModeServer` emits an airgap `Content-Security-Policy` confining script, fetch/XHR/WebSocket (`connect-src 'self'`), frames, workers, media, and forms strictly to the app's own local origin (`127.0.0.1:<port>`).
-- `permissions.crossOriginIsolated`: When `true`, `AppModeServer` emits `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `Cross-Origin-Resource-Policy: same-origin` (including on SSE event streams), enabling `self.crossOriginIsolated`, `SharedArrayBuffer`, and shared Wasm memory.
+- `permissions.crossOriginIsolated`: When `true`, `AppModeServer` emits `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `Cross-Origin-Resource-Policy: same-origin` on HTTP responses (with SSE event streams emitting `Cross-Origin-Resource-Policy: same-origin` and `X-Content-Type-Options: nosniff`), enabling `self.crossOriginIsolated`, `SharedArrayBuffer`, and shared Wasm memory.
 - `services.<id>`: Declares isolated site tabs backed by dedicated container profiles (`container`), strict origin allowlists (`origins`), and per-service capabilities (`open`, `navigate`, `notifications`, `read`, `webmcp`, `eval`, `flows`, `network`).
 
 ---
@@ -94,6 +94,7 @@ Include `<script src="/__ladybird_bridge.js"></script>` in `<head>` before app s
 - `window.ladybirdApp.info`: Frozen boot metadata (`id`, `name`, `version`, `origin`, `port`, `stablePort`, `mcpAccess`, `account`, `permissions` including `network` and `crossOriginIsolated`).
 - `window.ladybirdApp.system.info()`: Live IPC query returning runtime state including `mcpPort`, `mcpAccess`, `networkPolicy`, and `crossOriginIsolated`.
 - `window.ladybirdApp.fs`: `listDir(path)`, `readText(path)`, `writeText(path, content)`, `deleteFile(path)`, `stat(path)`, `mkdir(path)`, `readBytes(path, { offset?, count? })`, `writeBytes(path, data)`, `fileUrl(path)` (binary reads/writes use authenticated `/__ladybird_fs/<path>` up to 128 MiB with HTTP `Range` support).
+- `window.ladybirdApp.artifacts`: `list()`, `readBytes(artifactId)` (`ArrayBuffer`), `readText(artifactId)`, `readJson(artifactId)` — one-way zero-copy delivery over `GET /__ladybird_artifacts/<id>` (`X-Ladybird-App-Token`, `Sec-Fetch-Site`/`Origin`/`Referer`, `CORP: same-origin`) strictly for browser tab artifacts explicitly granted to the App Mode tab via `call_page_tool` (`"$artifact_handle:<id>"`).
 - `window.ladybirdApp.kv`: `get(key)`, `set(key, value)`, `delete(key)`, `list(prefix?)`, `clear(prefix?)`.
 - `window.ladybirdApp.accounts`: `current()`, `list()`, `create(id, label?)`, `launch(id, options?)`.
 - `window.ladybirdApp.tabs`: `list()`, `open(serviceId, options?)`, `focus(serviceId)`, `navigate(serviceId, url)`, `close(serviceId)`, `registerService(service)` (triggers a native user consent dialog on GUI windows whenever origins, container, or permissions are new/changed), `removeService(serviceId)`, `notifications(options?)`, `network(options?)`, `events(options?)`, `readMarkdown(serviceId, options?)` (requires `"read"`, extracts visible page Markdown + scrubs vault secrets without exposing `"eval"`), `listTools(serviceId, options?)` and `callTool(serviceId, toolName, args?)` (require `"webmcp"`, invoke the target tab's WebMCP tools with interactive approval on consequential tools and vault secret scrubbing), `eval(serviceId, script)` (supports top-level `await` / returned Promises up to 10s), `runFlow(serviceId, options?)`, `onNotification(...)`, `onNetwork(...)`, `onEvent(...)` (backed by real-time `EventSource` SSE push on `GET /__ladybird_events?token=...` with automatic polling fallback).
@@ -158,6 +159,7 @@ python Meta/ladybird-app.py stop Examples/BashWorkbenchApp --account personal
   - `Examples/AudioStudioApp`: Zero-dependency BSD-2-Clause WebAudio workstation with deterministic DSP, HTTP `Range` WAV probing, SQLite KV markers, and 14 `--webmcp-only`-compatible tools.
   - `Examples/SalesCRMApp`: Full-specification BSD-2-Clause Sales CRM & Pipeline workstation with sharded `AppStore.db` persistence, binary `/__ladybird_fs` attachments/backups, recurring MRR/ARR forecast, and 3-tier `--webmcp-only` PII isolation.
   - `Examples/FlowStudioApp`: Local-first multi-service browser workflow studio (`tests/test_flowstudio.mjs`) with dynamic services, container isolation, `IF/ELSE` & `For Each` pipelines, Worker sandbox, encrypted secrets, visual recorder, auto-healing selectors, inbound webhooks, portable `.flowpack.json` bundles, and 9 WebMCP tools.
+  - `Examples/OfflineWasmAnalyzerApp`: Airgapped offline WebAssembly (`network: "offline"`, `crossOriginIsolated: true`, `SharedArrayBuffer`, `mcp.access: "full"`) reference app consuming `$artifact:<id>` markdown and `$artifact_handle:<id>` binary PNG artifacts via `window.ladybirdApp.artifacts.readBytes(...)`.
 - **C++ unit tests**:
   - `TestLibWebView "*app_*"` (`Tests/LibWebView/TestAppMode.cpp`)
   - `TestLibWebView "*mcp_*"` (`Tests/LibWebView/TestMCPAutomation.cpp`)

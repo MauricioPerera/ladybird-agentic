@@ -58,6 +58,7 @@
 #include <LibWebView/FileDownloader.h>
 #include <LibWebView/Forward.h>
 #include <LibWebView/LocalFileRoot.h>
+#include <LibWebView/Vault/VaultTypes.h>
 #include <LibWebView/MediaSessionCoordinator.h>
 #include <LibWebView/Options.h>
 #include <LibWebView/PlatformFeatureDecisions.h>
@@ -490,6 +491,7 @@ public:
     VaultStore& vault_store();
     MCPSecurityPolicy mcp_security_policy() const;
     Optional<MCPAccessMode> effective_container_mcp_policy(StringView container_id) const;
+    MCPCapabilitySet effective_tab_capabilities(ViewImplementation const& view) const;
     String effective_tab_mcp_access_mode_name(ViewImplementation const& view) const;
     Vector<MCP::SkillMatchHint> matching_skill_hints_for_url(URL::URL const&) const;
     JsonArray matching_skills_json_for_url(URL::URL const&) const;
@@ -827,7 +829,7 @@ private:
     virtual void list_credentials_tool(Optional<u64> tab_id, MCP::OnToolCallComplete) override;
     virtual void fill_credential_tool(u64 tab_id, String credential_id, String field, Optional<String> ref, Optional<String> selector, MCP::OnToolCallComplete) override;
     virtual void login_with_credential_tool(u64 tab_id, String credential_id, Optional<String> username_ref, Optional<String> username_selector, Optional<String> password_ref, Optional<String> password_selector, Optional<String> totp_ref, Optional<String> totp_selector, Optional<String> submit_ref, Optional<String> submit_selector, bool wait_for_navigation, MCP::OnToolCallComplete) override;
-    virtual void capture_tab_artifact(u64 tab_id, String kind, Optional<String> label, Optional<String> root_selector, bool main_content_only, bool include_links, size_t max_chars, Optional<String> tool_name, JsonObject arguments, MCP::OnToolCallComplete) override;
+    virtual void capture_tab_artifact(u64 tab_id, String kind, Optional<String> label, Optional<String> root_selector, bool main_content_only, bool include_links, size_t max_chars, Optional<String> tool_name, JsonObject arguments, bool redact_media, MCP::OnToolCallComplete) override;
     virtual void list_tab_artifacts(Optional<String> source_container, MCP::OnToolCallComplete) override;
     virtual void clear_tab_artifacts(Optional<String> artifact_id, MCP::OnToolCallComplete) override;
     virtual void on_mcp_tool_audit(StringView tool_name, Optional<u64> tab_id, bool is_error, StringView summary) override;
@@ -1132,15 +1134,22 @@ private:
         String mime_type;
         String text_payload;
         Optional<JsonValue> json_payload {};
+        Optional<ByteBuffer> binary_payload {};
         size_t byte_length { 0 };
         String sha256;
         String preview;
         i64 created_at_ms { 0 };
+        bool is_binary { false };
+        bool granted_to_app_mode { false };
+        String granted_app_origin;
         bool tainted { false };
     };
     void call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, bool confirm_consequential, bool require_read_only, MCP::OnToolCallComplete);
+    String const& webmcp_shim_token() const;
+    String build_mcp_webmcp_shim_js() const;
     Vector<MCPTabArtifact> m_mcp_tab_artifacts;
     u64 m_next_mcp_artifact_id { 1 };
+    mutable String m_webmcp_shim_token;
 
     struct HeadlessSessionState;
     HeadlessWebView& register_headless_mcp_view(NonnullOwnPtr<HeadlessWebView>, MCPAccessMode, bool activate, bool exit_on_last_close);

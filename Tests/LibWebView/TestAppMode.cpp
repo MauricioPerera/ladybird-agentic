@@ -1749,3 +1749,114 @@ TEST_CASE(app_mode_service_read_markdown_and_webmcp_ipc)
     EXPECT(bridge.body.contains("listTools:"sv));
     EXPECT(bridge.body.contains("callTool:"sv));
 }
+
+TEST_CASE(app_mode_binary_artifact_delivery_and_security)
+{
+    Core::EventLoop loop;
+    Test::TemporaryDirectory temp_dir { "app_mode_binary_artifacts"sv };
+    auto root = MUST(FileSystem::real_path(temp_dir.path().string()));
+    auto data_dir = LexicalPath::join(root, "data"sv).string();
+    auto entry_path = LexicalPath::join(root, "index.html"sv).string();
+    {
+        auto f = MUST(Core::File::open(entry_path, Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+        MUST(f->write_until_depleted("<!doctype html><html><body>wasm analyzer</body></html>"sv.bytes()));
+    }
+
+    auto manifest_path = LexicalPath::join(root, "ladybird-app.json"sv).string();
+    {
+        auto f = MUST(Core::File::open(manifest_path, Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+        MUST(f->write_until_depleted(R"JSON({
+            "id": "artifact-wasm-test",
+            "name": "Artifact WASM Test",
+            "permissions": {
+                "network": "offline",
+                "crossOriginIsolated": true
+            }
+        })JSON"sv.bytes()));
+    }
+    auto manifest = MUST(WebView::AppManifest::load_from_file(manifest_path));
+
+    static constexpr Array<u8, 12> sample_png { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D };
+    auto server = MUST(WebView::AppModeServer::create({
+        .manifest = manifest,
+        .data_directory = data_dir,
+        .disable_sql_database = true,
+        .on_artifact_read = [&](StringView artifact_id) -> Optional<WebView::AppArtifactPayload> {
+            if (artifact_id != "art-1"sv)
+                return {};
+            auto buf = MUST(ByteBuffer::copy(sample_png.span()));
+            return WebView::AppArtifactPayload {
+                .id = "art-1"_string,
+                .kind = "screenshot"_string,
+                .mime_type = "image/png"_string,
+                .label = "shot.png"_string,
+                .source_origin = "https://example.test"_string,
+                .source_container = "work"_string,
+                .sha256 = "deadbeef"_string,
+                .is_binary = true,
+                .bytes = move(buf),
+            };
+        },
+        .on_artifact_list = [&]() -> Vector<JsonObject> {
+            JsonObject obj;
+            obj.set("artifact_id"sv, "art-1"_string);
+            obj.set("kind"sv, "screenshot"_string);
+            obj.set("mime_type"sv, "image/png"_string);
+            obj.set("is_binary"sv, true);
+            return { move(obj) };
+        },
+    }));
+
+    auto port = server->local_port();
+    auto origin = server->origin();
+    auto token = server->session_token();
+
+    // Missing or invalid token -> 403
+    auto no_tok = send_app_http(port, "GET"sv, "/__ladybird_artifacts/art-1"sv);
+    EXPECT_EQ(no_tok.status_code, 403);
+    auto bad_tok = send_app_http(port, "GET"sv, "/__ladybird_artifacts/art-1"sv, {}, {}, "wrong-token"sv);
+    EXPECT_EQ(bad_tok.status_code, 403);
+    auto query_tok_target = MUST(String::formatted("/__ladybird_artifacts/art-1?token={}", token));
+    auto query_tok = send_app_http(port, "GET"sv, query_tok_target.bytes_as_string_view());
+    EXPECT_EQ(query_tok.status_code, 403);
+
+    // Cross-site / bad Origin / cross-origin Referer with valid token -> 403
+    auto cross_site = send_app_http(port, "GET"sv, "/__ladybird_artifacts/art-1"sv, {}, origin.bytes_as_string_view(), token.bytes_as_string_view(), "Sec-Fetch-Site: cross-site\r\n"sv);
+    EXPECT_EQ(cross_site.status_code, 403);
+    auto bad_origin = send_app_http(port, "GET"sv, "/__ladybird_artifacts/art-1"sv, {}, "https://evil.example"sv, token.bytes_as_string_view());
+    EXPECT_EQ(bad_origin.status_code, 403);
+    auto bad_referer = send_app_http(port, "GET"sv, "/__ladybird_artifacts/art-1"sv, {}, origin.bytes_as_string_view(), token.bytes_as_string_view(), "Referer: https://evil.example/page\r\n"sv);
+    EXPECT_EQ(bad_referer.status_code, 403);
+
+    // Traversal / invalid ID -> 400
+    auto bad_id = send_app_http(port, "GET"sv, "/__ladybird_artifacts/..%2Fsecret"sv, {}, origin.bytes_as_string_view(), token.bytes_as_string_view());
+    EXPECT_EQ(bad_id.status_code, 400);
+
+    // Ungranted artifact -> 404
+    auto missing = send_app_http(port, "GET"sv, "/__ladybird_artifacts/art-ungranted"sv, {}, origin.bytes_as_string_view(), token.bytes_as_string_view());
+    EXPECT_EQ(missing.status_code, 404);
+
+    // Granted binary artifact -> 200 with exact PNG bytes and isolation headers (and single nosniff)
+    auto ok_get = send_app_http(port, "GET"sv, "/__ladybird_artifacts/art-1"sv, {}, origin.bytes_as_string_view(), token.bytes_as_string_view(), "Sec-Fetch-Site: same-origin\r\n"sv);
+    EXPECT_EQ(ok_get.status_code, 200);
+    EXPECT_EQ(ok_get.raw_body.size(), sample_png.size());
+    EXPECT_EQ(ok_get.raw_body.bytes(), sample_png.span());
+    EXPECT(ok_get.headers.contains("Content-Type: image/png"sv));
+    EXPECT(ok_get.headers.contains("Cross-Origin-Resource-Policy: same-origin"sv));
+    EXPECT(ok_get.headers.contains("Cross-Origin-Opener-Policy: same-origin"sv));
+    EXPECT(ok_get.headers.contains("Cross-Origin-Embedder-Policy: require-corp"sv));
+    EXPECT(ok_get.headers.contains("X-Ladybird-Artifact-Id: art-1"sv));
+    auto first_nosniff = ok_get.headers.bytes_as_string_view().find("X-Content-Type-Options: nosniff"sv);
+    EXPECT(first_nosniff.has_value());
+    EXPECT(!ok_get.headers.bytes_as_string_view().substring_view(*first_nosniff + 1).contains("X-Content-Type-Options:"sv));
+
+    // artifacts.list IPC and bridge exports
+    auto ipc_list = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"artifacts.list","args":{}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
+    EXPECT_EQ(ipc_list.status_code, 200);
+    EXPECT(ipc_list.body.contains("\"art-1\""sv));
+
+    auto bridge = send_app_http(port, "GET"sv, "/__ladybird_bridge.js"sv);
+    EXPECT_EQ(bridge.status_code, 200);
+    EXPECT(bridge.body.contains("readArtifactBytes"sv));
+    EXPECT(bridge.body.contains("artifacts: Object.freeze"sv));
+}

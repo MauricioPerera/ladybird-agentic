@@ -425,7 +425,7 @@ void ViewImplementation::update_displayed_url()
 
     bool is_privileged = m_displayed_url.scheme() == "resource"sv || (m_displayed_url.scheme() == "about"sv && m_displayed_url != URL::about_blank());
     bool is_same_origin_effective = m_mcp_access_mode == MCPAccessMode::SameOrigin
-        || (Application::is_initialized() && Application::the().effective_container_mcp_policy(container_id()) == MCPAccessMode::SameOrigin);
+        || (Application::is_initialized() && Application::the().effective_tab_capabilities(*this).pin_origin);
     if (m_mcp_access_mode != MCPAccessMode::Blocked && is_privileged) {
         set_mcp_access_mode(MCPAccessMode::Blocked);
     } else if (is_same_origin_effective
@@ -895,6 +895,7 @@ void ViewImplementation::set_mcp_access_mode(MCPAccessMode mode)
         return;
 
     m_mcp_access_mode = mode;
+    m_mcp_capability_ceiling.clear();
     if (mode == MCPAccessMode::SameOrigin)
         m_mcp_pinned_origin = url().origin();
     else

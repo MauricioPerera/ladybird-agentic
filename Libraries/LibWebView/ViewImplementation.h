@@ -85,6 +85,7 @@
 #include <LibWebView/SpellChecker.h>
 #include <LibWebView/TabIndicators.h>
 #include <LibWebView/TabPerformanceStats.h>
+#include <LibWebView/Vault/VaultTypes.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebDriverSessionConfig.h>
@@ -256,8 +257,11 @@ public:
     bool is_mcp_access_allowed() const { return m_is_private == IsPrivate::No && m_mcp_access_mode != MCPAccessMode::Blocked; }
     MCPAccessMode mcp_access_mode() const { return m_is_private == IsPrivate::Yes ? MCPAccessMode::Blocked : m_mcp_access_mode; }
     Optional<URL::Origin> const& mcp_pinned_origin() const { return m_mcp_pinned_origin; }
+    Optional<MCPCapabilitySet> const& mcp_capability_ceiling() const { return m_mcp_capability_ceiling; }
     void set_mcp_access_allowed(bool);
     void set_mcp_access_mode(MCPAccessMode);
+    void set_mcp_capability_ceiling(Optional<MCPCapabilitySet> ceiling) { m_mcp_capability_ceiling = ceiling; }
+    void set_mcp_pinned_origin(Optional<URL::Origin> origin) { m_mcp_pinned_origin = move(origin); }
     void set_current_tab_of_window(bool current_tab_of_window);
     // When the user last stopped seeing the view, if they don't see it now.
     Optional<MonotonicTime> hidden_since() const { return m_hidden_since; }
@@ -1403,6 +1407,7 @@ protected:
     bool m_pinned { false };
     MCPAccessMode m_mcp_access_mode { MCPAccessMode::Blocked };
     Optional<URL::Origin> m_mcp_pinned_origin;
+    Optional<MCPCapabilitySet> m_mcp_capability_ceiling;
     // NB: The current tab of a minimized window is hidden, but the user sees it again as soon as they bring the window
     //     back.
     bool m_current_tab_of_window { false };

@@ -493,11 +493,8 @@ ErrorOr<String> mcp_resolve_container_against_policy(Optional<String> requested_
     }
 
     for (auto const& allowed : policy.allowed_containers) {
-        if (allowed == requested) {
-            if (mcp_container_policy_mode(requested, policy) == "blocked"sv)
-                return Error::from_string_literal("Tab container is blocked by MCP container policy (--mcp-container-policies)");
+        if (mcp_container_is_allowed_by_policy(requested, policy) && (allowed == requested || (requested.starts_with_bytes("agent-ephemeral-"sv) && allowed == "agent"sv)))
             return requested;
-        }
     }
 
     return Error::from_string_literal("Tab container rejected by MCP container isolation policy (--mcp-allowed-containers)");
@@ -510,16 +507,54 @@ bool mcp_container_is_allowed_by_policy(StringView container_id, MCPSecurityPoli
     if (policy.allowed_containers.is_empty())
         return true;
     for (auto const& allowed : policy.allowed_containers) {
-        if (allowed == container_id)
+        if (allowed == container_id || (container_id.starts_with("agent-ephemeral-"sv) && allowed == "agent"sv))
             return true;
     }
     return false;
 }
 
-ErrorOr<JsonValue> mcp_resolve_artifact_references(
+MCPCapabilitySet mcp_capabilities_for_mode_name(StringView mode_name)
+{
+    if (mode_name == "blocked"sv)
+        return { MCPCapability::None, false };
+    if (mode_name == "read_only"sv || mode_name == "read-only"sv)
+        return { MCPCapability::ReadDOM | MCPCapability::ReadMetadata | MCPCapability::ReadWebMCP, false };
+    if (mode_name == "same_origin"sv || mode_name == "same-origin"sv)
+        return {
+            MCPCapability::ReadDOM | MCPCapability::ReadMetadata | MCPCapability::MutateDOM | MCPCapability::Navigate | MCPCapability::ReadWebMCP | MCPCapability::CallWebMCP | MCPCapability::EvalJS,
+            true,
+        };
+    if (mode_name == "webmcp_only"sv || mode_name == "webmcp-only"sv)
+        return { MCPCapability::ReadMetadata | MCPCapability::ReadWebMCP | MCPCapability::CallWebMCP, false };
+    if (mode_name == "full"sv)
+        return {
+            MCPCapability::ReadDOM | MCPCapability::ReadMetadata | MCPCapability::MutateDOM | MCPCapability::Navigate | MCPCapability::ReadWebMCP | MCPCapability::CallWebMCP | MCPCapability::EvalJS,
+            false,
+        };
+    return { MCPCapability::None, false };
+}
+
+String mcp_capability_set_mode_name(MCPCapabilitySet const& caps, bool global_webmcp_only)
+{
+    if (caps.is_blocked())
+        return "blocked"_string;
+    if (!caps.has(MCPCapability::ReadDOM) && caps.has(MCPCapability::ReadWebMCP)) {
+        if (!caps.has(MCPCapability::CallWebMCP))
+            return "webmcp_read_only"_string;
+        return global_webmcp_only ? "webmcp-only"_string : "webmcp_only"_string;
+    }
+    if (caps.has(MCPCapability::ReadDOM) && !caps.has(MCPCapability::MutateDOM))
+        return "read_only"_string;
+    if (caps.has(MCPCapability::ReadDOM) && caps.has(MCPCapability::MutateDOM))
+        return caps.pin_origin ? "same_origin"_string : "full"_string;
+    return "blocked"_string;
+}
+
+ErrorOr<JsonValue> mcp_resolve_artifact_references_ex(
     JsonValue const& input,
-    Function<Optional<JsonValue>(StringView artifact_id)> const& resolver,
+    Function<ErrorOr<JsonValue>(StringView artifact_id, bool is_handle)> const& resolver,
     Vector<String>& out_resolved_ids,
+    Vector<String>& out_handle_ids,
     size_t max_depth,
     size_t max_expanded_bytes)
 {
@@ -531,19 +566,26 @@ ErrorOr<JsonValue> mcp_resolve_artifact_references(
 
         if (value.is_string()) {
             auto sv = value.as_string().bytes_as_string_view();
-            if (!sv.starts_with("$artifact:"sv))
-                return value;
-            auto artifact_id = sv.substring_view("$artifact:"sv.length());
-            if (artifact_id.is_empty())
-                return Error::from_string_literal("Empty MCP artifact reference '$artifact:'");
-            auto resolved = resolver(artifact_id);
-            if (!resolved.has_value())
-                return Error::from_string_literal("Unknown or expired MCP tab artifact reference");
-            size_t added_bytes = 0;
-            if (resolved->is_string()) {
-                added_bytes = resolved->as_string().bytes().size();
+            bool is_handle = false;
+            StringView artifact_id;
+            if (sv.starts_with("$artifact_handle:"sv)) {
+                is_handle = true;
+                artifact_id = sv.substring_view("$artifact_handle:"sv.length());
+                if (artifact_id.is_empty())
+                    return Error::from_string_literal("Empty MCP artifact handle reference '$artifact_handle:'");
+            } else if (sv.starts_with("$artifact:"sv)) {
+                artifact_id = sv.substring_view("$artifact:"sv.length());
+                if (artifact_id.is_empty())
+                    return Error::from_string_literal("Empty MCP artifact reference '$artifact:'");
             } else {
-                auto serialized_payload = resolved->serialized();
+                return value;
+            }
+            auto resolved = TRY(resolver(artifact_id, is_handle));
+            size_t added_bytes = 0;
+            if (resolved.is_string()) {
+                added_bytes = resolved.as_string().bytes().size();
+            } else {
+                auto serialized_payload = resolved.serialized();
                 added_bytes = serialized_payload.bytes().size();
             }
             if (added_bytes > max_expanded_bytes || total_expanded_bytes > max_expanded_bytes - added_bytes)
@@ -551,8 +593,10 @@ ErrorOr<JsonValue> mcp_resolve_artifact_references(
             total_expanded_bytes += added_bytes;
             auto id_str = TRY(String::from_utf8(artifact_id));
             if (!out_resolved_ids.contains_slow(id_str))
-                out_resolved_ids.append(move(id_str));
-            return resolved.release_value();
+                out_resolved_ids.append(id_str);
+            if (is_handle && !out_handle_ids.contains_slow(id_str))
+                out_handle_ids.append(move(id_str));
+            return resolved;
         }
 
         if (value.is_array()) {
@@ -583,6 +627,25 @@ ErrorOr<JsonValue> mcp_resolve_artifact_references(
     };
 
     return resolve_recursive(resolve_recursive, input, 0);
+}
+
+ErrorOr<JsonValue> mcp_resolve_artifact_references(
+    JsonValue const& input,
+    Function<Optional<JsonValue>(StringView artifact_id)> const& resolver,
+    Vector<String>& out_resolved_ids,
+    size_t max_depth,
+    size_t max_expanded_bytes)
+{
+    Vector<String> ignored_handles;
+    Function<ErrorOr<JsonValue>(StringView, bool)> wrapper = [&](StringView artifact_id, bool is_handle) -> ErrorOr<JsonValue> {
+        if (is_handle)
+            return Error::from_string_literal("'$artifact_handle:' is not supported by this resolver");
+        auto resolved = resolver(artifact_id);
+        if (!resolved.has_value())
+            return Error::from_string_literal("Unknown or expired MCP tab artifact reference");
+        return resolved.release_value();
+    };
+    return mcp_resolve_artifact_references_ex(input, wrapper, out_resolved_ids, ignored_handles, max_depth, max_expanded_bytes);
 }
 
 Vector<String> vault_credential_available_fields(VaultCredential const& cred)

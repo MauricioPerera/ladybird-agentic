@@ -1,0 +1,23 @@
+{
+  "id": "offline-wasm-analyzer",
+  "name": "Offline WASM Artifact Analyzer",
+  "version": "1.0.0",
+  "entry": "index.html",
+  "window": {
+    "width": 980,
+    "height": 680,
+    "minWidth": 640,
+    "minHeight": 420,
+    "resizable": true
+  },
+  "mcp": {
+    "enabled": true,
+    "access": "full",
+    "allowWebMCP": true
+  },
+  "permissions": {
+    "network": "offline",
+    "crossOriginIsolated": true,
+    "storage": true
+  }
+}

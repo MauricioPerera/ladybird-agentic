@@ -169,7 +169,7 @@ public:
     virtual void fill_credential_tool(u64 tab_id, String credential_id, String field, Optional<String> ref, Optional<String> selector, OnToolCallComplete) = 0;
     virtual void login_with_credential_tool(u64 tab_id, String credential_id, Optional<String> username_ref, Optional<String> username_selector, Optional<String> password_ref, Optional<String> password_selector, Optional<String> totp_ref, Optional<String> totp_selector, Optional<String> submit_ref, Optional<String> submit_selector, bool wait_for_navigation, OnToolCallComplete) = 0;
 
-    virtual void capture_tab_artifact(u64 tab_id, String kind, Optional<String> label, Optional<String> root_selector, bool main_content_only, bool include_links, size_t max_chars, Optional<String> tool_name, JsonObject arguments, OnToolCallComplete on_complete)
+    virtual void capture_tab_artifact(u64 tab_id, String kind, Optional<String> label, Optional<String> root_selector, bool main_content_only, bool include_links, size_t max_chars, Optional<String> tool_name, JsonObject arguments, bool redact_media, OnToolCallComplete on_complete)
     {
         (void)tab_id;
         (void)kind;
@@ -180,6 +180,7 @@ public:
         (void)max_chars;
         (void)tool_name;
         (void)arguments;
+        (void)redact_media;
         on_complete({ .is_error = true, .text = "capture_tab_artifact not implemented"_string });
     }
     virtual void list_tab_artifacts(Optional<String> source_container, OnToolCallComplete on_complete)

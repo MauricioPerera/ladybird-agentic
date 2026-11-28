@@ -7,6 +7,7 @@
 #pragma once
 
 #include <AK/ByteBuffer.h>
+#include <AK/EnumBits.h>
 #include <AK/Error.h>
 #include <AK/Function.h>
 #include <AK/HashMap.h>
@@ -67,6 +68,43 @@ struct WEBVIEW_API MCPSecurityPolicy {
     size_t max_tabs { 16 };
 };
 
+enum class MCPCapability : u32 {
+    None = 0,
+    ReadDOM = 1u << 0,
+    ReadMetadata = 1u << 1,
+    MutateDOM = 1u << 2,
+    Navigate = 1u << 3,
+    ReadWebMCP = 1u << 4,
+    CallWebMCP = 1u << 5,
+    EvalJS = 1u << 6,
+};
+AK_ENUM_BITWISE_OPERATORS(MCPCapability);
+
+struct WEBVIEW_API MCPCapabilitySet {
+    MCPCapability allowed { MCPCapability::None };
+    bool pin_origin { false };
+
+    [[nodiscard]] bool has(MCPCapability cap) const
+    {
+        return (allowed & cap) == cap;
+    }
+    [[nodiscard]] bool is_blocked() const
+    {
+        return (allowed & ~MCPCapability::ReadMetadata) == MCPCapability::None;
+    }
+    [[nodiscard]] MCPCapabilitySet intersect(MCPCapabilitySet const& other) const
+    {
+        return {
+            .allowed = allowed & other.allowed,
+            .pin_origin = pin_origin || other.pin_origin,
+        };
+    }
+    bool operator==(MCPCapabilitySet const&) const = default;
+};
+
+WEBVIEW_API MCPCapabilitySet mcp_capabilities_for_mode_name(StringView mode_name);
+WEBVIEW_API String mcp_capability_set_mode_name(MCPCapabilitySet const& caps, bool global_webmcp_only = false);
+
 WEBVIEW_API bool is_valid_vault_credential_id(StringView id);
 WEBVIEW_API ErrorOr<String> normalize_vault_origin(StringView raw);
 WEBVIEW_API bool vault_credential_matches_origin(VaultCredential const&, URL::URL const&);
@@ -89,6 +127,13 @@ WEBVIEW_API ErrorOr<JsonValue> mcp_resolve_artifact_references(
     JsonValue const& input,
     Function<Optional<JsonValue>(StringView artifact_id)> const& resolver,
     Vector<String>& out_resolved_ids,
+    size_t max_depth = 16,
+    size_t max_expanded_bytes = 4 * 1024 * 1024);
+WEBVIEW_API ErrorOr<JsonValue> mcp_resolve_artifact_references_ex(
+    JsonValue const& input,
+    Function<ErrorOr<JsonValue>(StringView artifact_id, bool is_handle)> const& resolver,
+    Vector<String>& out_resolved_ids,
+    Vector<String>& out_handle_ids,
     size_t max_depth = 16,
     size_t max_expanded_bytes = 4 * 1024 * 1024);
 

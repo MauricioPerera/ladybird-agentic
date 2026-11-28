@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Offline WASM Artifact Analyzer</title>
+  <script src="/__ladybird_bridge.js"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+      background: #0d1117;
+      color: #e6edf3;
+    }
+    body {
+      margin: 0;
+      padding: 24px;
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid #30363d;
+      padding-bottom: 12px;
+      margin-bottom: 20px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 20px;
+    }
+    .badges {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: #161b22;
+      border: 1px solid #30363d;
+    }
+    .badge.ok {
+      border-color: #2ea043;
+      color: #56d364;
+    }
+    .card {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    pre {
+      background: #0d1117;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 12px;
+      overflow: auto;
+      font-size: 12px;
+      margin: 8px 0 0;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Offline WASM Artifact Analyzer</h1>
+    <div class="badges">
+      <span class="badge" id="badge-network">network: checking...</span>
+      <span class="badge" id="badge-coi">crossOriginIsolated: checking...</span>
+      <span class="badge" id="badge-sab">SharedArrayBuffer: checking...</span>
+      <span class="badge" id="badge-wasm">WASM: initializing...</span>
+    </div>
+  </header>
+
+  <section class="card">
+    <strong>Last Analysis Result</strong>
+    <pre id="output">Waiting for WebMCP call (analyze_artifact_bundle / get_runtime_status)...</pre>
+  </section>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // Self-contained WebAssembly binary exporting:
+      // - memory (min 1 page, max 256 pages)
+      // - fnv1a_32(ptr, len) -> i32
+      // - png_magic_ok(ptr, len) -> i32
+      const ANALYZER_WASM_BYTES = new Uint8Array([
+        0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,3,2,0,0,5,5,1,1,1,128,2,
+        7,36,3,6,109,101,109,111,114,121,2,0,8,102,110,118,49,97,95,51,50,0,0,12,
+        112,110,103,95,109,97,103,105,99,95,111,107,0,1,10,114,2,60,1,2,127,65,
+        197,187,242,136,120,33,3,65,0,33,2,32,1,65,0,74,4,64,3,64,32,3,32,0,32,
+        2,106,45,0,0,115,65,147,131,128,8,108,33,3,32,2,65,1,106,34,2,32,1,73,
+        13,0,11,11,32,3,11,51,0,32,1,65,8,73,4,64,65,0,15,11,32,0,40,2,0,65,137,
+        161,185,186,4,71,4,64,65,0,15,11,32,0,40,2,4,65,141,148,232,208,0,71,4,
+        64,65,0,15,11,65,1,11
+      ]);
+
+      let wasmInstance = null;
+      let wasmInitError = null;
+      const wasmReadyPromise = WebAssembly.instantiate(ANALYZER_WASM_BYTES)
+        .then(({ instance }) => {
+          wasmInstance = instance;
+          const badge = document.getElementById('badge-wasm');
+          badge.textContent = 'WASM: ready';
+          badge.classList.add('ok');
+          return instance;
+        })
+        .catch((err) => {
+          wasmInitError = String(err && err.message ? err.message : err);
+          document.getElementById('badge-wasm').textContent = 'WASM: error (' + wasmInitError + ')';
+          return null;
+        });
+
+      function updateStatusBadges() {
+        const netPolicy = window.ladybirdApp && window.ladybirdApp.info && window.ladybirdApp.info.permissions
+          ? window.ladybirdApp.info.permissions.network
+          : 'unknown';
+        const netBadge = document.getElementById('badge-network');
+        netBadge.textContent = 'network: ' + netPolicy;
+        if (netPolicy === 'offline') netBadge.classList.add('ok');
+
+        const coiBadge = document.getElementById('badge-coi');
+        coiBadge.textContent = 'crossOriginIsolated: ' + Boolean(window.crossOriginIsolated);
+        if (window.crossOriginIsolated) coiBadge.classList.add('ok');
+
+        const sabSupported = typeof SharedArrayBuffer === 'function';
+        const sabBadge = document.getElementById('badge-sab');
+        sabBadge.textContent = 'SharedArrayBuffer: ' + sabSupported;
+        if (sabSupported) sabBadge.classList.add('ok');
+      }
+
+      async function analyzeBytesWithWasm(bytes) {
+        const instance = wasmInstance || (await wasmReadyPromise);
+        if (!instance) {
+          throw new Error(wasmInitError || 'WASM module failed to initialize');
+        }
+        let sabUsed = false;
+        let view = bytes;
+        if (typeof SharedArrayBuffer === 'function') {
+          const sab = new SharedArrayBuffer(bytes.byteLength);
+          const sabView = new Uint8Array(sab);
+          sabView.set(bytes);
+          view = sabView;
+          sabUsed = true;
+        }
+        const mem = instance.exports.memory;
+        const maxWasmBytes = 256 * 65536;
+        const neededBytes = view.byteLength;
+        if (neededBytes > maxWasmBytes) {
+          throw new Error('Artifact exceeds 16 MiB WASM linear memory limit (' + neededBytes + ' bytes)');
+        }
+        if (neededBytes > mem.buffer.byteLength) {
+          const pages = Math.ceil((neededBytes - mem.buffer.byteLength) / 65536);
+          mem.grow(pages);
+        }
+        const wasmView = new Uint8Array(mem.buffer, 0, view.byteLength);
+        wasmView.set(view);
+
+        const hash = instance.exports.fnv1a_32(0, view.byteLength) >>> 0;
+        const pngMagicOk = instance.exports.png_magic_ok(0, view.byteLength) === 1;
+        return {
+          byte_length: view.byteLength,
+          fnv1a_hex: hash.toString(16).padStart(8, '0'),
+          header_matches_png: pngMagicOk,
+          shared_array_buffer_used: sabUsed
+        };
+      }
+
+      updateStatusBadges();
+
+      if (navigator.modelContext && typeof navigator.modelContext.registerTool === 'function') {
+        navigator.modelContext.registerTool({
+          name: 'get_runtime_status',
+          description: 'Return isolation flags, WASM readiness, and granted artifact handles for this offline App Mode tab.',
+          annotations: { readOnlyHint: true },
+          inputSchema: { type: 'object', properties: {} },
+          execute: async () => {
+            await wasmReadyPromise;
+            let granted = [];
+            let listError = null;
+            if (window.ladybirdApp && window.ladybirdApp.artifacts) {
+              try {
+                const listed = await window.ladybirdApp.artifacts.list();
+                granted = Array.isArray(listed && listed.artifacts) ? listed.artifacts : [];
+              } catch (err) {
+                listError = String(err && err.message ? err.message : err);
+              }
+            }
+            const status = {
+              ok: true,
+              crossOriginIsolated: Boolean(window.crossOriginIsolated),
+              sharedArrayBuffer: typeof SharedArrayBuffer === 'function',
+              wasmReady: Boolean(wasmInstance),
+              networkPolicy: window.ladybirdApp && window.ladybirdApp.info && window.ladybirdApp.info.permissions
+                ? window.ladybirdApp.info.permissions.network
+                : 'unknown',
+              grantedArtifacts: granted,
+              artifactListError: listError
+            };
+            document.getElementById('output').textContent = JSON.stringify(status, null, 2);
+            return status;
+          }
+        });
+
+        navigator.modelContext.registerTool({
+          name: 'analyze_artifact_bundle',
+          description: 'Analyze cross-tab text ($artifact:<id>) and binary ($artifact_handle:<id>) artifacts inside airgapped WebAssembly memory.',
+          annotations: { readOnlyHint: true },
+          inputSchema: {
+            type: 'object',
+            properties: {
+              markdown_doc: { type: 'string', description: 'Optional markdown/text payload resolved via $artifact:<id>.' },
+              binary_handle: { type: 'object', description: 'Optional zero-copy artifact handle resolved via $artifact_handle:<id>.' }
+            }
+          },
+          execute: async (args) => {
+            const hasMarkdown = Boolean(args && args.markdown_doc !== undefined && args.markdown_doc !== null);
+            const hasBinary = Boolean(args && args.binary_handle !== undefined && args.binary_handle !== null);
+            if (!hasMarkdown && !hasBinary) {
+              throw new Error('Provide markdown_doc or binary_handle');
+            }
+            if (hasMarkdown && typeof args.markdown_doc !== 'string') {
+              throw new Error('markdown_doc must be a string ($artifact:<id>)');
+            }
+            if (hasBinary && (!args.binary_handle || typeof args.binary_handle !== 'object')) {
+              throw new Error('binary_handle must be an expanded artifact handle object ($artifact_handle:<id>)');
+            }
+
+            const report = {
+              ok: true,
+              crossOriginIsolated: Boolean(window.crossOriginIsolated),
+              sharedArrayBufferUsed: false,
+              wasmReady: Boolean(wasmInstance || (await wasmReadyPromise))
+            };
+
+            if (hasMarkdown) {
+              const encoded = new TextEncoder().encode(args.markdown_doc);
+              const mdWasm = await analyzeBytesWithWasm(encoded);
+              report.sharedArrayBufferUsed = report.sharedArrayBufferUsed || mdWasm.shared_array_buffer_used;
+              const trimmed = args.markdown_doc.trim();
+              report.markdown = {
+                char_count: args.markdown_doc.length,
+                byte_length: mdWasm.byte_length,
+                word_count: trimmed ? trimmed.split(/\s+/).length : 0,
+                line_count: trimmed ? trimmed.split(/\r?\n/).length : 0,
+                fnv1a_hex: mdWasm.fnv1a_hex
+              };
+            }
+
+            if (hasBinary) {
+              const artifactId = String(args.binary_handle.artifact_id || '');
+              if (!artifactId)
+                throw new Error('binary_handle.artifact_id is missing');
+              if (!window.ladybirdApp || !window.ladybirdApp.artifacts)
+                throw new Error('window.ladybirdApp.artifacts bridge is unavailable');
+              const buf = await window.ladybirdApp.artifacts.readBytes(artifactId);
+              const binWasm = await analyzeBytesWithWasm(new Uint8Array(buf));
+              report.sharedArrayBufferUsed = report.sharedArrayBufferUsed || binWasm.shared_array_buffer_used;
+              report.binary = {
+                artifact_id: artifactId,
+                mime_type: args.binary_handle.mime_type || null,
+                byte_length: binWasm.byte_length,
+                declared_byte_length: args.binary_handle.byte_length ?? null,
+                sha256_declared: args.binary_handle.sha256 || null,
+                header_matches_png: binWasm.header_matches_png,
+                fnv1a_hex: binWasm.fnv1a_hex
+              };
+            }
+
+            document.getElementById('output').textContent = JSON.stringify(report, null, 2);
+            return report;
+          }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

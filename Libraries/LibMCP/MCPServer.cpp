@@ -684,7 +684,7 @@ static JsonArray build_tool_definitions(bool webmcp_only = false)
     {
         JsonObject props;
         props.set("tab_id"sv, make_prop("integer"sv, "Optional MCP-allowed tab ID to filter notifications."sv));
-        props.set("origin"sv, make_prop("string"sv, "Optional origin substring or exact origin filter (e.g. 'https://example.com')."sv));
+        props.set("origin"sv, make_prop("string"sv, "Optional exact origin filter (e.g. 'https://example.com')."sv));
         props.set("title_contains"sv, make_prop("string"sv, "Optional case-insensitive substring to match notification title."sv));
         props.set("body_contains"sv, make_prop("string"sv, "Optional case-insensitive substring to match notification body."sv));
         static constexpr Array notification_event_types { "shown"sv, "clicked"sv, "closed"sv };
@@ -951,7 +951,7 @@ static JsonArray build_tool_definitions(bool webmcp_only = false)
         }());
         tools.must_append(make_tool_schema(
             "call_page_tool"sv,
-            "Invoke a WebMCP tool discovered via list_page_tools inside an MCP-allowed tab. Supports async execute() handlers, declarative forms, and '$artifact:<id>' tab-to-tab handoff references inside arguments. Consequential/destructive tools require confirm_consequential: true."sv,
+            "Invoke a WebMCP tool discovered via list_page_tools inside an MCP-allowed tab. Supports async execute() handlers, declarative forms, '$artifact:<id>' text/JSON handoff references, and '$artifact_handle:<id>' zero-copy artifact handles when targeting a local App Mode tab. Consequential/destructive tools always trigger native browser confirmation (confirm_consequential is ignored)."sv,
             move(props),
             Array { "tab_id"sv, "name"sv }));
     }
@@ -959,8 +959,8 @@ static JsonArray build_tool_definitions(bool webmcp_only = false)
     {
         JsonObject props;
         props.set("tab_id"sv, make_prop("integer"sv, "ID of an MCP-allowed source tab."sv));
-        static constexpr Array artifact_kinds { "markdown"sv, "text"sv, "webmcp_tool"sv };
-        props.set("kind"sv, make_string_enum_prop("Capture mode: 'markdown' (cleaned Markdown), 'text' (visible innerText), or 'webmcp_tool' (JSON output of a WebMCP tool call, works in webmcp_only mode)."sv, artifact_kinds));
+        static constexpr Array artifact_kinds { "markdown"sv, "text"sv, "webmcp_tool"sv, "screenshot"sv };
+        props.set("kind"sv, make_string_enum_prop("Capture mode: 'markdown' (cleaned Markdown), 'text' (visible innerText), 'webmcp_tool' (JSON output of a readOnly WebMCP tool call; works in per-tab/per-container webmcp_only mode; global --mcp-webmcp-only only exposes list_page_tools/call_page_tool), or 'screenshot' (raw PNG binary up to 8 MiB for local App Mode consumption)."sv, artifact_kinds));
         props.set("label"sv, make_prop("string"sv, "Optional short human-readable label for the captured artifact."sv));
         props.set("root_selector"sv, make_prop("string"sv, "Optional CSS selector scoping markdown/text capture."sv));
         props.set("main_content_only"sv, [] {
@@ -980,9 +980,14 @@ static JsonArray build_tool_definitions(bool webmcp_only = false)
         }());
         props.set("tool_name"sv, make_prop("string"sv, "Required when kind='webmcp_tool': WebMCP tool name on the source tab."sv));
         props.set("arguments"sv, make_prop("object"sv, "Optional arguments object when kind='webmcp_tool'."sv));
+        props.set("redact_media"sv, [] {
+            auto p = make_prop("boolean"sv, "For kind='screenshot', redact images/video/canvas/svg before capture (default: false; forced true if --mcp-redact-screenshot-media is set)."sv);
+            p.set("default"sv, false);
+            return p;
+        }());
         tools.must_append(make_tool_schema(
             "capture_tab_artifact"sv,
-            "Capture page content or a WebMCP tool output from a source tab into an ephemeral browser-held artifact (up to 2 MiB) and return only a compact artifact_id + metadata + short preview so it can be passed into another tab's call_page_tool via '$artifact:<id>' without flooding model tokens."sv,
+            "Capture page content, a read-only WebMCP tool output, or a binary PNG screenshot from a source tab into an ephemeral browser-held artifact (up to 2 MiB text / 8 MiB binary) and return only a compact artifact_id + metadata so it can be passed via '$artifact:<id>' or '$artifact_handle:<id>' without flooding model tokens."sv,
             move(props),
             Array { "tab_id"sv }));
     }
@@ -992,7 +997,7 @@ static JsonArray build_tool_definitions(bool webmcp_only = false)
         props.set("source_container"sv, make_prop("string"sv, "Optional container_id filter."sv));
         tools.must_append(make_tool_schema(
             "list_tab_artifacts"sv,
-            "List ephemeral browser-held tab artifacts (id, label, kind, source tab/origin/container, byte_length, sha256, preview) available for '$artifact:<id>' handoff."sv,
+            "List ephemeral browser-held tab artifacts (id, label, kind, source tab/origin/container, byte_length, sha256, preview) available for '$artifact:<id>' or '$artifact_handle:<id>' handoff."sv,
             move(props)));
     }
 
@@ -1591,7 +1596,7 @@ private:
                 return;
             }
             Optional<String> cursor;
-            if (params.has_value() && params->has("cursor"sv)) {
+            if (params.has_value() && params->has("cursor"sv) && !params->get("cursor"sv)->is_null()) {
                 auto cursor_str = params->get_string("cursor"sv);
                 if (!cursor_str.has_value()) {
                     send_json_rpc_error(id, -32602, "Invalid params: 'cursor' must be a string"sv);
@@ -1712,7 +1717,7 @@ private:
                 return;
             }
             Optional<String> cursor;
-            if (params->has("cursor"sv)) {
+            if (params->has("cursor"sv) && !params->get("cursor"sv)->is_null()) {
                 auto cursor_str = params->get_string("cursor"sv);
                 if (!cursor_str.has_value()) {
                     send_json_rpc_error(id, -32602, "Invalid params: 'cursor' must be a string"sv);
@@ -2208,13 +2213,13 @@ private:
 
         if (tool_name == "list_notifications"sv) {
             Optional<u64> tab_id;
-            if (arguments.has("tab_id"sv)) {
+            if (auto tab_val = arguments.get("tab_id"sv); tab_val.has_value() && !tab_val->is_null()) {
                 tab_id = arguments.get_u64("tab_id"sv);
                 if (!tab_id.has_value())
                     return fail_invalid_params("Parameter 'tab_id' must be a non-negative integer"sv);
             }
             Optional<String> origin;
-            if (arguments.has("origin"sv)) {
+            if (auto origin_val = arguments.get("origin"sv); origin_val.has_value() && !origin_val->is_null()) {
                 origin = arguments.get_string("origin"sv).copy();
                 if (!origin.has_value())
                     return fail_invalid_params("Parameter 'origin' must be a string"sv);
@@ -2227,13 +2232,14 @@ private:
 
         if (tool_name == "wait_for_notification"sv) {
             Optional<u64> tab_id;
-            if (arguments.has("tab_id"sv)) {
+            if (auto tab_val = arguments.get("tab_id"sv); tab_val.has_value() && !tab_val->is_null()) {
                 tab_id = arguments.get_u64("tab_id"sv);
                 if (!tab_id.has_value())
                     return fail_invalid_params("Parameter 'tab_id' must be a non-negative integer"sv);
             }
             auto get_opt_str = [&](StringView key, Optional<String>& out) -> bool {
-                if (!arguments.has(key))
+                auto raw = arguments.get(key);
+                if (!raw.has_value() || raw->is_null())
                     return true;
                 auto val = arguments.get_string(key);
                 if (!val.has_value())
@@ -2441,9 +2447,12 @@ private:
             auto ext_id = arguments.get_string("extension_id"sv);
             if (!ext_id.has_value() || ext_id->is_empty())
                 return fail_invalid_params("Missing string parameter 'extension_id'"sv);
-            auto tab_id = arguments.get_u64("tab_id"sv);
-            if (arguments.has("tab_id"sv) && (!tab_id.has_value() || *tab_id == 0))
-                return fail_invalid_params("Parameter 'tab_id' must be a positive integer"sv);
+            Optional<u64> tab_id;
+            if (auto tab_val = arguments.get("tab_id"sv); tab_val.has_value() && !tab_val->is_null()) {
+                tab_id = arguments.get_u64("tab_id"sv);
+                if (!tab_id.has_value() || *tab_id == 0)
+                    return fail_invalid_params("Parameter 'tab_id' must be a positive integer"sv);
+            }
             delegate.inject_extension(*ext_id, tab_id, move(complete));
             return;
         }
@@ -2493,9 +2502,12 @@ private:
         }
 
         if (tool_name == "list_skills"sv) {
-            auto tab_id = arguments.get_u64("tab_id"sv);
-            if (arguments.has("tab_id"sv) && (!tab_id.has_value() || *tab_id == 0))
-                return fail_invalid_params("Parameter 'tab_id' must be a positive integer"sv);
+            Optional<u64> tab_id;
+            if (auto tab_val = arguments.get("tab_id"sv); tab_val.has_value() && !tab_val->is_null()) {
+                tab_id = arguments.get_u64("tab_id"sv);
+                if (!tab_id.has_value() || *tab_id == 0)
+                    return fail_invalid_params("Parameter 'tab_id' must be a positive integer"sv);
+            }
             Optional<String> url;
             if (arguments.has("url"sv) && !arguments.get("url"sv)->is_null()) {
                 auto raw_url = arguments.get_string("url"sv);
@@ -2553,9 +2565,12 @@ private:
         }
 
         if (tool_name == "list_credentials"sv) {
-            auto tab_id = arguments.get_u64("tab_id"sv);
-            if (arguments.has("tab_id"sv) && (!tab_id.has_value() || *tab_id == 0))
-                return fail_invalid_params("Parameter 'tab_id' must be a positive integer"sv);
+            Optional<u64> tab_id;
+            if (auto tab_val = arguments.get("tab_id"sv); tab_val.has_value() && !tab_val->is_null()) {
+                tab_id = arguments.get_u64("tab_id"sv);
+                if (!tab_id.has_value() || *tab_id == 0)
+                    return fail_invalid_params("Parameter 'tab_id' must be a positive integer"sv);
+            }
             delegate.list_credentials_tool(tab_id, move(complete));
             return;
         }
@@ -2652,8 +2667,8 @@ private:
                     return fail_invalid_params("Parameter 'kind' must be a string"sv);
                 kind = *maybe_kind;
             }
-            if (kind != "markdown"sv && kind != "text"sv && kind != "webmcp_tool"sv)
-                return fail_invalid_params("Parameter 'kind' must be one of: markdown, text, webmcp_tool"sv);
+            if (kind != "markdown"sv && kind != "text"sv && kind != "webmcp_tool"sv && kind != "screenshot"sv)
+                return fail_invalid_params("Parameter 'kind' must be one of: markdown, text, webmcp_tool, screenshot"sv);
             Optional<String> label;
             if (arguments.has("label"sv) && !arguments.get("label"sv)->is_null()) {
                 auto maybe_label = arguments.get_string("label"sv);
@@ -2670,7 +2685,13 @@ private:
             }
             bool main_content_only = arguments.get_bool("main_content_only"sv).value_or(true);
             bool include_links = arguments.get_bool("include_links"sv).value_or(true);
-            size_t max_chars = static_cast<size_t>(arguments.get_u64("max_chars"sv).value_or(200000));
+            size_t max_chars = 200000;
+            if (auto max_val = arguments.get("max_chars"sv); max_val.has_value() && !max_val->is_null()) {
+                auto parsed_max = arguments.get_u64("max_chars"sv);
+                if (!parsed_max.has_value() || *parsed_max < 500 || *parsed_max > 2000000)
+                    return fail_invalid_params("Parameter 'max_chars' must be an integer between 500 and 2000000"sv);
+                max_chars = static_cast<size_t>(*parsed_max);
+            }
             Optional<String> target_tool_name;
             if (arguments.has("tool_name"sv) && !arguments.get("tool_name"sv)->is_null()) {
                 auto maybe_tool = arguments.get_string("tool_name"sv);
@@ -2681,13 +2702,18 @@ private:
             if (kind == "webmcp_tool"sv && (!target_tool_name.has_value() || target_tool_name->is_empty()))
                 return fail_invalid_params("Parameter 'tool_name' is required when kind='webmcp_tool'"sv);
             JsonObject tool_args;
-            if (arguments.has("arguments"sv) && !arguments.get("arguments"sv)->is_null()) {
-                auto maybe_args = arguments.get_object("arguments"sv);
-                if (!maybe_args.has_value())
-                    return fail_invalid_params("Parameter 'arguments' must be an object"sv);
-                tool_args = *maybe_args;
+            if (auto arg_obj = arguments.get_object("arguments"sv); arg_obj.has_value()) {
+                tool_args = *arg_obj;
+            } else if (auto arg_str = arguments.get_string("arguments"sv); arg_str.has_value()) {
+                auto parsed = JsonValue::from_string(*arg_str);
+                if (parsed.is_error() || !parsed.value().is_object())
+                    return fail_invalid_params("Parameter 'arguments' must be a JSON object"sv);
+                tool_args = parsed.release_value().as_object();
+            } else if (arguments.has("arguments"sv) && !arguments.get("arguments"sv)->is_null()) {
+                return fail_invalid_params("Parameter 'arguments' must be an object"sv);
             }
-            delegate.capture_tab_artifact(*tab_id, move(kind), move(label), move(root_selector), main_content_only, include_links, max_chars, move(target_tool_name), move(tool_args), move(complete));
+            bool redact_media = arguments.get_bool("redact_media"sv).value_or(false);
+            delegate.capture_tab_artifact(*tab_id, move(kind), move(label), move(root_selector), main_content_only, include_links, max_chars, move(target_tool_name), move(tool_args), redact_media, move(complete));
             return;
         }
 
