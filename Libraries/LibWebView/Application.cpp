@@ -3396,7 +3396,7 @@ void Application::configure_request_server_control_client(Requests::RequestContr
         if (!originating_view.has_value())
             return decision;
 
-        if (mcp_url_may_access_private_network(url, policy))
+        if (the().is_mcp_artifact_preview_url(url) || mcp_url_may_access_private_network(url, policy))
             return decision;
 
         decision.is_restricted = true;
