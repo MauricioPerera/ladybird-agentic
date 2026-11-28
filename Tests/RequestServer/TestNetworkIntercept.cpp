@@ -26,7 +26,7 @@ TEST_CASE(network_intercept_rules_require_exact_request_scope)
         }]
     })JSON"sv));
 
-    auto url = MUST(URL::Parser::basic_parse("https://victim.example/account"sv));
+    auto url = URL::Parser::basic_parse("https://victim.example/account"sv).release_value();
     auto authorized_match = store.match(url, "GET"sv, 17, 29);
     EXPECT(authorized_match.has_value());
     EXPECT(authorized_match->action == RequestServer::NetworkInterceptRule::Action::Fulfill);
@@ -52,6 +52,6 @@ TEST_CASE(network_intercept_rules_reject_unscoped_payloads)
         }]
     })JSON"sv));
 
-    auto url = MUST(URL::Parser::basic_parse("https://victim.example/account"sv));
+    auto url = URL::Parser::basic_parse("https://victim.example/account"sv).release_value();
     EXPECT(!store.match(url, "GET"sv, 17, 29).has_value());
 }
