@@ -243,6 +243,7 @@ private:
     void continue_after_dns_lookup();
     void set_curl_resolve_list(Optional<ByteString> host_entry);
     StringView connect_host() const;
+    void authorize_network_access(RefPtr<DNS::LookupResult const>, bool proxy_resolves_hostnames);
     void reset_for_retry();
     void update_alternative_services();
     bool should_retry_without_alternative_service(int curl_result_code) const;
@@ -304,6 +305,8 @@ private:
     Requests::RequestTimingInfo acquire_timing_info() const;
 
     Requests::NetworkUsage m_performance_origin;
+    u64 m_originating_page_id { 0 };
+    bool m_private_network_access_restricted { false };
     u64 m_performance_generation { 0 };
     u64 m_sampled_download_bytes { 0 };
     u64 m_sampled_upload_bytes { 0 };
@@ -342,7 +345,6 @@ private:
     Optional<Utf16String> m_disk_cache_partition;
     HTTP::CacheMode m_cache_mode { HTTP::CacheMode::Default };
     ConnectionFromClient* m_client { nullptr };
-    u64 m_originating_page_id { 0 };
 
     void* m_curl_multi_handle { nullptr };
     void* m_curl_easy_handle { nullptr };
