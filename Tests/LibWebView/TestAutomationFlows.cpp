@@ -11,6 +11,7 @@
 #include <LibCore/StandardPaths.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibTest/TestCase.h>
+#include <LibURL/Parser.h>
 #include <LibWebView/Automation/FlowStore.h>
 #include <LibWebView/Automation/FlowTypes.h>
 
@@ -117,6 +118,42 @@ TEST_CASE(locator_action_script_escapes_special_characters)
     EXPECT(script.contains(R"("value":"button[data-label=\"a'\\\"</script>\\n\"]")"sv));
     EXPECT(script.contains(R"("text":"line1\nline2 'quotes' \"double\"")"sv));
     EXPECT(script.contains("\"operation\":\"fill\""sv));
+}
+
+TEST_CASE(flow_navigation_checks_expected_origin_after_redirect)
+{
+    auto requested_url = URL::Parser::basic_parse("https://example.com/start"sv).release_value();
+    auto expected_origin = WebView::serialize_flow_web_origin(requested_url);
+    EXPECT(expected_origin.has_value());
+
+    auto same_origin = URL::Parser::basic_parse("https://example.com:443/next"sv).release_value();
+    auto other_host = URL::Parser::basic_parse("https://example.net/next"sv).release_value();
+    auto other_scheme = URL::Parser::basic_parse("http://example.com/next"sv).release_value();
+    auto other_port = URL::Parser::basic_parse("https://example.com:444/next"sv).release_value();
+
+    EXPECT(WebView::flow_url_matches_expected_origin(same_origin, expected_origin));
+    EXPECT(!WebView::flow_url_matches_expected_origin(other_host, expected_origin));
+    EXPECT(!WebView::flow_url_matches_expected_origin(other_scheme, expected_origin));
+    EXPECT(!WebView::flow_url_matches_expected_origin(other_port, expected_origin));
+    EXPECT(!WebView::flow_url_matches_expected_origin(URL::about_blank(), expected_origin));
+    EXPECT(WebView::flow_url_matches_expected_origin(URL::about_blank(), {}));
+}
+
+TEST_CASE(locator_action_script_enforces_expected_origin)
+{
+    WebView::FlowLocator locator;
+    locator.kind = WebView::FlowLocator::Kind::Css;
+    locator.value = "input[type=password]"_string;
+    JsonObject params;
+    params.set("text"sv, "secret"sv);
+
+    auto script = WebView::build_locator_action_script("fill"sv, locator, params, Optional<String> { "https://login.example"_string });
+    EXPECT(script.contains("window.location.origin !== cfg.expected_origin"sv));
+    EXPECT(script.contains("\"expected_origin\":\"https://login.example\""sv));
+    auto source = script.bytes_as_string_view();
+    auto guard = source.find("Flow origin changed before locator operation"sv);
+    auto mutation = source.find("setNativeValue(el, nextVal)"sv);
+    EXPECT(guard.has_value() && mutation.has_value() && *guard < *mutation);
 }
 
 TEST_CASE(flow_store_persistence_and_observers)

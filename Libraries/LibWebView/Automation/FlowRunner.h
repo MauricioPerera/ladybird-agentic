@@ -61,8 +61,10 @@ private:
         FlowDefinition flow;
         HashMap<String, String> runtime_vars;
         HashTable<String> tainted_runtime_vars;
+        HashMap<String, String> tainted_runtime_var_origins;
         FlowRunRecord record;
         u64 tab_id { 0 };
+        Optional<String> expected_origin;
         Optional<Vector<String>> allowed_origins;
         bool allow_eval { true };
         bool require_mcp_permission { false };

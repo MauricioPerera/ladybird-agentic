@@ -7,6 +7,7 @@
 #include <AK/JsonArray.h>
 #include <AK/StringBuilder.h>
 #include <AK/Time.h>
+#include <LibURL/URL.h>
 #include <LibWebView/Automation/FlowTypes.h>
 
 namespace WebView {
@@ -692,15 +693,34 @@ String interpolate_flow_variables(StringView input, HashMap<String, String> cons
     return MUST(builder.to_string());
 }
 
-String build_locator_action_script(StringView operation, FlowLocator const& locator, JsonObject const& params)
+Optional<String> serialize_flow_web_origin(URL::URL const& url)
+{
+    if (!url.scheme().is_one_of("http"sv, "https"sv))
+        return {};
+    auto origin = url.origin();
+    if (origin.is_opaque())
+        return {};
+    return origin.serialize();
+}
+
+bool flow_url_matches_expected_origin(URL::URL const& url, Optional<String> const& expected_origin)
+{
+    return !expected_origin.has_value() || serialize_flow_web_origin(url) == expected_origin;
+}
+
+String build_locator_action_script(StringView operation, FlowLocator const& locator, JsonObject const& params, Optional<String> expected_origin)
 {
     JsonObject config;
     config.set("operation"sv, operation);
     config.set("locator"sv, serialize_locator(locator));
     config.set("params"sv, params);
+    if (expected_origin.has_value())
+        config.set("expected_origin"sv, expected_origin.release_value());
     auto config_json = JsonValue { move(config) }.serialized();
 
     static constexpr auto script_prefix = R"JS(return (function(cfg) {
+  if (cfg.expected_origin && window.location.origin !== cfg.expected_origin)
+    return { ok: false, retryable: false, error: 'Flow origin changed before locator operation' };
   function norm(s) {
     return String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
   }

@@ -73,15 +73,15 @@ flowchart LR
 ## 4. Security Boundaries and Known Caveats
 
 - **Flow Provenance (`source`) & Tab Permissions (`MCP` vs `about:flows`)**: Every `FlowDefinition` records `source` (`"user"`, `"mcp"`, `"extension:<id>"`, or `"unknown"`). Legacy flows and imports without trusted provenance use `"unknown"`. Editing an existing flow in `about:flows` retains its source, including when running an inline draft with the same ID. The runner applies MCP policy to `"mcp"` and `"unknown"` sources, as well as MCP requests. The Hub assigns the effective access mode when creating the tab: `Blocked` for local-authority runs and `Full` for runs governed by MCP policy. The UI prompts before running externally authored flows. MCP cannot overwrite extension-owned flows. Private tabs (`IsPrivate::Yes`) are filtered out of `FlowsUI::send_state` and rejected by `Application::find_automation_view`.
-- **Variable Interpolation & Taint Guards**: Runtime outputs from `extract` and `eval` (`save_as`) are tracked in `tainted_runtime_vars`. `FlowRunner` blocks tainted variables from being interpolated into `upload_file` paths and blocks cross-origin `open` navigations derived from tainted variables; interpolated URLs and `press` keys reject control characters, and interpolated locators reject NUL bytes and values `> 2048` bytes. `fill.text` and selector interpolation remain active for templating non-privileged steps.
+- **Origin-Bound Interpolation & Taint Guards**: Each explicit `open` pins its requested HTTP(S) origin, and a cross-origin redirect fails before later steps run. Locator scripts re-check that origin in the destination document before interacting with it. Runtime outputs from `extract` and `eval` (`save_as`) retain their source origin; the runner blocks those values from being interpolated into a different origin, as well as blocking tainted `upload_file` paths. Interpolated URLs and `press` keys reject control characters, and interpolated locators reject NUL bytes and values `> 2048` bytes. Same-origin `fill.text` and selector interpolation remain available for normal templating.
 - **Run Pruning & Strict Delete**: Flows persist under `<data_dir>/flows/` (or instance storage directory). Both `FlowStore::reload()` and `FlowStore::upsert_run()` cap active history at `max_in_memory_runs = 50` and prune evicted `<run_id>.json` and `<run_id>_step_*.png` files from `runs/`. `FlowStore::delete_flow` returns `"Flow not found"` if the `id` does not exist on disk or in memory.
 
 ## 5. Testing
 
-Run the unit test suite (`10` test cases):
+The unit test suite contains 14 test cases.
 
 ```powershell
 ./Build/release/bin/TestLibWebView[.exe] --suite TestAutomationFlows
 ```
 
-Covers: `flow_id_validation`, `parse_and_serialize_flow_roundtrip`, `variable_interpolation_single_pass`, `locator_action_script_escapes_special_characters`, `flow_store_persistence_and_observers`, `flow_store_prunes_evicted_runs_from_disk`, `upload_file_step_parse_serialize_and_shadow_dom_script`, `flow_source_provenance_validation_and_roundtrip`, `flow_edits_and_legacy_flows_keep_their_execution_policy`, and `extract_flow_template_variables_detects_placeholders`. MCP flow lifecycle tools (`list_flows`, `get_flow`, `save_flow`, `delete_flow`, `run_flow`, `list_flow_runs`, `get_flow_run`, `cancel_flow_run`) are verified in `TestMCPAutomation`.
+The suite verifies flow definitions, variable interpolation, locator scripts, redirect origin checks, store persistence, provenance, uploads, downloads, and validation of flow actions. `TestMCPAutomation` verifies the MCP flow lifecycle tools (`list_flows`, `get_flow`, `save_flow`, `delete_flow`, `run_flow`, `list_flow_runs`, `get_flow_run`, `cancel_flow_run`).

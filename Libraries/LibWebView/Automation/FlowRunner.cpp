@@ -52,6 +52,38 @@ static bool uses_tainted_var(StringView tmpl, HashTable<String> const& tainted)
     return false;
 }
 
+static bool uses_cross_origin_tainted_var(StringView tmpl, HashTable<String> const& tainted, HashMap<String, String> const& tainted_origins, Optional<String> const& destination_origin)
+{
+    if (tainted.is_empty() || tmpl.is_empty())
+        return false;
+    for (auto const& key : extract_flow_template_variables(tmpl)) {
+        if (!tainted.contains(key))
+            continue;
+        auto source_origin = tainted_origins.get(key);
+        if (!source_origin.has_value() || !destination_origin.has_value() || *source_origin != *destination_origin)
+            return true;
+    }
+    return false;
+}
+
+static bool has_cross_origin_tainted_var(HashTable<String> const& tainted, HashMap<String, String> const& tainted_origins, Optional<String> const& destination_origin)
+{
+    for (auto const& key : tainted) {
+        auto source_origin = tainted_origins.get(key);
+        if (!source_origin.has_value() || !destination_origin.has_value() || *source_origin != *destination_origin)
+            return true;
+    }
+    return false;
+}
+
+static String guard_script_for_origin(StringView script, Optional<String> const& expected_origin)
+{
+    if (!expected_origin.has_value())
+        return String::from_utf8_without_validation(script.bytes());
+    auto serialized_origin = JsonValue { *expected_origin }.serialized();
+    return MUST(String::formatted("if (window.location.origin !== {}) throw new Error('Flow origin changed before script execution');\n{}", serialized_origin, script));
+}
+
 static ErrorOr<void> validate_interpolated_locator_field(StringView value)
 {
     if (value.contains('\0'))
@@ -161,6 +193,7 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
 
     u64 resolved_tab_id = 0;
     bool opened_tab = false;
+    Optional<String> initial_origin;
     if (request.tab_id.has_value()) {
         auto view = m_application.find_automation_view(*request.tab_id, request.require_mcp_permission);
         if (!view.has_value())
@@ -170,6 +203,7 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
         if (request.allowed_origins.has_value() && view->url() != URL::about_blank() && !is_url_allowed_by_origins(view->url(), *request.allowed_origins))
             return Error::from_string_literal("Target tab is outside allowed service origins");
         resolved_tab_id = view->view_id();
+        initial_origin = serialize_flow_web_origin(view->url());
     } else if (request.open_new_tab) {
         auto view = m_application.open_automation_tab(Web::HTML::ActivateTab::Yes, request.require_mcp_permission);
         if (!view.has_value())
@@ -185,6 +219,7 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
     active->run_id = run_id;
     active->flow = flow.release_value();
     active->tab_id = resolved_tab_id;
+    active->expected_origin = move(initial_origin);
     active->allowed_origins = move(request.allowed_origins);
     active->allow_eval = request.allow_eval;
     active->require_mcp_permission = request.require_mcp_permission;
@@ -196,8 +231,11 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
         active->runtime_vars.set(k, v);
     for (auto const& [k, v] : request.variables)
         active->runtime_vars.set(k, v);
-    for (auto const& k : request.tainted_variables)
+    for (auto const& k : request.tainted_variables) {
         active->tainted_runtime_vars.set(k);
+        if (active->expected_origin.has_value())
+            active->tainted_runtime_var_origins.set(k, *active->expected_origin);
+    }
 
     active->record.run_id = run_id;
     active->record.flow_id = active->flow.id;
@@ -310,6 +348,11 @@ void FlowRunner::run_next_step(String const& run_id)
 
     auto const idx = run.step_index;
     auto const& step = run.flow.steps[idx];
+    if (step.action != FlowStep::Action::Open && step.action != FlowStep::Action::Sleep
+        && !flow_url_matches_expected_origin(view->url(), run.expected_origin)) {
+        fail_run(run_id, "Flow blocked: tab origin changed outside an explicit open step"_string);
+        return;
+    }
     if (run.allowed_origins.has_value() && step.action != FlowStep::Action::Open && step.action != FlowStep::Action::Sleep) {
         if (!is_url_allowed_by_origins(view->url(), *run.allowed_origins)) {
             fail_run(run_id, "Service flow blocked: tab navigated outside allowed service origins"_string);
@@ -336,11 +379,10 @@ void FlowRunner::run_next_step(String const& run_id)
             return;
         }
         auto url = parsed.release_value();
-        if (uses_tainted_var(*step.url, run.tainted_runtime_vars)) {
-            if (view->url().scheme().is_one_of("http"sv, "https"sv) && !view->url().origin().is_opaque() && !url.origin().is_same_origin(view->url().origin())) {
-                fail_run(run_id, "Refusing cross-origin navigation derived from untrusted page-extracted variable"_string);
-                return;
-            }
+        auto target_origin = serialize_flow_web_origin(url);
+        if (uses_cross_origin_tainted_var(*step.url, run.tainted_runtime_vars, run.tainted_runtime_var_origins, target_origin)) {
+            fail_run(run_id, "Refusing cross-origin navigation derived from untrusted page-extracted variable"_string);
+            return;
         }
         if (run.allowed_origins.has_value() && !is_url_allowed_by_origins(url, *run.allowed_origins)) {
             fail_run(run_id, "Service flow blocked: target URL origin is not allowed for this service"_string);
@@ -357,8 +399,10 @@ void FlowRunner::run_next_step(String const& run_id)
             }
         }
         auto execute_open = [this, run_id, idx, tab_id = run.tab_id, require_mcp = run.require_mcp_permission, wait_for_load = step.wait_for_load, timeout_ms](ViewImplementation& target_view, ActiveRun& target_run, URL::URL const& target_url) {
+            target_run.expected_origin = serialize_flow_web_origin(target_url);
             if (wait_for_load && target_url != URL::about_blank()) {
-                target_run.nav_wait_id = m_application.start_automation_navigation_wait(tab_id, timeout_ms, require_mcp, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id, require_mcp](ErrorOr<void> result) {
+                auto expected_origin = target_run.expected_origin;
+                target_run.nav_wait_id = m_application.start_automation_navigation_wait(tab_id, timeout_ms, require_mcp, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id, require_mcp, expected_origin = move(expected_origin)](ErrorOr<void> result) {
                     if (!weak_self)
                         return;
                     if (auto active = weak_self->m_active_runs.get(run_id); active.has_value())
@@ -367,16 +411,23 @@ void FlowRunner::run_next_step(String const& run_id)
                         weak_self->fail_run(run_id, MUST(String::formatted("Navigation failed: {}", result.error())));
                         return;
                     }
-                    if (auto landed_view = weak_self->m_application.find_automation_view(tab_id, require_mcp); landed_view.has_value()) {
-                        if (landed_view->url().scheme() == "about"sv && landed_view->url() != URL::about_blank()) {
-                            weak_self->fail_run(run_id, MUST(String::formatted("Navigation landed on browser error page '{}' (check SSL certificate or network)", landed_view->url().to_string())));
+                    auto landed_view = weak_self->m_application.find_automation_view(tab_id, require_mcp);
+                    if (!landed_view.has_value()) {
+                        weak_self->fail_run(run_id, "Target tab disappeared or permission was revoked during navigation"_string);
+                        return;
+                    }
+                    if (landed_view->url().scheme() == "about"sv && landed_view->url() != URL::about_blank()) {
+                        weak_self->fail_run(run_id, MUST(String::formatted("Navigation landed on browser error page '{}' (check SSL certificate or network)", landed_view->url().to_string())));
+                        return;
+                    }
+                    if (!flow_url_matches_expected_origin(landed_view->url(), expected_origin)) {
+                        weak_self->fail_run(run_id, "Flow blocked: navigation redirected to a different origin"_string);
+                        return;
+                    }
+                    if (auto active = weak_self->m_active_runs.get(run_id); active.has_value() && active.value()->allowed_origins.has_value()) {
+                        if (!is_url_allowed_by_origins(landed_view->url(), *active.value()->allowed_origins)) {
+                            weak_self->fail_run(run_id, "Service flow blocked: navigation redirected outside allowed service origins"_string);
                             return;
-                        }
-                        if (auto active = weak_self->m_active_runs.get(run_id); active.has_value() && active.value()->allowed_origins.has_value()) {
-                            if (!is_url_allowed_by_origins(landed_view->url(), *active.value()->allowed_origins)) {
-                                weak_self->fail_run(run_id, "Service flow blocked: navigation redirected outside allowed service origins"_string);
-                                return;
-                            }
                         }
                     }
                     weak_self->complete_current_step(run_id, idx);
@@ -539,6 +590,20 @@ void FlowRunner::run_next_step(String const& run_id)
             return;
         }
         auto locator = locator_or_err.release_value();
+        auto current_origin = serialize_flow_web_origin(view->url());
+        auto locator_uses_cross_origin_taint = uses_cross_origin_tainted_var(step.locator->value, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin)
+            || uses_cross_origin_tainted_var(step.locator->role, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin)
+            || (step.locator->name.has_value() && uses_cross_origin_tainted_var(*step.locator->name, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin));
+        bool params_use_cross_origin_taint = false;
+        if (step.action == FlowStep::Action::Fill)
+            params_use_cross_origin_taint = uses_cross_origin_tainted_var(*step.text, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin);
+        else if (step.action == FlowStep::Action::AssertText)
+            params_use_cross_origin_taint = (step.contains.has_value() && uses_cross_origin_tainted_var(*step.contains, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin))
+                || (step.equals.has_value() && uses_cross_origin_tainted_var(*step.equals, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin));
+        if (locator_uses_cross_origin_taint || params_use_cross_origin_taint) {
+            fail_run(run_id, "Refusing to expose page-extracted flow data to a different origin"_string);
+            return;
+        }
         JsonObject params;
         if (step.action == FlowStep::Action::Fill) {
             params.set("text"sv, interpolate_flow_variables(*step.text, run.runtime_vars));
@@ -549,7 +614,7 @@ void FlowRunner::run_next_step(String const& run_id)
             if (step.equals.has_value())
                 params.set("equals"sv, interpolate_flow_variables(*step.equals, run.runtime_vars));
         }
-        auto script = build_locator_action_script(flow_action_name(step.action), locator, params);
+        auto script = build_locator_action_script(flow_action_name(step.action), locator, params, run.expected_origin);
         if (run.require_mcp_permission && is_mutation) {
             auto origin_label = view->url().origin().is_opaque() ? view->url().to_string() : view->url().origin().serialize();
             auto action_name = String::from_utf8_without_validation(flow_action_name(step.action).bytes());
@@ -579,6 +644,17 @@ void FlowRunner::run_next_step(String const& run_id)
             return;
         }
         String script;
+        auto current_origin = serialize_flow_web_origin(view->url());
+        bool uses_cross_origin_taint = uses_cross_origin_tainted_var(*step.key, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin);
+        if (step.locator.has_value()) {
+            uses_cross_origin_taint |= uses_cross_origin_tainted_var(step.locator->value, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin)
+                || uses_cross_origin_tainted_var(step.locator->role, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin)
+                || (step.locator->name.has_value() && uses_cross_origin_tainted_var(*step.locator->name, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin));
+        }
+        if (uses_cross_origin_taint) {
+            fail_run(run_id, "Refusing to expose page-extracted flow data to a different origin"_string);
+            return;
+        }
         if (step.locator.has_value()) {
             auto locator_or_err = interpolate_locator(*step.locator, run.runtime_vars);
             if (locator_or_err.is_error()) {
@@ -588,11 +664,15 @@ void FlowRunner::run_next_step(String const& run_id)
             auto locator = locator_or_err.release_value();
             JsonObject params;
             params.set("key"sv, key);
-            script = build_locator_action_script("press"sv, locator, params);
+            script = build_locator_action_script("press"sv, locator, params, run.expected_origin);
         } else {
             JsonObject cfg;
             cfg.set("key"sv, key);
+            if (run.expected_origin.has_value())
+                cfg.set("expected_origin"sv, *run.expected_origin);
             script = MUST(String::formatted(R"JS(return (function(cfg) {{
+  if (cfg.expected_origin && window.location.origin !== cfg.expected_origin)
+    return {{ ok: false, retryable: false, error: 'Flow origin changed before key press' }};
   var el = document.activeElement || document.body || document.documentElement;
   if (!el) return {{ ok: false, retryable: true, error: 'No active element' }};
   var init = {{ key: cfg.key, bubbles: true, cancelable: true }};
@@ -642,6 +722,11 @@ void FlowRunner::run_next_step(String const& run_id)
             }
             m_application.record_mcp_sensitive_read(*view);
         }
+        auto current_origin = serialize_flow_web_origin(view->url());
+        if (has_cross_origin_tainted_var(run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin)) {
+            fail_run(run_id, "Refusing to expose page-extracted flow data to a different origin"_string);
+            return;
+        }
         JsonObject vars_json;
         for (auto const& [k, v] : run.runtime_vars)
             vars_json.set(k, v);
@@ -650,7 +735,7 @@ void FlowRunner::run_next_step(String const& run_id)
         args.must_append(move(vars_json));
 
         JsonObject payload;
-        payload.set("script"sv, *step.script);
+        payload.set("script"sv, guard_script_for_origin(*step.script, run.expected_origin));
         payload.set("args"sv, move(args));
 
         auto run_eval = [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id = run.tab_id, require_mcp = run.require_mcp_permission, payload = move(payload)]() mutable {
@@ -764,7 +849,14 @@ void FlowRunner::run_next_step(String const& run_id)
             return;
         }
         auto locator = locator_or_err.release_value();
-        auto script = build_locator_action_script("resolve_upload_input"sv, locator, {});
+        auto current_origin = serialize_flow_web_origin(view->url());
+        if (uses_cross_origin_tainted_var(step.locator->value, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin)
+            || uses_cross_origin_tainted_var(step.locator->role, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin)
+            || (step.locator->name.has_value() && uses_cross_origin_tainted_var(*step.locator->name, run.tainted_runtime_vars, run.tainted_runtime_var_origins, current_origin))) {
+            fail_run(run_id, "Refusing to expose page-extracted flow data to a different origin"_string);
+            return;
+        }
+        auto script = build_locator_action_script("resolve_upload_input"sv, locator, {}, run.expected_origin);
         if (run.require_mcp_permission) {
             StringBuilder files_summary;
             for (auto const& p : validated_paths) {
@@ -1392,9 +1484,17 @@ void FlowRunner::complete_current_step(String const& run_id, size_t step_index, 
     if (run.finished || run.step_index != step_index)
         return;
 
+    auto const& step_def = run.flow.steps[step_index];
+    if (step_def.action != FlowStep::Action::Open && run.expected_origin.has_value()) {
+        auto view = m_application.find_automation_view(run.tab_id, run.require_mcp_permission);
+        if (!view.has_value() || !flow_url_matches_expected_origin(view->url(), run.expected_origin)) {
+            fail_run(run_id, "Flow blocked: tab origin changed while a step was running"_string);
+            return;
+        }
+    }
+
     cleanup_run_timers(run);
 
-    auto const& step_def = run.flow.steps[step_index];
     auto& step_res = run.record.steps[step_index];
     step_res.status = "passed"_string;
     step_res.duration_ms = (MonotonicTime::now() - run.step_started_at).to_milliseconds();
@@ -1441,8 +1541,15 @@ void FlowRunner::complete_current_step(String const& run_id, size_t step_index, 
                     run.runtime_vars.set(key, *preview_url);
             }
         }
-        if (step_def.action == FlowStep::Action::Extract || step_def.action == FlowStep::Action::Eval || step_def.action == FlowStep::Action::CallPageTool)
+        if (step_def.action == FlowStep::Action::Extract || step_def.action == FlowStep::Action::Eval || step_def.action == FlowStep::Action::CallPageTool) {
             run.tainted_runtime_vars.set(key);
+            // The script guard or native document-bound WebMCP call protects the
+            // origin expected at execution time. The tab can navigate before the callback.
+            if (run.expected_origin.has_value())
+                run.tainted_runtime_var_origins.set(key, *run.expected_origin);
+            else
+                run.tainted_runtime_var_origins.remove(key);
+        }
     }
 
     run.step_index += 1;
