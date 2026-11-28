@@ -351,3 +351,45 @@ TEST_CASE(extract_flow_template_variables_detects_placeholders)
     EXPECT_EQ(vars[0], "host"sv);
     EXPECT_EQ(vars[1], "token"sv);
 }
+
+TEST_CASE(download_flow_steps_roundtrip)
+{
+    auto flow_json = MUST(JsonValue::from_string(R"JSON({
+        "id": "download-and-capture",
+        "name": "Download and Capture",
+        "steps": [
+            {
+                "action": "wait_for_download",
+                "filename_contains": "export.csv",
+                "container_id": "agent",
+                "download_id": 42,
+                "save_as": "dl"
+            },
+            {
+                "action": "capture_download_artifact",
+                "download_id": "{{dl}}",
+                "label": "report.csv",
+                "save_as": "art"
+            }
+        ]
+    })JSON"sv));
+    auto parsed = MUST(WebView::parse_flow_definition(flow_json));
+    EXPECT_EQ(parsed.steps.size(), 2u);
+    EXPECT_EQ(parsed.steps[0].action, WebView::FlowStep::Action::WaitForDownload);
+    EXPECT_EQ(parsed.steps[0].filename_contains.value_or(String {}), "export.csv"sv);
+    EXPECT_EQ(parsed.steps[0].container_id.value_or(String {}), "agent"sv);
+    EXPECT_EQ(parsed.steps[0].download_id.value_or(String {}), "42"sv);
+    EXPECT_EQ(parsed.steps[0].save_as.value_or(String {}), "dl"sv);
+
+    EXPECT_EQ(parsed.steps[1].action, WebView::FlowStep::Action::CaptureDownloadArtifact);
+    EXPECT_EQ(parsed.steps[1].download_id.value_or(String {}), "{{dl}}"sv);
+    EXPECT_EQ(parsed.steps[1].label.value_or(String {}), "report.csv"sv);
+    EXPECT_EQ(parsed.steps[1].save_as.value_or(String {}), "art"sv);
+
+    auto serialized = WebView::serialize_flow_definition(parsed);
+    auto reparsed = MUST(WebView::parse_flow_definition(JsonValue { move(serialized) }));
+    EXPECT_EQ(reparsed.steps[0].action, WebView::FlowStep::Action::WaitForDownload);
+    EXPECT_EQ(reparsed.steps[0].download_id.value_or(String {}), "42"sv);
+    EXPECT_EQ(reparsed.steps[1].action, WebView::FlowStep::Action::CaptureDownloadArtifact);
+    EXPECT_EQ(reparsed.steps[1].download_id.value_or(String {}), "{{dl}}"sv);
+}

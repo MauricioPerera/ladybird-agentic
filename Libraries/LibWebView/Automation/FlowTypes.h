@@ -55,6 +55,8 @@ struct WEBVIEW_API FlowStep {
         Sleep,
         Screenshot,
         UploadFile,
+        WaitForDownload,
+        CaptureDownloadArtifact,
     };
 
     Action action { Action::Open };
@@ -70,6 +72,9 @@ struct WEBVIEW_API FlowStep {
     bool wait_for_load { true };
     Optional<String> script;
     Optional<String> save_as;
+    Optional<String> filename_contains;
+    Optional<String> download_id;
+    Optional<String> container_id;
     Optional<u32> timeout_ms;
     Optional<u32> ms;
 };

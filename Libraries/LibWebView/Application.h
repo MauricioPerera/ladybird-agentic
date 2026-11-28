@@ -515,6 +515,9 @@ public:
     void enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete);
     u64 start_automation_navigation_wait(u64 view_id, u32 timeout_ms, bool require_mcp_permission, Function<void(ErrorOr<void>)> on_complete);
     void cancel_automation_navigation_wait(u64 wait_id);
+    u64 start_automation_download_wait(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete);
+    void cancel_automation_download_wait(u64 wait_id);
+    void capture_automation_download_artifact(u64 download_id, Optional<String> label, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete);
     ByteString effective_upload_directory() const;
     bool upload_directory_overridden_by_cli() const;
     ErrorOr<void> open_upload_directory() const;
@@ -1110,6 +1113,7 @@ private:
         Optional<String> filename_contains;
         Optional<String> container_id;
         Optional<i64> since_ms;
+        bool enforce_mcp_policy { true };
         RefPtr<Core::Timer> timer;
         MCP::OnToolCallComplete on_complete;
     };
@@ -1144,6 +1148,11 @@ private:
     HashTable<u64> m_mcp_suppressed_notification_ids;
     HashMap<u64, OwnPtr<PendingMCPDownloadWait>> m_mcp_download_waits;
     OwnPtr<MCPDownloadObserver> m_mcp_download_observer;
+    struct MCPDownloadSSENotifyState {
+        FileDownloader::DownloadStatus status { FileDownloader::DownloadStatus::InProgress };
+        MonotonicTime last_sent;
+    };
+    HashMap<u64, MCPDownloadSSENotifyState> m_mcp_download_sse_last_notified;
 
     mutable HashMap<u64, u64> m_navigation_listener_ids;
 

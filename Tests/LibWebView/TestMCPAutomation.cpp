@@ -1682,15 +1682,28 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
 
     auto action_enum = step_props->get_object("action"sv)->get_array("enum"sv);
     EXPECT(action_enum.has_value());
-    EXPECT_EQ(action_enum->size(), 16u);
+    EXPECT_EQ(action_enum->size(), 18u);
     bool has_upload_file_step = false;
+    bool has_wait_for_download_step = false;
+    bool has_capture_download_step = false;
     action_enum->for_each([&](JsonValue const& v) {
-        if (v.is_string() && v.as_string() == "upload_file"sv)
+        if (!v.is_string())
+            return;
+        if (v.as_string() == "upload_file"sv)
             has_upload_file_step = true;
+        else if (v.as_string() == "wait_for_download"sv)
+            has_wait_for_download_step = true;
+        else if (v.as_string() == "capture_download_artifact"sv)
+            has_capture_download_step = true;
     });
     EXPECT(has_upload_file_step);
+    EXPECT(has_wait_for_download_step);
+    EXPECT(has_capture_download_step);
     EXPECT(step_props->has("path"sv));
     EXPECT(step_props->has("paths"sv));
+    EXPECT(step_props->has("filename_contains"sv));
+    EXPECT(step_props->has("download_id"sv));
+    EXPECT(step_props->has("container_id"sv));
 
     auto locator_kind_enum = step_props->get_object("locator"sv)
                                  ->get_object("properties"sv)
@@ -3127,12 +3140,33 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
         EXPECT(raw.string_view().starts_with("HTTP/1.1 406 "sv));
     }
 
-    // resources/list advertises ladybird://notifications.
+    // resources/list advertises ladybird://notifications and ladybird://downloads.
     auto list_res = call_mcp_rpc(port, token, 1, "resources/list"sv, JsonObject {});
     auto listed_resources = list_res.get_object("result"sv)->get_array("resources"sv);
     EXPECT(listed_resources.has_value());
-    EXPECT_EQ(listed_resources->size(), 1u);
+    EXPECT_EQ(listed_resources->size(), 2u);
     EXPECT_EQ(listed_resources->at(0).as_object().get_string("uri"sv), "ladybird://notifications"_string);
+    EXPECT_EQ(listed_resources->at(1).as_object().get_string("uri"sv), "ladybird://downloads"_string);
+
+    // Download SSE URI validation (subscribe/reject malformed URIs).
+    {
+        for (auto valid_uri : { "ladybird://downloads"sv, "ladybird://downloads/container/agent"sv, "ladybird://downloads/42"sv }) {
+            JsonObject p;
+            p.set("uri"sv, valid_uri);
+            auto r = call_mcp_rpc(port, token, 101, "resources/subscribe"sv, move(p));
+            EXPECT(!r.has("error"sv));
+            JsonObject up;
+            up.set("uri"sv, valid_uri);
+            auto ur = call_mcp_rpc(port, token, 102, "resources/unsubscribe"sv, move(up));
+            EXPECT(!ur.has("error"sv));
+        }
+        for (auto bad_uri : { "ladybird://downloads/bad"sv, "ladybird://downloads/container/../etc"sv, "ladybird://downloads/container/"sv }) {
+            JsonObject p;
+            p.set("uri"sv, bad_uri);
+            auto r = call_mcp_rpc(port, token, 103, "resources/subscribe"sv, move(p));
+            EXPECT(r.has("error"sv));
+        }
+    }
 
     // Open persistent SSE stream via GET /mcp.
     auto sse_socket = MUST(Core::TCPSocket::connect(Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port }));
@@ -3178,7 +3212,13 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
     auto sub_resp = call_mcp_rpc(port, token, 2, "resources/subscribe"sv, move(sub_params));
     EXPECT(!sub_resp.has("error"sv));
 
+    JsonObject sub_dl_params;
+    sub_dl_params.set("uri"sv, "ladybird://downloads"sv);
+    auto sub_dl_resp = call_mcp_rpc(port, token, 201, "resources/subscribe"sv, move(sub_dl_params));
+    EXPECT(!sub_dl_resp.has("error"sv));
+
     server->notify_resource_updated("ladybird://notifications"sv);
+    server->notify_resource_updated("ladybird://downloads"sv);
 
     JsonObject log_data;
     log_data.set("title"sv, "Deploy Finished"sv);
@@ -3193,7 +3233,9 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
     push_timeout->start();
     Core::EventLoop::current().spin_until([&] {
         auto v = sse_stream_data.string_view();
-        return v.contains("notifications/resources/updated"sv) && v.contains("Deploy Finished"sv);
+        return v.contains("notifications/resources/updated"sv)
+            && v.contains("\"ladybird://downloads\""sv)
+            && v.contains("Deploy Finished"sv);
     });
     push_timeout->stop();
 

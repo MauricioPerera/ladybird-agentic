@@ -92,6 +92,10 @@ StringView flow_action_name(FlowStep::Action action)
         return "screenshot"sv;
     case FlowStep::Action::UploadFile:
         return "upload_file"sv;
+    case FlowStep::Action::WaitForDownload:
+        return "wait_for_download"sv;
+    case FlowStep::Action::CaptureDownloadArtifact:
+        return "capture_download_artifact"sv;
     }
     VERIFY_NOT_REACHED();
 }
@@ -151,6 +155,10 @@ static Optional<FlowStep::Action> parse_step_action(StringView action)
         return FlowStep::Action::Screenshot;
     if (action == "upload_file"sv)
         return FlowStep::Action::UploadFile;
+    if (action == "wait_for_download"sv)
+        return FlowStep::Action::WaitForDownload;
+    if (action == "capture_download_artifact"sv)
+        return FlowStep::Action::CaptureDownloadArtifact;
     return {};
 }
 
@@ -275,6 +283,17 @@ static ErrorOr<FlowStep> parse_step(JsonValue const& value)
         step.save_as = *save_as;
     else if (auto name = obj.get_string("name"sv); name.has_value() && !name->is_empty())
         step.save_as = *name;
+    if (auto filename_contains = obj.get_string("filename_contains"sv); filename_contains.has_value() && !filename_contains->is_empty())
+        step.filename_contains = *filename_contains;
+    if (auto dl_id_str = obj.get_string("download_id"sv); dl_id_str.has_value() && !dl_id_str->is_empty())
+        step.download_id = *dl_id_str;
+    else if (auto dl_id_int = obj.get_integer<i64>("download_id"sv); dl_id_int.has_value()) {
+        if (*dl_id_int <= 0)
+            return Error::from_string_literal("Step 'download_id' must be positive");
+        step.download_id = String::number(static_cast<u64>(*dl_id_int));
+    }
+    if (auto container_id = obj.get_string("container_id"sv); container_id.has_value() && !container_id->is_empty())
+        step.container_id = *container_id;
     if (auto timeout_ms = obj.get_integer<i64>("timeout_ms"sv); timeout_ms.has_value())
         step.timeout_ms = clamp_timeout_ms(*timeout_ms);
     if (auto ms = obj.get_integer<i64>("ms"sv); ms.has_value())
@@ -321,6 +340,8 @@ static ErrorOr<FlowStep> parse_step(JsonValue const& value)
     case FlowStep::Action::Forward:
     case FlowStep::Action::Sleep:
     case FlowStep::Action::Screenshot:
+    case FlowStep::Action::WaitForDownload:
+    case FlowStep::Action::CaptureDownloadArtifact:
         break;
     case FlowStep::Action::UploadFile:
         if (!step.locator.has_value())
@@ -448,6 +469,12 @@ JsonObject serialize_flow_definition(FlowDefinition const& flow)
             s.set("script"sv, *step.script);
         if (step.save_as.has_value())
             s.set("save_as"sv, *step.save_as);
+        if (step.filename_contains.has_value())
+            s.set("filename_contains"sv, *step.filename_contains);
+        if (step.download_id.has_value())
+            s.set("download_id"sv, *step.download_id);
+        if (step.container_id.has_value())
+            s.set("container_id"sv, *step.container_id);
         if (step.timeout_ms.has_value())
             s.set("timeout_ms"sv, static_cast<u64>(*step.timeout_ms));
         if (step.ms.has_value())

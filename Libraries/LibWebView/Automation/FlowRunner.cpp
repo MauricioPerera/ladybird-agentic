@@ -105,6 +105,10 @@ void FlowRunner::cleanup_run_timers(ActiveRun& run)
         m_application.cancel_automation_navigation_wait(*run.nav_wait_id);
         run.nav_wait_id.clear();
     }
+    if (run.download_wait_id.has_value()) {
+        m_application.cancel_automation_download_wait(*run.download_wait_id);
+        run.download_wait_id.clear();
+    }
 }
 
 ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(FlowRunRecord const&)> on_complete)
@@ -171,6 +175,7 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
     active->record.status = "running"_string;
     active->record.tab_id = resolved_tab_id;
     active->record.started_at_ms = UnixDateTime::now().milliseconds_since_epoch();
+    active->run_started_epoch_ms = active->record.started_at_ms;
     active->record.total_steps = active->flow.steps.size();
 
     active->record.steps.ensure_capacity(active->flow.steps.size());
@@ -768,6 +773,140 @@ void FlowRunner::run_next_step(String const& run_id)
         execute_upload_step_attempt(run_id, idx, move(script), move(validated_paths), timeout_ms);
         return;
     }
+
+    case FlowStep::Action::WaitForDownload: {
+        if (run.require_mcp_permission) {
+            if (auto err = m_application.check_mcp_read_allowed(run.tab_id, "wait for download"sv); err.has_value()) {
+                fail_run(run_id, *err);
+                return;
+            }
+        }
+        Optional<u64> parsed_download_id;
+        if (step.download_id.has_value()) {
+            if (uses_tainted_var(*step.download_id, run.tainted_runtime_vars)) {
+                fail_run(run_id, "Refusing to interpolate untrusted page-extracted variable into wait_for_download download_id"_string);
+                return;
+            }
+            auto resolved_id = interpolate_flow_variables(*step.download_id, run.runtime_vars);
+            parsed_download_id = resolved_id.bytes_as_string_view().trim_whitespace().to_number<u64>();
+            if (!parsed_download_id.has_value() || *parsed_download_id == 0) {
+                fail_run(run_id, MUST(String::formatted("Invalid download_id in wait_for_download step: '{}'", resolved_id)));
+                return;
+            }
+        }
+        Optional<String> filename_contains;
+        if (step.filename_contains.has_value())
+            filename_contains = interpolate_flow_variables(*step.filename_contains, run.runtime_vars);
+
+        Optional<String> resolved_container;
+        if (step.container_id.has_value()) {
+            if (uses_tainted_var(*step.container_id, run.tainted_runtime_vars)) {
+                fail_run(run_id, "Refusing to interpolate untrusted page-extracted variable into wait_for_download container_id"_string);
+                return;
+            }
+            resolved_container = interpolate_flow_variables(*step.container_id, run.runtime_vars);
+        } else {
+            resolved_container = String::from_utf8_without_validation(view->container_id().bytes());
+        }
+
+        auto since_ms = parsed_download_id.has_value() ? Optional<i64> {} : Optional<i64> { run.run_started_epoch_ms };
+        auto wait_timeout = min<u32>(timeout_ms, 60000u);
+        auto wait_id = m_application.start_automation_download_wait(parsed_download_id, move(filename_contains), move(resolved_container), since_ms, wait_timeout, run.require_mcp_permission, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx](MCP::ToolCallResult result) {
+            if (!weak_self)
+                return;
+            auto active = weak_self->m_active_runs.get(run_id);
+            if (!active.has_value())
+                return;
+            auto& active_run = *active.value();
+            active_run.download_wait_id.clear();
+            if (active_run.finished || active_run.step_index != idx)
+                return;
+            if (result.is_error || result.text.is_empty()) {
+                weak_self->fail_run(run_id, result.text.is_empty() ? "Download wait failed"_string : result.text);
+                return;
+            }
+            auto parsed = JsonValue::from_string(result.text);
+            if (parsed.is_error() || !parsed.value().is_object()) {
+                weak_self->fail_run(run_id, "Unexpected non-JSON response from download wait"_string);
+                return;
+            }
+            auto dl_opt = parsed.value().as_object().get_object("download"sv);
+            if (!dl_opt.has_value()) {
+                weak_self->fail_run(run_id, "Download wait response missing 'download' object"_string);
+                return;
+            }
+            auto dl_obj = *dl_opt;
+            if (auto dl_id = dl_obj.get_integer<u64>("download_id"sv); dl_id.has_value())
+                active_run.last_download_id = *dl_id;
+            auto status = dl_obj.get_string("status"sv).value_or(String {});
+            if (status != "completed"sv) {
+                auto err = dl_obj.get_string("error"sv);
+                if (err.has_value() && !err->is_empty())
+                    weak_self->fail_run(run_id, MUST(String::formatted("Download finished with status '{}': {}", status, *err)));
+                else
+                    weak_self->fail_run(run_id, MUST(String::formatted("Download finished with non-completed status '{}'", status)));
+                return;
+            }
+            weak_self->complete_current_step(run_id, idx, JsonValue { move(dl_obj) });
+        });
+        if (wait_id != 0) {
+            if (auto active = m_active_runs.get(run_id); active.has_value() && !active.value()->finished && active.value()->step_index == idx)
+                active.value()->download_wait_id = wait_id;
+        }
+        return;
+    }
+
+    case FlowStep::Action::CaptureDownloadArtifact: {
+        if (run.require_mcp_permission) {
+            if (auto err = m_application.check_mcp_read_allowed(run.tab_id, "capture download artifact"sv); err.has_value()) {
+                fail_run(run_id, *err);
+                return;
+            }
+        }
+        Optional<u64> target_download_id;
+        if (step.download_id.has_value()) {
+            if (uses_tainted_var(*step.download_id, run.tainted_runtime_vars)) {
+                fail_run(run_id, "Refusing to interpolate untrusted page-extracted variable into capture_download_artifact download_id"_string);
+                return;
+            }
+            auto resolved_id = interpolate_flow_variables(*step.download_id, run.runtime_vars);
+            target_download_id = resolved_id.bytes_as_string_view().trim_whitespace().to_number<u64>();
+            if (!target_download_id.has_value() || *target_download_id == 0) {
+                fail_run(run_id, MUST(String::formatted("Invalid download_id in capture_download_artifact step: '{}'", resolved_id)));
+                return;
+            }
+        } else {
+            target_download_id = run.last_download_id;
+        }
+        if (!target_download_id.has_value() || *target_download_id == 0) {
+            fail_run(run_id, "Step 'capture_download_artifact' requires 'download_id' or a prior 'wait_for_download' step"_string);
+            return;
+        }
+        Optional<String> label;
+        if (step.label.has_value())
+            label = interpolate_flow_variables(*step.label, run.runtime_vars);
+
+        m_application.capture_automation_download_artifact(*target_download_id, move(label), run.require_mcp_permission, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx](MCP::ToolCallResult result) {
+            if (!weak_self)
+                return;
+            auto active = weak_self->m_active_runs.get(run_id);
+            if (!active.has_value())
+                return;
+            auto& active_run = *active.value();
+            if (active_run.finished || active_run.step_index != idx)
+                return;
+            if (result.is_error || result.text.is_empty()) {
+                weak_self->fail_run(run_id, result.text.is_empty() ? "Download artifact capture failed"_string : result.text);
+                return;
+            }
+            auto parsed = JsonValue::from_string(result.text);
+            if (parsed.is_error())
+                weak_self->complete_current_step(run_id, idx, JsonValue { result.text });
+            else
+                weak_self->complete_current_step(run_id, idx, parsed.release_value());
+        });
+        return;
+    }
     }
 }
 
@@ -1048,13 +1187,27 @@ void FlowRunner::complete_current_step(String const& run_id, size_t step_index, 
     step_res.screenshot_path = move(screenshot_path);
 
     if (step_def.action == FlowStep::Action::Extract
-        || ((step_def.action == FlowStep::Action::Eval || step_def.action == FlowStep::Action::Screenshot || step_def.action == FlowStep::Action::UploadFile) && step_def.save_as.has_value())) {
+        || ((step_def.action == FlowStep::Action::Eval
+                || step_def.action == FlowStep::Action::Screenshot
+                || step_def.action == FlowStep::Action::UploadFile
+                || step_def.action == FlowStep::Action::WaitForDownload
+                || step_def.action == FlowStep::Action::CaptureDownloadArtifact)
+            && step_def.save_as.has_value())) {
         auto key = step_def.save_as.value_or("extracted"_string);
         run.record.outputs.set(key, step_res.output);
-        if (step_res.output.is_string())
+        if (step_res.output.is_string()) {
             run.runtime_vars.set(key, step_res.output.as_string());
-        else if (step_res.output.is_number() || step_res.output.is_bool())
+        } else if (step_res.output.is_number() || step_res.output.is_bool()) {
             run.runtime_vars.set(key, step_res.output.serialized());
+        } else if (step_res.output.is_object()) {
+            if (step_def.action == FlowStep::Action::WaitForDownload) {
+                if (auto dl_id = step_res.output.as_object().get_integer<u64>("download_id"sv); dl_id.has_value())
+                    run.runtime_vars.set(key, String::number(*dl_id));
+            } else if (step_def.action == FlowStep::Action::CaptureDownloadArtifact) {
+                if (auto art_id = step_res.output.as_object().get_string("artifact_id"sv); art_id.has_value())
+                    run.runtime_vars.set(key, *art_id);
+            }
+        }
         if (step_def.action == FlowStep::Action::Extract || step_def.action == FlowStep::Action::Eval)
             run.tainted_runtime_vars.set(key);
     }
