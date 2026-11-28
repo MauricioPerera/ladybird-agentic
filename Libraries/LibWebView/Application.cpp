@@ -25,9 +25,11 @@
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
 #include <LibCore/Process.h>
+#include <LibCore/Socket.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/StatsLog.h>
 #include <LibCore/System.h>
+#include <LibCore/TCPServer.h>
 #include <LibCore/TimeZoneWatcher.h>
 #include <LibCore/Timer.h>
 #include <LibCrypto/Hash/Hash.h>
@@ -40,6 +42,8 @@
 #include <LibHTTP/Cache/CacheMode.h>
 #include <LibHTTP/Cookie/IncludeCredentials.h>
 #include <LibHTTP/HeaderList.h>
+#include <LibHTTP/HttpRequest.h>
+#include <LibHTTP/Status.h>
 #include <LibIPC/TransportHandle.h>
 #include <LibMCP/MCPServer.h>
 #include <LibRequests/NetworkError.h>
@@ -322,6 +326,7 @@ Application::~Application()
     m_mcp.clear();
     remove_app_runtime_descriptor();
     fail_all_mcp_requests("Browser shutting down"sv);
+    stop_mcp_artifact_preview_server();
     m_mcp_download_observer.clear();
     if (m_flow_runner)
         m_flow_runner->cancel_all_runs("Browser shutting down"sv);
@@ -6582,6 +6587,7 @@ void Application::fail_all_mcp_requests(StringView message)
     for (auto wait_id : remaining_dl_waits)
         finish_mcp_download_wait(wait_id, mcp_error_result(message));
     m_mcp_download_observer.clear();
+    stop_mcp_artifact_preview_server();
 }
 
 void Application::enqueue_mcp_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete)
@@ -13595,9 +13601,13 @@ void Application::clear_tab_artifacts(Optional<String> artifact_id, MCP::OnToolC
                 ++cleared;
             }
         }
+        m_mcp_preview_tokens.remove_all_matching([&](auto const&, auto const& entry) {
+            return entry.artifact_id == *artifact_id;
+        });
     } else {
         cleared = m_mcp_tab_artifacts.size();
         m_mcp_tab_artifacts.clear();
+        m_mcp_preview_tokens.clear();
     }
     JsonObject out;
     out.set("cleared"sv, static_cast<u64>(cleared));
@@ -14175,6 +14185,466 @@ void Application::manage_download(u64 download_id, String action, MCP::OnToolCal
     out.set("download"sv, serialize_mcp_download(*this, *updated));
     out = shield_mcp_json_object(this, "manage_download"sv, {}, out);
     on_complete(scrub_mcp_tool_result(mcp_ok_json(JsonValue { move(out) })));
+}
+
+static bool preview_base_mime_is_supported(StringView base_mime)
+{
+    return base_mime.equals_ignoring_ascii_case("text/html"sv)
+        || base_mime.equals_ignoring_ascii_case("image/svg+xml"sv)
+        || base_mime.equals_ignoring_ascii_case("image/png"sv)
+        || base_mime.equals_ignoring_ascii_case("image/jpeg"sv)
+        || base_mime.equals_ignoring_ascii_case("image/webp"sv)
+        || base_mime.equals_ignoring_ascii_case("text/markdown"sv)
+        || base_mime.equals_ignoring_ascii_case("text/plain"sv)
+        || base_mime.equals_ignoring_ascii_case("application/json"sv)
+        || base_mime.equals_ignoring_ascii_case("text/csv"sv)
+        || base_mime.equals_ignoring_ascii_case("application/pdf"sv);
+}
+
+static bool is_valid_preview_token(StringView token)
+{
+    if (token.length() != 32)
+        return false;
+    for (auto ch : token) {
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+            return false;
+    }
+    return true;
+}
+
+MCP::ArtifactPublishResult Application::publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes)
+{
+    if (m_mcp_paused)
+        return { .http_status = 403, .error = "MCP automation is currently paused by the user"_string, .metadata = {} };
+    if (m_browser_options.mcp_webmcp_only)
+        return { .http_status = 403, .error = "Artifact publish is disabled in webmcp-only mode"_string, .metadata = {} };
+    static constexpr size_t MAX_PUBLISH_BYTES = 3 * 1024 * 1024;
+    if (bytes.is_empty())
+        return { .http_status = 400, .error = "Published artifact body must not be empty"_string, .metadata = {} };
+    if (bytes.size() > MAX_PUBLISH_BYTES)
+        return { .http_status = 413, .error = "Published artifact exceeds 3 MiB limit"_string, .metadata = {} };
+
+    auto effective_kind = kind.is_empty() ? "sandbox_output"_string : move(kind);
+    auto effective_mime = mime_type.is_empty() ? "application/octet-stream"_string : move(mime_type);
+    auto safe_label = label.is_empty() ? "sandbox_output"_string : sanitize_mcp_untrusted_text(label).text;
+    auto byte_length = bytes.size();
+    auto hash_hex = MUST(String::from_byte_string(encode_hex(Crypto::Hash::digest(Crypto::Hash::HashKind::SHA256, bytes.bytes()).bytes())));
+    auto preview = MUST(String::formatted("[{} {}, {} bytes]", effective_kind, effective_mime, byte_length));
+    auto now_ms = UnixDateTime::now().milliseconds_since_epoch();
+
+    auto total_artifact_bytes = [&]() -> size_t {
+        size_t total = 0;
+        for (auto const& existing : m_mcp_tab_artifacts)
+            total += existing.byte_length;
+        return total;
+    };
+    while (!m_mcp_tab_artifacts.is_empty()
+        && (m_mcp_tab_artifacts.size() >= MAX_MCP_TAB_ARTIFACTS
+            || total_artifact_bytes() + byte_length > MAX_MCP_TAB_ARTIFACTS_TOTAL_BYTES)) {
+        auto evicted = m_mcp_tab_artifacts.take_first();
+        m_mcp_preview_tokens.remove_all_matching([&](auto const&, auto const& entry) {
+            return entry.artifact_id == evicted.id;
+        });
+    }
+
+    MCPTabArtifact art {
+        .id = MUST(String::formatted("art-{}", m_next_mcp_artifact_id++)),
+        .label = move(safe_label),
+        .source_tab_id = 0,
+        .source_url = "unkernel://sandbox/mnt/out"_string,
+        .source_origin = {},
+        .source_container = "sandbox"_string,
+        .kind = move(effective_kind),
+        .mime_type = move(effective_mime),
+        .text_payload = {},
+        .json_payload = {},
+        .binary_payload = move(bytes),
+        .byte_length = byte_length,
+        .sha256 = move(hash_hex),
+        .preview = move(preview),
+        .created_at_ms = now_ms,
+        .is_binary = true,
+        .granted_to_app_mode = false,
+        .granted_app_origin = {},
+        .tainted = false,
+    };
+    auto meta = serialize_mcp_artifact_metadata(art);
+    m_mcp_tab_artifacts.append(move(art));
+    meta.set("artifact_count"sv, static_cast<u64>(m_mcp_tab_artifacts.size()));
+    return { .http_status = 201, .error = {}, .metadata = move(meta) };
+}
+
+class MCPPreviewHttpConnection final : public RefCounted<MCPPreviewHttpConnection> {
+    AK_MAKE_NONCOPYABLE(MCPPreviewHttpConnection);
+    AK_MAKE_NONMOVABLE(MCPPreviewHttpConnection);
+
+public:
+    static NonnullRefPtr<MCPPreviewHttpConnection> create(Application& app, u16 port, NonnullOwnPtr<Core::BufferedTCPSocket> socket)
+    {
+        return adopt_ref(*new MCPPreviewHttpConnection(app, port, move(socket)));
+    }
+
+private:
+    MCPPreviewHttpConnection(Application& app, u16 port, NonnullOwnPtr<Core::BufferedTCPSocket> socket)
+        : m_app(app)
+        , m_port(port)
+        , m_socket(move(socket))
+    {
+        auto self = NonnullRefPtr { *this };
+        m_timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(5), [self] {
+            self->send_text(408, "Request Timeout"sv);
+        });
+        m_timer->start();
+
+        m_socket->on_ready_to_read = [self] {
+            self->on_ready_to_read();
+        };
+    }
+
+    void close_later()
+    {
+        if (m_closed)
+            return;
+        m_closed = true;
+        if (m_timer) {
+            m_timer->stop();
+            m_timer.clear();
+        }
+        auto sock = move(m_socket);
+        if (sock) {
+            sock->on_ready_to_read = {};
+            Core::deferred_invoke([sock = move(sock)]() mutable {
+                if (sock)
+                    sock->close();
+            });
+        }
+    }
+
+    void send_bytes(u32 status_code, StringView content_type, ReadonlyBytes body, StringView extra_headers = {})
+    {
+        if (m_closed || !m_socket)
+            return;
+        StringBuilder hdr;
+        hdr.appendff("HTTP/1.1 {} {}\r\n", status_code, HTTP::reason_phrase_for_code(status_code));
+        hdr.append("Connection: close\r\n"sv);
+        hdr.append("Cache-Control: no-store\r\n"sv);
+        hdr.append("X-Content-Type-Options: nosniff\r\n"sv);
+        hdr.append("Referrer-Policy: no-referrer\r\n"sv);
+        hdr.appendff("Content-Type: {}\r\n", content_type);
+        hdr.appendff("Content-Length: {}\r\n", body.size());
+        if (!extra_headers.is_empty())
+            hdr.append(extra_headers);
+        hdr.append("\r\n"sv);
+
+        (void)m_socket->write_until_depleted(hdr.string_view().bytes());
+        if (!body.is_empty())
+            (void)m_socket->write_until_depleted(body);
+        close_later();
+    }
+
+    void send_text(u32 status_code, StringView message, StringView extra_headers = {})
+    {
+        send_bytes(status_code, "text/plain; charset=utf-8"sv, message.bytes(), extra_headers);
+    }
+
+    void on_ready_to_read()
+    {
+        if (m_closed || !m_socket)
+            return;
+
+        static constexpr size_t MAX_PREVIEW_REQ_BYTES = 16 * 1024;
+        Array<u8, 4096> buf;
+        for (;;) {
+            auto can_read = m_socket->can_read_without_blocking();
+            if (can_read.is_error() || !can_read.value())
+                break;
+            auto data = m_socket->read_some(buf);
+            if (data.is_error() || data.value().is_empty())
+                break;
+            if (m_buffer.length() + data.value().size() > MAX_PREVIEW_REQ_BYTES) {
+                send_text(413, "Request Too Large"sv);
+                return;
+            }
+            m_buffer.append(StringView { data.value() });
+            if (m_socket->is_eof())
+                break;
+        }
+
+        if (m_buffer.is_empty()) {
+            if (m_socket->is_eof())
+                close_later();
+            return;
+        }
+
+        auto parsed = HTTP::HttpRequest::from_raw_request(m_buffer.string_view().bytes());
+        if (parsed.is_error()) {
+            if (parsed.error() == HTTP::HttpRequest::ParseError::RequestIncomplete && !m_socket->is_eof())
+                return;
+            send_text(400, "Bad Request"sv);
+            return;
+        }
+
+        if (!Application::is_initialized()) {
+            send_text(503, "Service Unavailable"sv);
+            return;
+        }
+
+        auto const& req = parsed.value();
+        Optional<StringView> host;
+        size_t host_count = 0;
+        for (auto const& h : req.headers().headers()) {
+            if (h.name.equals_ignoring_ascii_case("Host"sv)) {
+                ++host_count;
+                host = h.value;
+            }
+        }
+        auto expected_ip = MUST(String::formatted("127.0.0.1:{}", m_port));
+        auto expected_lh = MUST(String::formatted("localhost:{}", m_port));
+        if (host_count != 1 || !host.has_value()
+            || (*host != expected_ip && !host->equals_ignoring_ascii_case(expected_lh))) {
+            send_text(403, "Forbidden: Invalid Host"sv);
+            return;
+        }
+        if (req.method() != HTTP::HttpRequest::Method::GET) {
+            send_text(405, "Method Not Allowed"sv, "Allow: GET\r\n"sv);
+            return;
+        }
+        if (req.url().query().has_value() || !req.resource().starts_with("/preview/"sv)) {
+            send_text(404, "Not Found"sv);
+            return;
+        }
+        auto token = req.resource().substring_view("/preview/"sv.length());
+        if (!is_valid_preview_token(token)) {
+            send_text(404, "Not Found"sv);
+            return;
+        }
+        if (m_app.m_mcp_paused) {
+            send_text(403, "Forbidden: MCP automation is paused"sv);
+            return;
+        }
+        auto token_entry = m_app.m_mcp_preview_tokens.get(token);
+        if (!token_entry.has_value()) {
+            send_text(404, "Preview token expired or unknown"sv);
+            return;
+        }
+
+        Application::MCPTabArtifact const* found = nullptr;
+        for (auto const& art : m_app.m_mcp_tab_artifacts) {
+            if (art.id == token_entry->artifact_id) {
+                found = &art;
+                break;
+            }
+        }
+        if (!found) {
+            send_text(404, "Artifact no longer exists"sv);
+            return;
+        }
+        if (m_app.is_mcp_artifact_quarantined(*found)) {
+            send_text(403, "Artifact is quarantined due to Vault secret taint"sv);
+            return;
+        }
+
+        auto base_mime = found->mime_type.bytes_as_string_view().find_first_split_view(';').trim_whitespace();
+        StringView content_type = "text/plain; charset=utf-8"sv;
+        StringView csp = "sandbox; default-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"sv;
+        if (base_mime.equals_ignoring_ascii_case("text/html"sv)) {
+            content_type = "text/html; charset=utf-8"sv;
+            csp = "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"sv;
+        } else if (base_mime.equals_ignoring_ascii_case("image/svg+xml"sv)
+            || base_mime.equals_ignoring_ascii_case("image/png"sv)
+            || base_mime.equals_ignoring_ascii_case("image/jpeg"sv)
+            || base_mime.equals_ignoring_ascii_case("image/webp"sv)
+            || base_mime.equals_ignoring_ascii_case("application/pdf"sv)) {
+            content_type = base_mime;
+            csp = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"sv;
+        }
+
+        auto raw_bytes = (found->is_binary && found->binary_payload.has_value())
+            ? found->binary_payload->bytes()
+            : found->text_payload.bytes();
+        auto extra = MUST(String::formatted("Content-Security-Policy: {}\r\n", csp));
+        send_bytes(200, content_type, raw_bytes, extra);
+    }
+
+    Application& m_app;
+    u16 m_port { 0 };
+    OwnPtr<Core::BufferedTCPSocket> m_socket;
+    RefPtr<Core::Timer> m_timer;
+    StringBuilder m_buffer;
+    bool m_closed { false };
+};
+
+ErrorOr<u16> Application::ensure_mcp_artifact_preview_server()
+{
+    if (m_mcp_preview_server && m_mcp_preview_port.has_value())
+        return *m_mcp_preview_port;
+
+    auto server = TRY(Core::TCPServer::try_create());
+    TRY(server->listen(IPv4Address { 127, 0, 0, 1 }, 0, Core::TCPServer::AllowAddressReuse::Yes));
+    auto port = server->local_port();
+    if (!port.has_value())
+        return Error::from_string_literal("Preview server bound without a port");
+
+    server->on_ready_to_accept = [this] {
+        handle_mcp_artifact_preview_client();
+    };
+    m_mcp_preview_server = move(server);
+    m_mcp_preview_port = *port;
+    return *m_mcp_preview_port;
+}
+
+void Application::stop_mcp_artifact_preview_server()
+{
+    m_mcp_preview_tokens.clear();
+    m_mcp_preview_port.clear();
+    if (m_mcp_preview_server) {
+        m_mcp_preview_server->on_ready_to_accept = {};
+        m_mcp_preview_server.clear();
+    }
+}
+
+void Application::handle_mcp_artifact_preview_client()
+{
+    if (!m_mcp_preview_server || !m_mcp_preview_port.has_value())
+        return;
+    auto client_or_err = m_mcp_preview_server->accept();
+    if (client_or_err.is_error())
+        return;
+    auto buffered_or_err = Core::BufferedTCPSocket::create(client_or_err.release_value());
+    if (buffered_or_err.is_error())
+        return;
+    (void)MCPPreviewHttpConnection::create(*this, *m_mcp_preview_port, buffered_or_err.release_value());
+}
+
+void Application::open_artifact_preview(String artifact_id, bool activate, bool wait_for_load, MCP::OnToolCallComplete on_complete)
+{
+    if (m_mcp_paused) {
+        on_complete(mcp_error_result("MCP automation is currently paused by the user"sv));
+        return;
+    }
+    if (m_browser_options.mcp_webmcp_only) {
+        on_complete(mcp_error_result("open_artifact_preview is disabled in webmcp-only mode"sv));
+        return;
+    }
+
+    auto policy = mcp_security_policy();
+    if (list_allowed_tabs().size() >= policy.max_tabs) {
+        on_complete(mcp_error_result("Maximum concurrent MCP tabs limit reached (--mcp-max-tabs)"sv));
+        return;
+    }
+
+    MCPTabArtifact const* found = nullptr;
+    for (auto const& art : m_mcp_tab_artifacts) {
+        if (art.id == artifact_id) {
+            found = &art;
+            break;
+        }
+    }
+    if (!found) {
+        on_complete(mcp_error_result("Artifact not found"sv));
+        return;
+    }
+    if (is_mcp_artifact_quarantined(*found)) {
+        on_complete(mcp_error_result(mcp_vault_quarantine_message));
+        return;
+    }
+
+    auto base_mime = found->mime_type.bytes_as_string_view().find_first_split_view(';').trim_whitespace();
+    if (!preview_base_mime_is_supported(base_mime)) {
+        on_complete(mcp_error_result(MUST(String::formatted("Artifact MIME type '{}' is not directly previewable; analyze or extract it in the sandbox first", found->mime_type))));
+        return;
+    }
+
+    ErrorOr<String> resolved_container = String {};
+    if (policy.allowed_containers.is_empty())
+        resolved_container = ensure_mcp_ephemeral_container_id();
+    else
+        resolved_container = mcp_resolve_container_against_policy(OptionalNone {}, policy);
+    if (resolved_container.is_error()) {
+        on_complete(mcp_error_result(resolved_container.error().string_literal()));
+        return;
+    }
+
+    auto port_or_err = ensure_mcp_artifact_preview_server();
+    if (port_or_err.is_error()) {
+        on_complete(mcp_error_result("Failed starting local air-gapped artifact preview server"sv));
+        return;
+    }
+    auto port = port_or_err.value();
+
+    Array<u8, 16> raw_token;
+    fill_with_random(raw_token);
+    auto token = MUST(String::from_byte_string(encode_hex(raw_token.span())));
+    if (m_mcp_preview_tokens.size() >= 64) {
+        Optional<String> oldest_key;
+        i64 oldest_ts = NumericLimits<i64>::max();
+        for (auto const& [k, v] : m_mcp_preview_tokens) {
+            if (!oldest_key.has_value() || v.created_at_ms < oldest_ts) {
+                oldest_key = k;
+                oldest_ts = v.created_at_ms;
+            }
+        }
+        if (oldest_key.has_value())
+            m_mcp_preview_tokens.remove(*oldest_key);
+    }
+    m_mcp_preview_tokens.set(token, { .artifact_id = artifact_id, .created_at_ms = UnixDateTime::now().milliseconds_since_epoch() });
+
+    auto preview_url_str = MUST(String::formatted("http://127.0.0.1:{}/preview/{}", port, token));
+    auto parsed_url = URL::Parser::basic_parse(preview_url_str);
+    if (!parsed_url.has_value()) {
+        on_complete(mcp_error_result("Failed building artifact preview URL"sv));
+        return;
+    }
+
+    auto view = open_automation_view(activate ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, MCPAccessMode::ReadOnly, resolved_container.release_value());
+    if (!view.has_value() || view->is_private() == IsPrivate::Yes) {
+        on_complete(mcp_error_result("UI unavailable to open artifact preview tab"sv));
+        return;
+    }
+
+    view->set_mcp_access_mode(MCPAccessMode::ReadOnly);
+    if (!parsed_url->origin().is_opaque())
+        view->set_mcp_pinned_origin(parsed_url->origin());
+
+    auto mime_copy = found->mime_type;
+    auto byte_length = found->byte_length;
+    auto label_copy = found->label;
+    auto container_copy = view->container_id();
+
+    if (wait_for_load) {
+        wait_for_mcp_navigation(view->view_id(), [on_complete = move(on_complete), artifact_id = move(artifact_id), preview_url_str = move(preview_url_str), mime_copy = move(mime_copy), byte_length, label_copy = move(label_copy), container_copy = move(container_copy)](MCP::ToolCallResult nav_res) mutable {
+            if (nav_res.is_error) {
+                on_complete(move(nav_res));
+                return;
+            }
+            JsonObject merged;
+            if (auto parsed = JsonValue::from_string(nav_res.text); !parsed.is_error() && parsed.value().is_object())
+                merged = parsed.release_value().as_object();
+            merged.set("artifact_id"sv, move(artifact_id));
+            merged.set("label"sv, move(label_copy));
+            merged.set("preview_url"sv, move(preview_url_str));
+            merged.set("mime_type"sv, move(mime_copy));
+            merged.set("byte_length"sv, static_cast<u64>(byte_length));
+            merged.set("container_id"sv, move(container_copy));
+            merged.set("airgapped_csp"sv, true);
+            on_complete({ .is_error = false, .text = JsonValue { move(merged) }.serialized() });
+        });
+        view->load_from_browser_ui(*parsed_url);
+        return;
+    }
+
+    view->load_from_browser_ui(*parsed_url);
+    JsonObject out;
+    out.set("tab_id"sv, view->view_id());
+    out.set("artifact_id"sv, move(artifact_id));
+    out.set("label"sv, move(label_copy));
+    out.set("preview_url"sv, move(preview_url_str));
+    out.set("mime_type"sv, move(mime_copy));
+    out.set("byte_length"sv, static_cast<u64>(byte_length));
+    out.set("container_id"sv, move(container_copy));
+    out.set("airgapped_csp"sv, true);
+    out.set("is_loading"sv, true);
+    on_complete(mcp_ok_json(JsonValue { move(out) }));
 }
 
 static MCP::ProtocolCallResult mcp_proto_error(i32 code, StringView msg)

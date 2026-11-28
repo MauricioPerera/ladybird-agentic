@@ -35,12 +35,13 @@ Environment variables:
 - `UNKERNEL_INPUT_DIR` — Optional local drop-in directory mounted **read-only** at `/mnt/input` (`sandbox.mjs` validates that it is not a root, home root, system dir, or sensitive credential/profile folder)
 - `UNKERNEL_MEM_MIB` — Guest memory in MiB (default: `256` for `"base"`, `512` for `"alpine"`/`"debian"`)
 
-### One-Time Offline Python 3 Provisioning (`alpine` + `python3`)
+### One-Time Offline Python 3 & Data/Docs Provisioning (`alpine`)
 
-To run Python 3 inside the air-gapped Alpine guest (for example [scripts/analyze_youtube_studio.py](scripts/analyze_youtube_studio.py) over exported YouTube Studio CSVs in `UNKERNEL_INPUT_DIR`), provision a cached disk once online:
+To run Python 3 inside the air-gapped Alpine guest (for example [scripts/analyze_youtube_studio.py](scripts/analyze_youtube_studio.py) over exported YouTube Studio CSV/ZIPs), provision a cached disk once online:
 
 ```sh
-npm run setup:alpine-python
+npm run setup:alpine-python   # minimal: python3
+npm run setup:alpine-data     # full offline Data & Docs toolkit: python3, sqlite, jq, poppler-utils (pdftotext), py3-pillow, py3-openpyxl
 ```
 
 Then run `server.mjs` completely **offline** (`UNKERNEL_ALLOW_DISTRO_DOWNLOAD=0`) pointing `UNKERNEL_DISTRO=alpine` and `UNKERNEL_DATA_DISK` at the generated `.img`.
@@ -57,7 +58,8 @@ LADYBIRD_MCP_URL="http://127.0.0.1:45773/mcp" LADYBIRD_MCP_TOKEN="..." node --ex
 | Tool | Purpose |
 | --- | --- |
 | `sandbox_status` | Inspect VM status, distro, airgap flags, mounted artifacts, and `/mnt/out` inventory |
-| `sandbox_mount_ladybird_artifacts` | Fetch captured Ladybird tab artifacts directly from `/mcp/artifacts/<id>` into `/mnt/artifacts` (`manifest.json` + `<id>.<ext>`) |
+| `sandbox_mount_ladybird_artifacts` | Fetch captured Ladybird tab or download artifacts directly from `/mcp/artifacts/<id>` into `/mnt/artifacts` (`manifest.json`, `<id>.<ext>`, and `/mnt/artifacts/by-label/<sanitized_label>`) |
 | `sandbox_exec` | Run commands in the offline Linux guest (`/mnt/artifacts` RO, `/mnt/out` RW) with hard timeout and output bounds |
 | `sandbox_read_output` | Read generated files safely from `/mnt/out` (`utf8` or `base64`) |
+| `sandbox_publish_output` | Push a generated `/mnt/out` artifact (HTML dashboard, SVG/PNG, Markdown, CSV, JSON, PDF) directly back to Ladybird via `POST /mcp/artifacts` for `open_artifact_preview` |
 | `sandbox_reset` | Power down/stop the VM and clear in-memory mounts |

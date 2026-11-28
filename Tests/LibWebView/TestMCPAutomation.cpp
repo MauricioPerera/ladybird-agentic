@@ -1202,7 +1202,42 @@ public:
         cb(ok_json_result(JsonValue { move(out) }));
     }
 
+    virtual MCP::ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes) override
+    {
+        if (bytes.is_empty())
+            return { .http_status = 400, .error = "Empty artifact"_string, .metadata = {} };
+        auto id = MUST(String::formatted("art-pub-{}", ++published_counter));
+        mock_artifacts.append(MCP::ArtifactPayload {
+            .id = id,
+            .kind = kind,
+            .label = label,
+            .mime_type = mime_type,
+            .sha256 = "pubsha256deadbeef"_string,
+            .source_container = "sandbox"_string,
+            .bytes = move(bytes),
+            .is_binary = true,
+        });
+        JsonObject meta;
+        meta.set("artifact_id"sv, id);
+        meta.set("kind"sv, move(kind));
+        meta.set("label"sv, move(label));
+        meta.set("mime_type"sv, move(mime_type));
+        return { .http_status = 201, .error = {}, .metadata = move(meta) };
+    }
+
+    virtual void open_artifact_preview(String artifact_id, bool activate, bool wait_for_load, MCP::OnToolCallComplete cb) override
+    {
+        JsonObject out;
+        out.set("tab_id"sv, 99);
+        out.set("artifact_id"sv, move(artifact_id));
+        out.set("activate"sv, activate);
+        out.set("wait_for_load"sv, wait_for_load);
+        out.set("airgapped_csp"sv, true);
+        cb(ok_json_result(JsonValue { move(out) }));
+    }
+
 private:
+    u64 published_counter { 0 };
     WebView::FlowStore m_store;
     WebView::ExtensionStore m_ext_store;
     WebView::SkillStore m_skill_store;
@@ -1450,11 +1485,12 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     EXPECT(instructions->contains("wait_for_download"sv));
     EXPECT(instructions->contains("capture_download_artifact"sv));
     EXPECT(instructions->contains("manage_download"sv));
+    EXPECT(instructions->contains("open_artifact_preview"sv));
 
     auto tools_rpc = call_mcp_rpc(port, token, 2, "tools/list"sv, JsonObject {});
     auto tools = tools_rpc.get_object("result"sv)->get_array("tools"sv);
     EXPECT(tools.has_value());
-    EXPECT_EQ(tools->size(), 69u);
+    EXPECT_EQ(tools->size(), 70u);
 
     Optional<JsonObject> save_flow_tool;
     Optional<JsonObject> run_flow_tool;
@@ -1489,6 +1525,7 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     Optional<JsonObject> wait_for_download_tool;
     Optional<JsonObject> capture_download_artifact_tool;
     Optional<JsonObject> manage_download_tool;
+    Optional<JsonObject> open_artifact_preview_tool;
     for (size_t i = 0; i < tools->size(); ++i) {
         auto tool = tools->at(i).as_object();
         auto name = tool.get_string("name"sv).value_or(String {});
@@ -1552,6 +1589,8 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
             capture_download_artifact_tool = tool;
         else if (name == "manage_download"sv)
             manage_download_tool = tool;
+        else if (name == "open_artifact_preview"sv)
+            open_artifact_preview_tool = tool;
         else if (name == "get_console_logs"sv)
             found_console = true;
         else if (name == "get_network_requests"sv)
@@ -1594,6 +1633,8 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     EXPECT(capture_download_artifact_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("download_id"sv));
     EXPECT(manage_download_tool.has_value());
     EXPECT(manage_download_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("action"sv));
+    EXPECT(open_artifact_preview_tool.has_value());
+    EXPECT(open_artifact_preview_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("artifact_id"sv));
     EXPECT(list_page_tools_tool.has_value());
     EXPECT(call_page_tool_tool.has_value());
     EXPECT(call_page_tool_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("arguments"sv));
@@ -4249,4 +4290,111 @@ TEST_CASE(mcp_download_tools_validation_and_webmcp_only_guards)
             args.set("action"sv, "pause"_string);
         EXPECT(call_mcp_tool(port, token, 30, tool_name, move(args)).get_bool("isError"sv).value_or(false));
     }
+}
+
+TEST_CASE(mcp_artifact_publish_and_preview_guards)
+{
+    Core::EventLoop loop;
+    auto temp_dir = make_temp_mcp_dir();
+    ScopeGuard cleanup = [&] {
+        (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed);
+    };
+
+    FakeMCPDelegate delegate(temp_dir);
+    auto token = "pub-preview-token"_string;
+    auto server = MUST(MCP::MCPServer::create(delegate, 0, token));
+    auto port = *server->local_port();
+
+    auto send_publish = [&](Optional<StringView> auth, StringView body, Optional<StringView> origin = {}, StringView method = "POST"sv, StringView path = "/mcp/artifacts"sv, StringView ctype = "text/html; charset=utf-8"sv) -> HttpResponse {
+        auto socket = MUST(Core::TCPSocket::connect(Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port }));
+        StringBuilder req;
+        req.appendff("{} {} HTTP/1.1\r\n", method, path);
+        req.appendff("Host: 127.0.0.1:{}\r\n", port);
+        if (auth.has_value())
+            req.appendff("Authorization: Bearer {}\r\n", *auth);
+        if (origin.has_value())
+            req.appendff("Origin: {}\r\n", *origin);
+        req.appendff("Content-Type: {}\r\n", ctype);
+        req.append("X-Ladybird-Artifact-Label: dash.html\r\n"sv);
+        req.appendff("Content-Length: {}\r\nConnection: close\r\n\r\n", body.length());
+        req.append(body);
+        MUST(socket->write_until_depleted(req.string_view().bytes()));
+        MUST(socket->set_blocking(false));
+
+        ByteBuffer raw;
+        bool done = false;
+        auto timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(5), [&] { done = true; });
+        timer->start();
+        socket->on_ready_to_read = [&] {
+            Array<u8, 8192> buf;
+            while (!done) {
+                auto r = socket->read_some(buf);
+                if (r.is_error())
+                    break;
+                if (r.value().is_empty() || socket->is_eof()) {
+                    if (!r.value().is_empty())
+                        MUST(raw.try_append(r.value()));
+                    done = true;
+                    break;
+                }
+                MUST(raw.try_append(r.value()));
+            }
+        };
+        Core::EventLoop::current().spin_until([&] { return done; });
+        timer->stop();
+
+        auto text = String::from_utf8(StringView { raw.bytes() }).release_value();
+        auto split = text.bytes_as_string_view().find("\r\n\r\n"sv);
+        HttpResponse out;
+        if (split.has_value()) {
+            out.headers = MUST(text.substring_from_byte_offset_with_shared_superstring(0, *split));
+            out.body = MUST(text.substring_from_byte_offset_with_shared_superstring(*split + 4, text.bytes().size() - (*split + 4)));
+            auto first_line = out.headers.bytes_as_string_view().find_first_split_view('\r');
+            auto sp1 = first_line.find(' ');
+            if (sp1.has_value())
+                out.status_code = first_line.substring_view(*sp1 + 1, 3).to_number<int>().value_or(0);
+        }
+        return out;
+    };
+
+    // Guard checks on POST /mcp/artifacts
+    EXPECT_EQ(send_publish({}, "<h1>Hi</h1>"sv).status_code, 401);
+    EXPECT_EQ(send_publish("wrong"sv, "<h1>Hi</h1>"sv).status_code, 401);
+    EXPECT_EQ(send_publish(token, "<h1>Hi</h1>"sv, "https://evil.example"sv).status_code, 403);
+    EXPECT_EQ(send_publish(token, "<h1>Hi</h1>"sv, {}, "GET"sv).status_code, 405);
+    EXPECT_EQ(send_publish(token, "<h1>Hi</h1>"sv, {}, "POST"sv, "/mcp/artifacts?foo=1"sv).status_code, 400);
+    EXPECT_EQ(send_publish(token, ""sv).status_code, 400);
+    EXPECT_EQ(send_publish(token, "alert(1)"sv, {}, "POST"sv, "/mcp/artifacts"sv, "application/javascript"sv).status_code, 415);
+
+    server->set_paused(true);
+    EXPECT_EQ(send_publish(token, "<h1>Hi</h1>"sv).status_code, 403);
+    server->set_paused(false);
+
+    delegate.mock_webmcp_only = true;
+    EXPECT_EQ(send_publish(token, "<h1>Hi</h1>"sv).status_code, 403);
+    delegate.mock_webmcp_only = false;
+
+    // Valid publish (201) + preview tool round-trip
+    auto pub = send_publish(token, "<html><body><h1>Offline</h1></body></html>"sv);
+    EXPECT_EQ(pub.status_code, 201);
+    auto pub_json = MUST(JsonValue::from_string(pub.body)).as_object();
+    auto pub_id = pub_json.get_string("artifact_id"sv).value();
+    EXPECT_EQ(pub_id, "art-pub-1"_string);
+
+    JsonObject bad_prev;
+    bad_prev.set("artifact_id"sv, "../etc/passwd"_string);
+    EXPECT(call_mcp_tool(port, token, 1, "open_artifact_preview"sv, move(bad_prev)).get_bool("isError"sv).value_or(false));
+
+    JsonObject ok_prev;
+    ok_prev.set("artifact_id"sv, pub_id);
+    ok_prev.set("activate"sv, false);
+    auto prev_res = parse_tool_json_payload(call_mcp_tool(port, token, 2, "open_artifact_preview"sv, move(ok_prev)));
+    EXPECT_EQ(prev_res.get_string("artifact_id"sv), "art-pub-1"_string);
+    EXPECT_EQ(prev_res.get_bool("airgapped_csp"sv), true);
+    EXPECT_EQ(prev_res.get_u64("tab_id"sv), 99u);
+
+    delegate.mock_webmcp_only = true;
+    JsonObject wm_prev;
+    wm_prev.set("artifact_id"sv, pub_id);
+    EXPECT(call_mcp_tool(port, token, 3, "open_artifact_preview"sv, move(wm_prev)).get_bool("isError"sv).value_or(false));
 }

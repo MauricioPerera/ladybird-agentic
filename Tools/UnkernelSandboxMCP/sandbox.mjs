@@ -15,6 +15,7 @@ const DEFAULT_READ_MAX_BYTES = 524_288;
 const MAX_READ_MAX_BYTES = 2_097_152;
 const MAX_INLINE_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
+const MAX_PUBLISH_BYTES = 3 * 1024 * 1024;
 
 function clampInt(value, fallback, min, max) {
   if (value === undefined || value === null) return fallback;
@@ -75,6 +76,38 @@ function extensionForArtifact(mimeType, kind) {
   if (baseMime === "text/html") return ".html";
   if (baseMime === "text/plain" || kind === "text") return ".txt";
   return ".bin";
+}
+
+function mimeTypeForOutputPath(relPath) {
+  const lower = String(relPath || "").toLowerCase();
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html; charset=utf-8";
+  if (lower.endsWith(".svg")) return "image/svg+xml";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".md")) return "text/markdown; charset=utf-8";
+  if (lower.endsWith(".json")) return "application/json";
+  if (lower.endsWith(".csv")) return "text/csv; charset=utf-8";
+  if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".txt") || lower.endsWith(".log")) return "text/plain; charset=utf-8";
+  return "application/octet-stream";
+}
+
+function sanitizeLabelFilename(rawLabel, fallbackId, ext) {
+  const base = path.posix.basename(String(rawLabel || "").replace(/\\/g, "/")).trim();
+  let cleaned = base.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "");
+  if (!cleaned || cleaned === "." || cleaned === "..") {
+    cleaned = `${fallbackId}${ext}`;
+  }
+  if (!cleaned.includes(".") && ext && ext !== ".bin") {
+    cleaned = `${cleaned}${ext}`;
+  }
+  if (cleaned.length > 96) {
+    const parsedExt = path.posix.extname(cleaned);
+    const stem = cleaned.slice(0, Math.max(1, 96 - parsedExt.length));
+    cleaned = `${stem}${parsedExt}`;
+  }
+  return cleaned;
 }
 
 function truncateUtf8OrBytes(bytes, maxBytes) {
@@ -426,9 +459,27 @@ export class UnkernelSandbox {
       const guestRel = `${rawId}${ext}`;
 
       this.artifactsFs.writeFile(`/${guestRel}`, new Uint8Array(rawBuf), { mode: 0o444 });
+      this.artifactsFs.mkdirp("/by-label", { mode: 0o555 });
+      const usedLabels = new Set(
+        Array.from(this.mountedArtifacts.values())
+          .map((m) => m.guest_label_path && path.posix.basename(m.guest_label_path))
+          .filter(Boolean),
+      );
+      let candidateLabel = sanitizeLabelFilename(label, rawId, ext);
+      if (usedLabels.has(candidateLabel)) {
+        const parsedExt = path.posix.extname(candidateLabel);
+        const stem = parsedExt ? candidateLabel.slice(0, -parsedExt.length) : candidateLabel;
+        let idx = 2;
+        while (usedLabels.has(`${stem}_${idx}${parsedExt}`)) {
+          idx += 1;
+        }
+        candidateLabel = `${stem}_${idx}${parsedExt}`;
+      }
+      this.artifactsFs.writeFile(`/by-label/${candidateLabel}`, new Uint8Array(rawBuf), { mode: 0o444 });
       const meta = {
         id: rawId,
         guest_path: `/mnt/artifacts/${guestRel}`,
+        guest_label_path: `/mnt/artifacts/by-label/${candidateLabel}`,
         kind,
         label,
         source_container: container,
@@ -583,6 +634,55 @@ export class UnkernelSandbox {
       encoding,
       content: encoding === "base64" ? buf.toString("base64") : buf.toString("utf8"),
     };
+  }
+
+  async publishOutput(relativePath, { label, mimeType, ladybirdMcpUrl } = {}) {
+    const rel = sanitizeRelativePath(relativePath);
+    const fsPath = `/${rel}`;
+    const st = this.outFs.stat(fsPath);
+    if (!st || st.type !== "file") {
+      throw new Error(`Output file '/mnt/out/${rel}' does not exist`);
+    }
+    const raw = this.outFs.readFile(fsPath);
+    if (raw.byteLength === 0) {
+      throw new Error(`Output file '/mnt/out/${rel}' is empty`);
+    }
+    if (raw.byteLength > MAX_PUBLISH_BYTES) {
+      throw new Error(`Output file '/mnt/out/${rel}' exceeds 3 MiB publish limit`);
+    }
+
+    const origin = validateLadybirdMcpUrl(ladybirdMcpUrl || process.env.LADYBIRD_MCP_URL);
+    const token = (process.env.LADYBIRD_MCP_TOKEN || "").trim();
+    if (!token) {
+      throw new Error("LADYBIRD_MCP_TOKEN is not configured");
+    }
+    const sessionId = (process.env.LADYBIRD_MCP_SESSION_ID || "").trim();
+    const resolvedMime = String(mimeType || mimeTypeForOutputPath(rel)).replace(/[\r\n]+/g, " ").trim();
+    const resolvedLabel = String(label || path.posix.basename(rel))
+      .replace(/[^\x20-\x7e]+/g, "_")
+      .trim()
+      .slice(0, 128);
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": resolvedMime,
+      "X-Ladybird-Artifact-Kind": "sandbox_output",
+      "X-Ladybird-Artifact-Label": resolvedLabel || path.posix.basename(rel),
+    };
+    if (sessionId) {
+      headers["Mcp-Session-Id"] = sessionId;
+    }
+
+    const resp = await fetch(`${origin}/mcp/artifacts`, {
+      method: "POST",
+      headers,
+      body: Buffer.from(raw),
+    });
+    const respText = await resp.text().catch(() => "");
+    if (!resp.ok) {
+      throw new Error(`Ladybird MCP refused artifact publish (${resp.status}): ${respText}`);
+    }
+    return JSON.parse(respText);
   }
 
   async reset() {

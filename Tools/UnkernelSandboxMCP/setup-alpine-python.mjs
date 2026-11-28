@@ -28,14 +28,20 @@ import {
 function parseArgs(argv) {
   let force = false;
   let outPath = null;
+  let profile = "minimal";
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--force") {
       force = true;
     } else if (argv[i] === "--out" && argv[i + 1]) {
       outPath = path.resolve(argv[++i]);
+    } else if (argv[i] === "--profile" && argv[i + 1]) {
+      profile = argv[++i].trim().toLowerCase();
     }
   }
-  return { force, outPath };
+  if (profile !== "minimal" && profile !== "data") {
+    throw new Error(`Invalid --profile '${profile}' (expected 'minimal' or 'data')`);
+  }
+  return { force, outPath, profile };
 }
 
 async function main() {
@@ -43,7 +49,7 @@ async function main() {
     throw new Error("Node 24 requires --experimental-wasm-jspi to run setup-alpine-python.mjs");
   }
 
-  const { force, outPath } = parseArgs(process.argv.slice(2));
+  const { force, outPath, profile } = parseArgs(process.argv.slice(2));
   const cacheDir = defaultCacheDir();
   fs.mkdirSync(cacheDir, { recursive: true });
   const diskPath = outPath || path.join(cacheDir, "sandbox-alpine-python.img");
@@ -74,7 +80,18 @@ async function main() {
   await createImageFromKwsparse(diskPath, boot.datadisk);
   const disk = await openDisk(diskPath, { readOnly: false, snapshot: false });
 
-  console.log("Booting Alpine with temporary online net to install python3...");
+  const packages =
+    profile === "data"
+      ? ["python3", "sqlite", "jq", "poppler-utils", "py3-pillow", "py3-openpyxl"]
+      : ["python3"];
+  const enableCommunity =
+    "grep -q '/community' /etc/apk/repositories || { sed -n 's|/main$|/community|p' /etc/apk/repositories >> /etc/apk/repositories; }";
+  const verifyCmd =
+    profile === "data"
+      ? `${enableCommunity} && apk update && apk add --no-cache ${packages.join(" ")} && python3 --version && sqlite3 --version && jq --version && pdftotext -v 2>&1 | head -n 1 && python3 -c "import PIL, openpyxl; print('PIL+openpyxl OK')"`
+      : "apk update && apk add --no-cache python3 && python3 --version";
+
+  console.log(`Booting Alpine with temporary online net to install profile '${profile}' (${packages.join(", ")})...`);
   const vm = await createKernel({
     distro: alpineErofs,
     disks: [disk],
@@ -83,7 +100,7 @@ async function main() {
   });
 
   try {
-    const res = await vm.exec("sh", ["-c", "apk update && apk add --no-cache python3 && python3 --version"], {
+    const res = await vm.exec("sh", ["-c", verifyCmd], {
       user: "root",
       env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" },
     });

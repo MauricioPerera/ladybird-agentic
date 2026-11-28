@@ -839,6 +839,8 @@ private:
     virtual void capture_download_artifact(u64 download_id, Optional<String> label, MCP::OnToolCallComplete) override;
     virtual void manage_download(u64 download_id, String action, MCP::OnToolCallComplete) override;
     virtual MCP::ArtifactReadResult read_tab_artifact(StringView artifact_id) override;
+    virtual MCP::ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes) override;
+    virtual void open_artifact_preview(String artifact_id, bool activate, bool wait_for_load, MCP::OnToolCallComplete) override;
     virtual void on_mcp_tool_audit(StringView tool_name, Optional<u64> tab_id, bool is_error, StringView summary) override;
 
     static Application* s_the;
@@ -1090,6 +1092,7 @@ private:
         bool os_delivered { true };
     };
     friend struct MCPDownloadObserver;
+    friend class MCPPreviewHttpConnection;
 
     struct PendingMCPNotificationWait {
         AK_ALLOC_WITH_KMALLOC;
@@ -1178,6 +1181,17 @@ private:
     Vector<MCPTabArtifact> m_mcp_tab_artifacts;
     u64 m_next_mcp_artifact_id { 1 };
     mutable String m_webmcp_shim_token;
+
+    struct ArtifactPreviewEntry {
+        String artifact_id;
+        i64 created_at_ms { 0 };
+    };
+    ErrorOr<u16> ensure_mcp_artifact_preview_server();
+    void stop_mcp_artifact_preview_server();
+    void handle_mcp_artifact_preview_client();
+    RefPtr<Core::TCPServer> m_mcp_preview_server;
+    Optional<u16> m_mcp_preview_port;
+    HashMap<String, ArtifactPreviewEntry> m_mcp_preview_tokens;
 
     struct HeadlessSessionState;
     HeadlessWebView& register_headless_mcp_view(NonnullOwnPtr<HeadlessWebView>, MCPAccessMode, bool activate, bool exit_on_last_close);

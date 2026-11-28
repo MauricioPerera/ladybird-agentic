@@ -129,6 +129,34 @@ const TOOLS = [
     },
   },
   {
+    name: "sandbox_publish_output",
+    description:
+      "Publish a file generated inside `/mnt/out` (HTML dashboard, SVG/PNG chart, Markdown, CSV, JSON, or PDF, up to 3 MiB) directly to Ladybird via `POST /mcp/artifacts` without flooding model context tokens, returning an `artifact_id` ready for Ladybird's `open_artifact_preview`.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description: "Relative path inside `/mnt/out` (e.g. 'youtube_dashboard.html').",
+        },
+        label: {
+          type: "string",
+          description: "Optional human-readable label (defaults to file basename).",
+        },
+        mime_type: {
+          type: "string",
+          description: "Optional MIME type override (auto-inferred from extension if omitted).",
+        },
+        ladybird_mcp_url: {
+          type: "string",
+          description: "Optional loopback Ladybird MCP URL override (defaults to LADYBIRD_MCP_URL env var).",
+        },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "sandbox_reset",
     description: "Shut down the current unkernel VM instance and clear `/mnt/artifacts` and `/mnt/out` in-memory mounts.",
     inputSchema: {
@@ -199,6 +227,14 @@ async function handleToolCall(name, args) {
         sandbox.readOutput(params.path, {
           encoding: params.encoding,
           maxBytes: params.max_bytes,
+        }),
+      );
+    case "sandbox_publish_output":
+      return toolOk(
+        await sandbox.publishOutput(params.path, {
+          label: params.label,
+          mimeType: params.mime_type,
+          ladybirdMcpUrl: params.ladybird_mcp_url,
         }),
       );
     case "sandbox_reset":

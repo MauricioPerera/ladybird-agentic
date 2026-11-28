@@ -84,6 +84,12 @@ struct ArtifactReadResult {
     Optional<ArtifactPayload> payload {};
 };
 
+struct ArtifactPublishResult {
+    u32 http_status { 500 };
+    String error {};
+    Optional<JsonObject> metadata {};
+};
+
 class MCP_API MCPDelegate {
 public:
     virtual ~MCPDelegate() = default;
@@ -248,6 +254,21 @@ public:
     {
         (void)artifact_id;
         return { .http_status = 404, .error = "Tab artifact not found"_string, .payload = {} };
+    }
+    virtual ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes)
+    {
+        (void)kind;
+        (void)label;
+        (void)mime_type;
+        (void)bytes;
+        return { .http_status = 501, .error = "publish_tab_artifact not implemented"_string, .metadata = {} };
+    }
+    virtual void open_artifact_preview(String artifact_id, bool activate, bool wait_for_load, OnToolCallComplete on_complete)
+    {
+        (void)artifact_id;
+        (void)activate;
+        (void)wait_for_load;
+        on_complete({ .is_error = true, .text = "open_artifact_preview not implemented"_string });
     }
 
     virtual void on_mcp_tool_audit(StringView tool_name, Optional<u64> tab_id, bool is_error, StringView summary)
