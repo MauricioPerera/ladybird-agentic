@@ -936,6 +936,7 @@ private:
 
     String ensure_mcp_ephemeral_container_id() const;
     bool destroy_ephemeral_container(StringView container_id);
+    void destroy_all_ephemeral_containers();
     void cleanup_unused_ephemeral_containers(Optional<u64> ignore_view_id = {});
 
     OwnPtr<DownloadStore> m_download_store;
