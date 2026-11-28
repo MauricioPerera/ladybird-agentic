@@ -832,6 +832,7 @@ private:
     virtual void capture_tab_artifact(u64 tab_id, String kind, Optional<String> label, Optional<String> root_selector, bool main_content_only, bool include_links, size_t max_chars, Optional<String> tool_name, JsonObject arguments, bool redact_media, MCP::OnToolCallComplete) override;
     virtual void list_tab_artifacts(Optional<String> source_container, MCP::OnToolCallComplete) override;
     virtual void clear_tab_artifacts(Optional<String> artifact_id, MCP::OnToolCallComplete) override;
+    virtual MCP::ArtifactReadResult read_tab_artifact(StringView artifact_id) override;
     virtual void on_mcp_tool_audit(StringView tool_name, Optional<u64> tab_id, bool is_error, StringView summary) override;
 
     static Application* s_the;

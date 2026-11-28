@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <AK/ByteBuffer.h>
 #include <AK/Function.h>
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
@@ -65,6 +66,23 @@ struct ProtocolCallResult {
 
 using OnToolCallComplete = Function<void(ToolCallResult)>;
 using OnProtocolCallComplete = Function<void(ProtocolCallResult)>;
+
+struct ArtifactPayload {
+    String id {};
+    String kind {};
+    String label {};
+    String mime_type {};
+    String sha256 {};
+    String source_container {};
+    ByteBuffer bytes {};
+    bool is_binary { false };
+};
+
+struct ArtifactReadResult {
+    u32 http_status { 404 };
+    String error {};
+    Optional<ArtifactPayload> payload {};
+};
 
 class MCP_API MCPDelegate {
 public:
@@ -192,6 +210,12 @@ public:
     {
         (void)artifact_id;
         on_complete({ .is_error = true, .text = "clear_tab_artifacts not implemented"_string });
+    }
+
+    virtual ArtifactReadResult read_tab_artifact(StringView artifact_id)
+    {
+        (void)artifact_id;
+        return { .http_status = 404, .error = "Tab artifact not found"_string, .payload = {} };
     }
 
     virtual void on_mcp_tool_audit(StringView tool_name, Optional<u64> tab_id, bool is_error, StringView summary)

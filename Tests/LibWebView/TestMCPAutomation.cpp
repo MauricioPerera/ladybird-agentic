@@ -78,6 +78,8 @@ public:
     bool allow_skill_write { false };
     bool allow_mock_open_tab { false };
     bool mock_webmcp_only { false };
+    Vector<MCP::ArtifactPayload> mock_artifacts;
+    HashTable<String> tainted_artifacts;
     Vector<MCP::TabInfo> mock_tabs;
     Vector<MCP::ContainerInfo> mock_containers;
     String mock_profile_name { "developer"_string };
@@ -186,6 +188,33 @@ public:
     virtual bool webmcp_only_mode() const override
     {
         return mock_webmcp_only;
+    }
+    virtual MCP::ArtifactReadResult read_tab_artifact(StringView artifact_id) override
+    {
+        for (auto const& art : mock_artifacts) {
+            if (art.id != artifact_id)
+                continue;
+            if (tainted_artifacts.contains(art.id))
+                return { .http_status = 403, .error = "Tab artifact is quarantined due to Vault secret taint"_string, .payload = {} };
+            auto copied = ByteBuffer::copy(art.bytes.bytes());
+            if (copied.is_error())
+                return { .http_status = 500, .error = "Copy failed"_string, .payload = {} };
+            return {
+                .http_status = 200,
+                .error = {},
+                .payload = MCP::ArtifactPayload {
+                    .id = art.id,
+                    .kind = art.kind,
+                    .label = art.label,
+                    .mime_type = art.mime_type,
+                    .sha256 = art.sha256,
+                    .source_container = art.source_container,
+                    .bytes = copied.release_value(),
+                    .is_binary = art.is_binary,
+                },
+            };
+        }
+        return { .http_status = 404, .error = "Tab artifact not found"_string, .payload = {} };
     }
     virtual void on_mcp_session_closed() override
     {
@@ -1126,31 +1155,35 @@ private:
 struct HttpResponse {
     int status_code { 0 };
     String session_id;
+    String headers;
     String body;
+    ByteBuffer raw_body;
 };
 
-HttpResponse send_mcp_http(u16 port, Optional<StringView> bearer_token, StringView body, Optional<StringView> origin_header = {}, Optional<StringView> session_id_header = {}, StringView method = "POST"sv)
+HttpResponse send_mcp_http_path(u16 port, StringView path, Optional<StringView> bearer_token, StringView body, Optional<StringView> origin_header = {}, Optional<StringView> session_id_header = {}, StringView method = "POST"sv)
 {
     auto socket = MUST(Core::TCPSocket::connect(Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port }));
 
     StringBuilder req;
-    req.appendff("{} /mcp HTTP/1.1\r\n", method);
+    req.appendff("{} {} HTTP/1.1\r\n", method, path);
     req.appendff("Host: 127.0.0.1:{}\r\n", port);
-    req.append("Content-Type: application/json\r\n"sv);
+    if (method == "POST"sv)
+        req.append("Content-Type: application/json\r\n"sv);
     if (bearer_token.has_value())
         req.appendff("Authorization: Bearer {}\r\n", *bearer_token);
     if (origin_header.has_value())
         req.appendff("Origin: {}\r\n", *origin_header);
     if (session_id_header.has_value())
         req.appendff("Mcp-Session-Id: {}\r\n", *session_id_header);
-    req.appendff("Content-Length: {}\r\n", body.length());
+    if (!body.is_empty() || method == "POST"sv)
+        req.appendff("Content-Length: {}\r\n", body.length());
     req.append("Connection: close\r\n\r\n"sv);
     req.append(body);
 
     MUST(socket->write_until_depleted(req.string_view().bytes()));
     MUST(socket->set_blocking(false));
 
-    StringBuilder raw_response;
+    ByteBuffer raw_response;
     bool done = false;
     bool timed_out = false;
 
@@ -1173,11 +1206,11 @@ HttpResponse send_mcp_http(u16 port, Optional<StringView> bearer_token, StringVi
             auto bytes = read_res.value();
             if (bytes.is_empty() || socket->is_eof()) {
                 if (!bytes.is_empty())
-                    raw_response.append(StringView { bytes });
+                    MUST(raw_response.try_append(bytes));
                 done = true;
                 break;
             }
-            raw_response.append(StringView { bytes });
+            MUST(raw_response.try_append(bytes));
         }
     };
 
@@ -1186,15 +1219,18 @@ HttpResponse send_mcp_http(u16 port, Optional<StringView> bearer_token, StringVi
     socket->close();
     EXPECT(!timed_out);
 
-    auto raw_view = raw_response.string_view();
+    auto raw_view = StringView { raw_response.bytes() };
     auto split = raw_view.find("\r\n\r\n"sv);
     EXPECT(split.has_value());
 
     auto header_block = raw_view.substring_view(0, *split);
-    auto response_body = raw_view.substring_view(*split + 4);
+    auto response_bytes = raw_response.bytes().slice(*split + 4);
 
     HttpResponse parsed;
-    parsed.body = MUST(String::from_utf8(response_body));
+    parsed.headers = String::from_utf8_without_validation(header_block.bytes());
+    parsed.raw_body = MUST(ByteBuffer::copy(response_bytes));
+    if (auto utf8_body = String::from_utf8(StringView { response_bytes }); !utf8_body.is_error())
+        parsed.body = utf8_body.release_value();
 
     auto lines = header_block.lines();
     if (!lines.is_empty()) {
@@ -1211,6 +1247,11 @@ HttpResponse send_mcp_http(u16 port, Optional<StringView> bearer_token, StringVi
         }
     }
     return parsed;
+}
+
+HttpResponse send_mcp_http(u16 port, Optional<StringView> bearer_token, StringView body, Optional<StringView> origin_header = {}, Optional<StringView> session_id_header = {}, StringView method = "POST"sv)
+{
+    return send_mcp_http_path(port, "/mcp"sv, bearer_token, body, origin_header, session_id_header, method);
 }
 
 JsonObject call_mcp_rpc(u16 port, StringView token, int id, StringView method, JsonObject params)
@@ -3935,4 +3976,73 @@ TEST_CASE(mcp_resolve_artifact_handle_references)
     Vector<String> empty_res;
     Vector<String> empty_h;
     EXPECT(WebView::mcp_resolve_artifact_references_ex(JsonValue { empty_handle }, resolver, empty_res, empty_h).is_error());
+}
+
+TEST_CASE(mcp_artifact_http_export_guards_and_binary_roundtrip)
+{
+    Core::EventLoop loop;
+    auto temp_dir = make_temp_mcp_dir();
+    ScopeGuard cleanup = [&] {
+        (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed);
+    };
+
+    FakeMCPDelegate delegate(temp_dir);
+    Array<u8, 8> const png_magic { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+    delegate.mock_artifacts.append(MCP::ArtifactPayload {
+        .id = "art-png-1"_string,
+        .kind = "screenshot"_string,
+        .label = "shot.png"_string,
+        .mime_type = "image/png"_string,
+        .sha256 = "deadbeefcafebabe"_string,
+        .source_container = "work"_string,
+        .bytes = MUST(ByteBuffer::copy(png_magic.span())),
+        .is_binary = true,
+    });
+    delegate.mock_artifacts.append(MCP::ArtifactPayload {
+        .id = "art-secret"_string,
+        .kind = "markdown"_string,
+        .label = "vault.md"_string,
+        .mime_type = "text/markdown; charset=utf-8"_string,
+        .sha256 = "00112233"_string,
+        .source_container = "personal"_string,
+        .bytes = MUST(ByteBuffer::copy("# secret"sv.bytes())),
+        .is_binary = false,
+    });
+    delegate.tainted_artifacts.set("art-secret"_string);
+
+    auto server = MUST(MCP::MCPServer::create(delegate, 0, "artifact-token-99"_string));
+    auto port = server->local_port();
+    EXPECT(port.has_value());
+
+    // 401 when unauthenticated or bad token
+    EXPECT_EQ(send_mcp_http_path(*port, "/mcp/artifacts/art-png-1"sv, {}, ""sv, {}, {}, "GET"sv).status_code, 401);
+    EXPECT_EQ(send_mcp_http_path(*port, "/mcp/artifacts/art-png-1"sv, "bad-token"sv, ""sv, {}, {}, "GET"sv).status_code, 401);
+
+    // 403 when Origin header is present (browser cross-origin guard)
+    EXPECT_EQ(send_mcp_http_path(*port, "/mcp/artifacts/art-png-1"sv, "artifact-token-99"sv, ""sv, "https://evil.example"sv, {}, "GET"sv).status_code, 403);
+
+    // 405 on POST, 400 on malformed/traversal IDs, 404 on unknown ID, 403 on tainted
+    EXPECT_EQ(send_mcp_http_path(*port, "/mcp/artifacts/art-png-1"sv, "artifact-token-99"sv, "{}"sv, {}, {}, "POST"sv).status_code, 405);
+    EXPECT_EQ(send_mcp_http_path(*port, "/mcp/artifacts/../art-png-1"sv, "artifact-token-99"sv, ""sv, {}, {}, "GET"sv).status_code, 400);
+    EXPECT_EQ(send_mcp_http_path(*port, "/mcp/artifacts/art-png-1?token=1"sv, "artifact-token-99"sv, ""sv, {}, {}, "GET"sv).status_code, 400);
+    EXPECT_EQ(send_mcp_http_path(*port, "/mcp/artifacts/missing-art"sv, "artifact-token-99"sv, ""sv, {}, {}, "GET"sv).status_code, 404);
+    EXPECT_EQ(send_mcp_http_path(*port, "/mcp/artifacts/art-secret"sv, "artifact-token-99"sv, ""sv, {}, {}, "GET"sv).status_code, 403);
+
+    // 403 when paused or webmcp_only
+    server->set_paused(true);
+    EXPECT_EQ(send_mcp_http_path(*port, "/mcp/artifacts/art-png-1"sv, "artifact-token-99"sv, ""sv, {}, {}, "GET"sv).status_code, 403);
+    server->set_paused(false);
+    delegate.mock_webmcp_only = true;
+    EXPECT_EQ(send_mcp_http_path(*port, "/mcp/artifacts/art-png-1"sv, "artifact-token-99"sv, ""sv, {}, {}, "GET"sv).status_code, 403);
+    delegate.mock_webmcp_only = false;
+
+    // 200 exact binary payload + security headers
+    auto ok = send_mcp_http_path(*port, "/mcp/artifacts/art-png-1"sv, "artifact-token-99"sv, ""sv, {}, {}, "GET"sv);
+    EXPECT_EQ(ok.status_code, 200);
+    EXPECT_EQ(ok.raw_body.bytes(), png_magic.span());
+    EXPECT(ok.headers.contains("Content-Type: image/png"sv));
+    EXPECT(ok.headers.contains("X-Content-Type-Options: nosniff"sv));
+    EXPECT(ok.headers.contains("Cache-Control: no-store"sv));
+    EXPECT(ok.headers.contains("X-Ladybird-Artifact-Id: art-png-1"sv));
+    EXPECT(ok.headers.contains("X-Ladybird-Artifact-Sha256: deadbeefcafebabe"sv));
 }

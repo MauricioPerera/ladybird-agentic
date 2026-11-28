@@ -42,6 +42,30 @@ static bool is_ascii_digits(StringView view)
     return true;
 }
 
+static bool is_valid_artifact_id(StringView id)
+{
+    if (id.is_empty() || id.length() > 64)
+        return false;
+    for (auto ch : id) {
+        bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+static String sanitize_artifact_header_value(StringView value)
+{
+    StringBuilder sb;
+    for (auto ch : value) {
+        if (sb.length() >= 128)
+            break;
+        if (ch >= 0x20 && ch < 0x7f)
+            sb.append(ch);
+    }
+    return MUST(sb.to_string());
+}
+
 static Optional<String> normalize_notification_resource_uri(StringView uri)
 {
     if (uri.length() > MAX_RESOURCE_URI_LENGTH)
@@ -1445,17 +1469,62 @@ private:
             return;
         }
 
-        if (request.resource() != "/mcp"sv) {
-            send_http_text_error(404, "Not Found"sv);
-            return;
-        }
-
         if (auto session_header = find_header(request, "Mcp-Session-Id"sv); session_header.has_value()) {
             auto trimmed_session = session_header->trim_whitespace();
             if (!constant_time_equals(trimmed_session.bytes(), m_server->session_id().bytes())) {
                 send_http_text_error(404, "Invalid or expired Mcp-Session-Id"sv);
                 return;
             }
+        }
+
+        if (request.resource().starts_with("/mcp/artifacts/"sv)) {
+            if (request.method() != HTTP::HttpRequest::Method::GET) {
+                send_http_text_error(405, "Method Not Allowed"sv, "Allow: GET\r\n"sv);
+                return;
+            }
+            if (m_server->is_paused()) {
+                send_http_text_error(403, "Forbidden: MCP automation is currently paused by the user"sv);
+                return;
+            }
+            if (m_server->m_delegate.webmcp_only_mode()) {
+                send_http_text_error(403, "Forbidden: Artifact export is disabled in webmcp-only mode"sv);
+                return;
+            }
+            if (request.url().query().has_value()) {
+                send_http_text_error(400, "Bad Request: Query parameters are not allowed on /mcp/artifacts/*"sv);
+                return;
+            }
+            auto artifact_id = request.resource().substring_view("/mcp/artifacts/"sv.length());
+            if (!is_valid_artifact_id(artifact_id)) {
+                send_http_text_error(400, "Bad Request: Invalid artifact ID"sv);
+                return;
+            }
+            auto result = m_server->m_delegate.read_tab_artifact(artifact_id);
+            m_server->m_delegate.on_mcp_tool_audit(
+                "http_read_tab_artifact"sv,
+                {},
+                !result.payload.has_value(),
+                result.payload.has_value() ? artifact_id : result.error.bytes_as_string_view());
+            if (!result.payload.has_value()) {
+                send_http_text_error(result.http_status, result.error);
+                return;
+            }
+            StringBuilder extra_headers;
+            extra_headers.appendff("X-Ladybird-Artifact-Id: {}\r\n", sanitize_artifact_header_value(result.payload->id));
+            extra_headers.appendff("X-Ladybird-Artifact-Sha256: {}\r\n", sanitize_artifact_header_value(result.payload->sha256));
+            extra_headers.appendff("X-Ladybird-Artifact-Kind: {}\r\n", sanitize_artifact_header_value(result.payload->kind));
+            if (!result.payload->source_container.is_empty())
+                extra_headers.appendff("X-Ladybird-Artifact-Container: {}\r\n", sanitize_artifact_header_value(result.payload->source_container));
+            if (!result.payload->label.is_empty())
+                extra_headers.appendff("X-Ladybird-Artifact-Label: {}\r\n", sanitize_artifact_header_value(result.payload->label));
+            auto mime = result.payload->mime_type.is_empty() ? "application/octet-stream"_string : sanitize_artifact_header_value(result.payload->mime_type);
+            send_raw_http_bytes_response(200, mime, result.payload->bytes.bytes(), extra_headers.string_view());
+            return;
+        }
+
+        if (request.resource() != "/mcp"sv) {
+            send_http_text_error(404, "Not Found"sv);
+            return;
         }
 
         if (request.method() == HTTP::HttpRequest::Method::GET) {
@@ -2774,6 +2843,32 @@ private:
         body.set("error"sv, message);
         auto serialized = body.serialized();
         send_raw_http_response(status_code, "application/json; charset=utf-8"sv, serialized.bytes_as_string_view(), extra_headers);
+    }
+
+    void send_raw_http_bytes_response(u32 status_code, StringView content_type, ReadonlyBytes body, StringView extra_headers = {})
+    {
+        if (m_closed)
+            return;
+
+        StringBuilder headers;
+        headers.appendff("HTTP/1.1 {} {}\r\n", status_code, HTTP::reason_phrase_for_code(status_code));
+        headers.append("Connection: close\r\n"sv);
+        headers.append("Cache-Control: no-store\r\n"sv);
+        headers.append("X-Content-Type-Options: nosniff\r\n"sv);
+        headers.appendff("Content-Type: {}\r\n", content_type);
+        headers.appendff("Content-Length: {}\r\n", body.size());
+        if (!extra_headers.is_empty())
+            headers.append(extra_headers);
+        headers.append("\r\n"sv);
+
+        if (auto result = m_socket->write_until_depleted(headers.string_view().bytes()); result.is_error()) {
+            warnln("Failed to write MCP HTTP response headers: {}", result.error());
+        } else if (!body.is_empty()) {
+            if (auto body_res = m_socket->write_until_depleted(body); body_res.is_error())
+                warnln("Failed to write MCP HTTP response body: {}", body_res.error());
+        }
+
+        close_later();
     }
 
     void send_raw_http_response(u32 status_code, StringView content_type, StringView body, StringView extra_headers = {})

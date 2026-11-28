@@ -13360,6 +13360,39 @@ void Application::clear_tab_artifacts(Optional<String> artifact_id, MCP::OnToolC
     on_complete(mcp_ok_json(JsonValue { move(out) }));
 }
 
+MCP::ArtifactReadResult Application::read_tab_artifact(StringView artifact_id)
+{
+    if (m_mcp_paused)
+        return { .http_status = 403, .error = "MCP automation is currently paused by the user"_string, .payload = {} };
+    for (auto const& art : m_mcp_tab_artifacts) {
+        if (art.id != artifact_id)
+            continue;
+        if (art.tainted || is_view_mcp_secret_tainted(art.source_tab_id))
+            return { .http_status = 403, .error = "Tab artifact is quarantined due to Vault secret taint"_string, .payload = {} };
+        auto raw_bytes = (art.is_binary && art.binary_payload.has_value())
+            ? art.binary_payload->bytes()
+            : art.text_payload.bytes();
+        auto copied = ByteBuffer::copy(raw_bytes);
+        if (copied.is_error())
+            return { .http_status = 500, .error = "Failed copying tab artifact payload"_string, .payload = {} };
+        return {
+            .http_status = 200,
+            .error = {},
+            .payload = MCP::ArtifactPayload {
+                .id = art.id,
+                .kind = art.kind,
+                .label = art.label,
+                .mime_type = art.mime_type,
+                .sha256 = art.sha256,
+                .source_container = art.source_container,
+                .bytes = copied.release_value(),
+                .is_binary = art.is_binary,
+            },
+        };
+    }
+    return { .http_status = 404, .error = "Tab artifact not found"_string, .payload = {} };
+}
+
 static MCP::ProtocolCallResult mcp_proto_error(i32 code, StringView msg)
 {
     return {

@@ -1,0 +1,16 @@
+{
+  "name": "ladybird-unkernel-sandbox-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Optional air-gapped Node 24 Linux sandbox (pithings/unkernel) MCP sidecar consuming Ladybird browser tab artifacts",
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "unkernel": "^0.2.0-261127-3b71fa5"
+  },
+  "scripts": {
+    "start": "node --experimental-wasm-jspi server.mjs"
+  }
+}
