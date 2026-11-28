@@ -1073,14 +1073,13 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     }));
                     return {};
                 },
-                .on_service_open = [this](StringView service_id, Optional<URL::URL> url, bool activate, bool reuse, Optional<String> container_override) -> ErrorOr<AppServiceTabState> {
+                .on_service_open = [this](StringView service_id, Optional<URL::URL> url, bool activate, bool reuse) -> ErrorOr<AppServiceTabState> {
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value())
                         return Error::from_string_literal("Service is not declared in manifest");
 
                     auto target_url = url.value_or(svc->default_url);
                     auto service_key = TRY(String::from_utf8(service_id));
-                    String effective_container = container_override.has_value() ? *container_override : svc->container;
 
                     auto build_state = [&](ViewImplementation const& view) -> AppServiceTabState {
                         return {
@@ -1095,24 +1094,22 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     };
 
                     if (reuse) {
-                        if (auto existing = find_or_adopt_service_view(*svc, effective_container.bytes_as_string_view()); existing.has_value()) {
-                            if (!container_override.has_value() || existing->container_id() == *container_override) {
-                                if (url.has_value())
-                                    existing->load_from_browser_ui(target_url);
-                                if (activate && existing->on_activate_tab)
-                                    existing->on_activate_tab();
-                                return build_state(*existing);
-                            }
+                        if (auto existing = find_or_adopt_service_view(*svc); existing.has_value()) {
+                            if (url.has_value())
+                                existing->load_from_browser_ui(target_url);
+                            if (activate && existing->on_activate_tab)
+                                existing->on_activate_tab();
+                            return build_state(*existing);
                         }
                     }
 
-                    auto svc_policy = effective_container_mcp_policy(effective_container);
+                    auto svc_policy = effective_container_mcp_policy(svc->container);
                     auto initial_mode = m_browser_options.mcp_webmcp_only
                         ? MCPAccessMode::WebMCPOnly
                         : svc_policy.value_or(MCPAccessMode::Full);
                     if (initial_mode == MCPAccessMode::Blocked)
                         return Error::from_string_literal("Service container is blocked by MCP container policy (--mcp-container-policies)");
-                    auto view = open_automation_view(activate ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, initial_mode, effective_container);
+                    auto view = open_automation_view(activate ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, initial_mode, svc->container);
                     if (!view.has_value() || view->is_private() == IsPrivate::Yes)
                         return Error::from_string_literal("UI unavailable to open service tab");
 
@@ -1124,7 +1121,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value())
                         return Error::from_string_literal("Service is not declared in manifest");
-                    auto view = find_or_adopt_service_view(*svc);
+                    auto view = find_mapped_service_view(*svc);
                     if (!view.has_value())
                         return Error::from_string_literal("Service tab is not open");
                     if (view->on_activate_tab)
@@ -1145,7 +1142,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value())
                         return Error::from_string_literal("Service is not declared in manifest");
-                    auto view = find_or_adopt_service_view(*svc);
+                    auto view = find_mapped_service_view(*svc);
                     if (!view.has_value())
                         return Error::from_string_literal("Service tab is not open");
                     view->load_from_browser_ui(url);
@@ -1160,11 +1157,14 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     };
                 },
                 .on_service_close = [this](StringView service_id) -> ErrorOr<bool> {
-                    auto existing_id = m_app_service_tabs.take(service_id);
-                    if (!existing_id.has_value())
+                    auto svc = m_app_mode_server->find_effective_service(service_id);
+                    if (!svc.has_value())
+                        return Error::from_string_literal("Service is not declared in manifest");
+                    auto view = find_mapped_service_view(*svc);
+                    if (!view.has_value())
                         return false;
-                    if (auto view = ViewImplementation::find_view_by_id(*existing_id); view.has_value())
-                        view->force_close();
+                    m_app_service_tabs.remove(service_id);
+                    view->force_close();
                     return true;
                 },
                 .on_service_list = [this]() -> Vector<AppServiceTabState> {
@@ -1178,7 +1178,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
 
                     Vector<AppServiceTabState> states;
                     for (auto const& svc : m_app_mode_server->effective_services()) {
-                        auto view = find_or_adopt_service_view(svc);
+                        auto view = find_mapped_service_view(svc);
                         if (!view.has_value())
                             continue;
                         states.append(AppServiceTabState {
@@ -1199,7 +1199,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         on_complete({}, "Service eval is not permitted"_string);
                         return;
                     }
-                    auto view = find_or_adopt_service_view(*svc);
+                    auto view = find_mapped_service_view(*svc);
                     if (!view.has_value()) {
                         on_complete({}, "Service tab is not open"_string);
                         return;
@@ -1365,7 +1365,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         on_done({}, "Service 'flows' permission is disabled or service undeclared"_string);
                         return;
                     }
-                    auto view = find_or_adopt_service_view(*svc);
+                    auto view = find_mapped_service_view(*svc);
                     if (!view.has_value()) {
                         if (!open_if_closed) {
                             on_done({}, "Service tab is not open"_string);
@@ -5796,13 +5796,24 @@ ErrorOr<void> Application::launch_mcp_server()
     return {};
 }
 
-Optional<ViewImplementation&> Application::find_or_adopt_service_view(AppServiceConfig const& svc, Optional<StringView> preferred_container)
+Optional<ViewImplementation&> Application::find_mapped_service_view(AppServiceConfig const& svc)
 {
     if (auto existing_id = m_app_service_tabs.get(svc.id); existing_id.has_value()) {
-        if (auto existing = ViewImplementation::find_view_by_id(*existing_id); existing.has_value())
+        if (auto existing = ViewImplementation::find_view_by_id(*existing_id); existing.has_value()
+            && !existing->owner_view_id().has_value()
+            && existing->is_private() == IsPrivate::No
+            && existing->container_id() == svc.container
+            && AppManifest::is_service_origin_allowed(svc, existing->url()))
             return existing;
         m_app_service_tabs.remove(svc.id);
     }
+    return {};
+}
+
+Optional<ViewImplementation&> Application::find_or_adopt_service_view(AppServiceConfig const& svc)
+{
+    if (auto existing = find_mapped_service_view(svc); existing.has_value())
+        return existing;
 
     HashTable<u64> claimed_view_ids;
     for (auto const& [other_svc_id, mapped_view_id] : m_app_service_tabs) {
@@ -5810,9 +5821,7 @@ Optional<ViewImplementation&> Application::find_or_adopt_service_view(AppService
             claimed_view_ids.set(mapped_view_id);
     }
 
-    StringView desired_container = preferred_container.value_or(svc.container.bytes_as_string_view());
     Optional<u64> exact_id;
-    Optional<u64> fallback_id;
 
     ViewImplementation::for_each_view([&](ViewImplementation& view) {
         if (view.owner_view_id().has_value() || view.is_private() == IsPrivate::Yes)
@@ -5821,19 +5830,16 @@ Optional<ViewImplementation&> Application::find_or_adopt_service_view(AppService
             return IterationDecision::Continue;
         if (!AppManifest::is_service_origin_allowed(svc, view.url()))
             return IterationDecision::Continue;
-        if (view.container_id() == desired_container) {
+        if (view.container_id() == svc.container) {
             exact_id = view.view_id();
             return IterationDecision::Break;
         }
-        if (desired_container.is_empty() && !fallback_id.has_value())
-            fallback_id = view.view_id();
         return IterationDecision::Continue;
     });
 
-    if (exact_id.has_value() || fallback_id.has_value()) {
-        auto chosen_id = exact_id.value_or(*fallback_id);
-        m_app_service_tabs.set(svc.id, chosen_id);
-        return ViewImplementation::find_view_by_id(chosen_id);
+    if (exact_id.has_value()) {
+        m_app_service_tabs.set(svc.id, *exact_id);
+        return ViewImplementation::find_view_by_id(*exact_id);
     }
     return {};
 }
@@ -12899,7 +12905,7 @@ void Application::app_service_read_markdown(StringView service_id, Optional<Stri
 {
     Optional<String> err;
     Function<Optional<ViewImplementation&>(AppServiceConfig const&)> finder = [this](AppServiceConfig const& svc) {
-        return find_or_adopt_service_view(svc);
+        return find_mapped_service_view(svc);
     };
     auto view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), finder, service_id, true, false, err);
     if (!view.has_value()) {
@@ -12946,7 +12952,7 @@ void Application::app_service_list_tools(StringView service_id, bool include_dec
 {
     Optional<String> err;
     Function<Optional<ViewImplementation&>(AppServiceConfig const&)> finder = [this](AppServiceConfig const& svc) {
-        return find_or_adopt_service_view(svc);
+        return find_mapped_service_view(svc);
     };
     auto view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), finder, service_id, false, true, err);
     if (!view.has_value()) {
@@ -12994,7 +13000,7 @@ void Application::app_service_call_tool(StringView service_id, String tool_name,
 {
     Optional<String> err;
     Function<Optional<ViewImplementation&>(AppServiceConfig const&)> finder = [this](AppServiceConfig const& svc) {
-        return find_or_adopt_service_view(svc);
+        return find_mapped_service_view(svc);
     };
     auto view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), finder, service_id, false, true, err);
     if (!view.has_value()) {
@@ -13108,7 +13114,7 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
 
         Optional<String> err;
         Function<Optional<ViewImplementation&>(AppServiceConfig const&)> finder = [this](AppServiceConfig const& svc) {
-            return find_or_adopt_service_view(svc);
+            return find_mapped_service_view(svc);
         };
         auto cur_view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), finder, service_key, false, true, err);
         if (!cur_view.has_value()) {
@@ -13136,7 +13142,7 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
                 }
                 Optional<String> recheck_err;
                 Function<Optional<ViewImplementation&>(AppServiceConfig const&)> recheck_finder = [this](AppServiceConfig const& svc) {
-                    return find_or_adopt_service_view(svc);
+                    return find_mapped_service_view(svc);
                 };
                 auto verified_view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), recheck_finder, service_key, false, true, recheck_err);
                 if (!verified_view.has_value()) {

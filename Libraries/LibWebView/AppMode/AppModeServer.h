@@ -125,7 +125,7 @@ struct WEBVIEW_API AppModeServerConfig {
     Function<Optional<u16>()> mcp_port_provider {};
     Function<void()> on_quit_requested {};
     Function<ErrorOr<void>(StringView account_id)> on_launch_account {};
-    Function<ErrorOr<AppServiceTabState>(StringView service_id, Optional<URL::URL> url, bool activate, bool reuse, Optional<String> container_override)> on_service_open {};
+    Function<ErrorOr<AppServiceTabState>(StringView service_id, Optional<URL::URL> url, bool activate, bool reuse)> on_service_open {};
     Function<ErrorOr<AppServiceTabState>(StringView service_id)> on_service_focus {};
     Function<ErrorOr<AppServiceTabState>(StringView service_id, URL::URL url)> on_service_navigate {};
     Function<ErrorOr<bool>(StringView service_id)> on_service_close {};
@@ -172,7 +172,7 @@ public:
     void push_service_notification(StringView origin, Optional<u64> tab_id, StringView event_type, StringView title, StringView body, StringView tag, i64 timestamp_ms);
     void push_service_network_event(u64 tab_id, URL::URL const& tab_url, u64 request_id, StringView request_url, StringView method, Optional<StringView> initiator_type, Optional<u32> status_code, u64 body_size, Optional<StringView> error, i64 timestamp_ms);
     void push_service_navigation_event(u64 tab_id, URL::URL const& url, StringView title, i64 timestamp_ms);
-    ErrorOr<AppServiceTabState> open_service_tab(StringView service_id, Optional<URL::URL> url, bool activate, bool reuse, Optional<String> container_override = {});
+    ErrorOr<AppServiceTabState> open_service_tab(StringView service_id, Optional<URL::URL> url, bool activate, bool reuse);
     ErrorOr<AppServiceTabState> focus_service_tab(StringView service_id);
     ErrorOr<AppServiceTabState> navigate_service_tab(StringView service_id, URL::URL url);
     ErrorOr<bool> close_service_tab(StringView service_id);
@@ -259,7 +259,7 @@ private:
     Function<Optional<u16>()> m_mcp_port_provider;
     Function<void()> m_on_quit_requested;
     Function<ErrorOr<void>(StringView)> m_on_launch_account;
-    Function<ErrorOr<AppServiceTabState>(StringView, Optional<URL::URL>, bool, bool, Optional<String>)> m_on_service_open;
+    Function<ErrorOr<AppServiceTabState>(StringView, Optional<URL::URL>, bool, bool)> m_on_service_open;
     Function<ErrorOr<AppServiceTabState>(StringView)> m_on_service_focus;
     Function<ErrorOr<AppServiceTabState>(StringView, URL::URL)> m_on_service_navigate;
     Function<ErrorOr<bool>(StringView)> m_on_service_close;

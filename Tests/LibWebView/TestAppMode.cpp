@@ -786,11 +786,10 @@ TEST_CASE(app_mode_service_tabs_and_notifications)
         .data_directory = data_dir,
         .disable_sql_database = true,
         .enable_webmcp_shim = false,
-        .on_service_open = [&](StringView service_id, Optional<URL::URL> url, bool, bool, Optional<String> container_override) -> ErrorOr<WebView::AppServiceTabState> {
+        .on_service_open = [&](StringView service_id, Optional<URL::URL> url, bool, bool) -> ErrorOr<WebView::AppServiceTabState> {
             mail_open = true;
             if (url.has_value())
                 mail_url = url->to_string();
-            mail_container = container_override.value_or("personal"_string);
             return WebView::AppServiceTabState {
                 .service_id = TRY(String::from_utf8(service_id)),
                 .tab_id = 42,
@@ -847,17 +846,21 @@ TEST_CASE(app_mode_service_tabs_and_notifications)
     EXPECT(list_res.body.contains("\"container\":\"personal\""sv));
     EXPECT(list_res.body.contains("\"id\":\"calendar\""sv));
 
-    // Off-origin & invalid-container tabs.open & tabs.navigate checks
+    // Off-origin and mismatched-container tabs.open requests must be rejected.
     auto bad_open = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.open","args":{"serviceId":"mail","url":"https://evil.example/"}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
     EXPECT_EQ(bad_open.status_code, 403);
 
     auto bad_container_open = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.open","args":{"serviceId":"mail","container":"../bad"}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
     EXPECT_EQ(bad_container_open.status_code, 400);
 
-    auto good_open = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.open","args":{"serviceId":"mail","container":"work"}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
+    auto wrong_container_open = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.open","args":{"serviceId":"mail","container":"work"}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
+    EXPECT_EQ(wrong_container_open.status_code, 403);
+    EXPECT(!mail_open);
+
+    auto good_open = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.open","args":{"serviceId":"mail","container":"personal"}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
     EXPECT_EQ(good_open.status_code, 200);
     EXPECT(good_open.body.contains("\"open\":true"sv));
-    EXPECT(good_open.body.contains("\"container\":\"work\""sv));
+    EXPECT(good_open.body.contains("\"container\":\"personal\""sv));
     EXPECT(good_open.body.contains("\"tabId\":42"sv));
 
     auto bad_nav = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.navigate","args":{"serviceId":"mail","url":"https://other.example/x"}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
@@ -874,12 +877,18 @@ TEST_CASE(app_mode_service_tabs_and_notifications)
     // Notifications filtered by origin and allow_notifications
     server->push_service_notification("https://bank.example"sv, 99, "shown"sv, "Secret Balance"sv, "$999"sv, "tag1"sv, 100);
     server->push_service_notification("https://calendar.google.com"sv, 43, "shown"sv, "Cal Disabled"sv, "no perm"sv, "tag2"sv, 101);
+    server->push_service_notification("https://mail.google.com"sv, 99, "shown"sv, "Other Account"sv, "not mapped"sv, "tag-other"sv, 102);
+    mail_container = "work"_string;
+    server->push_service_notification("https://mail.google.com"sv, 42, "shown"sv, "Wrong Container"sv, "mapping migrated"sv, "tag-migrated"sv, 102);
+    mail_container = "personal"_string;
     server->push_service_notification("https://mail.google.com"sv, 42, "shown"sv, "Updated invitation: Demo"sv, "Fri 3pm"sv, "tag3"sv, 102);
 
     auto notifs = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.notifications","args":{"sinceSeq":0}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
     EXPECT_EQ(notifs.status_code, 200);
     EXPECT(!notifs.body.contains("Secret Balance"sv));
     EXPECT(!notifs.body.contains("Cal Disabled"sv));
+    EXPECT(!notifs.body.contains("Other Account"sv));
+    EXPECT(!notifs.body.contains("Wrong Container"sv));
     EXPECT(notifs.body.contains("Updated invitation: Demo"sv));
     EXPECT(notifs.body.contains("\"lastSeq\":1"sv));
 
@@ -980,6 +989,17 @@ TEST_CASE(app_mode_automation_engine_flows_network_and_triggers)
             .on_flows_get_run = [&](StringView id) { return flow_store.get_run(id); },
             .on_flows_list_runs = [&](Optional<StringView> id, size_t limit) { return flow_store.list_runs(id, limit); },
             .on_flows_cancel_run = [&](StringView) { return false; },
+            .on_service_list = []() -> Vector<WebView::AppServiceTabState> {
+                return { WebView::AppServiceTabState {
+                    .service_id = "mail"_string,
+                    .tab_id = 42,
+                    .open = true,
+                    .url = "https://mail.google.com/mail/u/0/#inbox"_string,
+                    .title = "Inbox"_string,
+                    .container = {},
+                    .origin_allowed = true,
+                } };
+            },
             .on_service_run_flow = [&](StringView service_id, Optional<String> flow_id, Optional<WebView::FlowDefinition>, HashMap<String, String> variables, HashTable<String> tainted_variables, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
                 flow_invocations++;
                 last_run_service = String::from_utf8_without_validation(service_id.bytes());
@@ -1040,6 +1060,7 @@ TEST_CASE(app_mode_automation_engine_flows_network_and_triggers)
         // Off-origin and permission-denied network events must not leak into mail or readonly
         server->push_service_network_event(99, other_tab_url, 1, "https://evil.example/api/secret"sv, "POST"sv, "fetch"sv, 200, 50, {}, 1000);
         server->push_service_network_event(43, cal_tab_url, 2, "https://calendar.google.com/sync"sv, "POST"sv, "fetch"sv, 200, 50, {}, 1001);
+        server->push_service_network_event(99, mail_tab_url, 5, "https://mail.google.com/sync/other-account"sv, "POST"sv, "fetch"sv, 200, 50, {}, 1001);
         server->push_service_network_event(42, mail_tab_url, 3, "https://mail.google.com/sync/u/0/i/s?hl=es"sv, "POST"sv, "fetch"sv, 200, 2048, {}, 1002);
         // Second matching network event inside cooldown must not re-fire the trigger
         server->push_service_network_event(42, mail_tab_url, 4, "https://mail.google.com/sync/u/0/i/s?hl=es&b=2"sv, "POST"sv, "fetch"sv, 200, 512, {}, 1003);
@@ -1057,12 +1078,15 @@ TEST_CASE(app_mode_automation_engine_flows_network_and_triggers)
         EXPECT_EQ(net_res.status_code, 200);
         EXPECT(!net_res.body.contains("evil.example"sv));
         EXPECT(!net_res.body.contains("calendar.google.com"sv));
+        EXPECT(!net_res.body.contains("other-account"sv));
         EXPECT(net_res.body.contains("/sync/u/0/i/s"sv));
 
         // Navigation & unified events stream check
+        server->push_service_navigation_event(99, mail_tab_url, "Other Account"_string, 1004);
         server->push_service_navigation_event(42, mail_tab_url, "Inbox"_string, 1004);
         auto ev_res = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.events","args":{"serviceId":"mail"}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
         EXPECT_EQ(ev_res.status_code, 200);
+        EXPECT(!ev_res.body.contains("Other Account"sv));
         EXPECT(ev_res.body.contains("\"type\":\"network\""sv));
         EXPECT(ev_res.body.contains("\"type\":\"navigation\""sv));
     }
@@ -1124,14 +1148,14 @@ TEST_CASE(app_mode_dynamic_services_and_persistence)
             .data_directory = data_dir,
             .disable_sql_database = true,
             .enable_webmcp_shim = false,
-            .on_service_open = [](StringView service_id, Optional<URL::URL> url, bool, bool, Optional<String> container_override) -> ErrorOr<WebView::AppServiceTabState> {
+            .on_service_open = [](StringView service_id, Optional<URL::URL> url, bool, bool) -> ErrorOr<WebView::AppServiceTabState> {
                 return WebView::AppServiceTabState {
                     .service_id = TRY(String::from_utf8(service_id)),
                     .tab_id = 77,
                     .open = true,
                     .url = url.has_value() ? url->to_string() : "https://app.slack.com/client"_string,
                     .title = "Slack"_string,
-                    .container = container_override.value_or("work"_string),
+                    .container = "work"_string,
                     .origin_allowed = true,
                 };
             },
@@ -1399,7 +1423,17 @@ TEST_CASE(app_mode_sse_events_cron_and_service_consent)
             .data_directory = data_dir,
             .disable_sql_database = true,
             .enable_webmcp_shim = false,
-            .on_service_list = []() -> Vector<WebView::AppServiceTabState> { return {}; },
+            .on_service_list = []() -> Vector<WebView::AppServiceTabState> {
+                return { WebView::AppServiceTabState {
+                    .service_id = "mail"_string,
+                    .tab_id = 7,
+                    .open = true,
+                    .url = "https://mail.example.com/"_string,
+                    .title = "Mail"_string,
+                    .container = {},
+                    .origin_allowed = true,
+                } };
+            },
             .on_service_register_consent = [&](WebView::AppServiceConfig const&, Function<void(bool approved)> on_decision) {
                 consent_calls++;
                 on_decision(approve_consent);
