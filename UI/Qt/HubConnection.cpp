@@ -743,9 +743,9 @@ void HubConnection::app_focus_view_from_notification(u64 view_id)
     Application::the().focus_view_from_notification(view_id);
 }
 
-void HubConnection::app_open_url_in_new_tab_from_notification(URL::URL url, Optional<u64> view_id, WebView::IsPrivate is_private)
+void HubConnection::app_open_url_in_new_tab_from_notification(URL::URL url, Optional<u64> view_id, WebView::IsPrivate is_private, String container_id)
 {
-    Application::the().open_url_in_new_tab_from_notification(url, view_id, is_private);
+    Application::the().open_url_in_new_tab_from_notification(url, view_id, is_private, move(container_id));
 }
 
 void HubConnection::external_url_resolve_handler(u64 request_id, URL::URL url)

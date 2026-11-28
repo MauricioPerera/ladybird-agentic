@@ -71,6 +71,7 @@ void NotificationManager::show(WebContentPage& page, u64 page_notification_id, U
         .traversable = page.traversable().make_weak_ptr<CanonicalTraversable>(),
         .tag = data.tag,
         .is_private = page.view().session().is_private(),
+        .container_id = page.view().session().container_id(),
         .tab_id = page.view().view_id(),
         .title = data.title.to_well_formed_utf8(),
         .body = data.body.to_well_formed_utf8(),
@@ -82,7 +83,7 @@ void NotificationManager::show(WebContentPage& page, u64 page_notification_id, U
     if (!data.tag.is_empty()) {
         for (size_t index = 0; index < m_records.size(); ++index) {
             auto const& existing_ref = m_records[index];
-            if (existing_ref.tag == data.tag && existing_ref.is_private == record.is_private && existing_ref.origin.is_same_origin(origin)) {
+            if (existing_ref.tag == data.tag && existing_ref.is_private == record.is_private && existing_ref.container_id == record.container_id && existing_ref.origin.is_same_origin(origin)) {
                 auto existing = m_records.take(index);
                 replaces = existing.id;
                 report_closed(existing, false);
@@ -94,12 +95,12 @@ void NotificationManager::show(WebContentPage& page, u64 page_notification_id, U
     // An origin shows a bounded number of notifications at a time; the oldest makes room for a new one.
     size_t live_for_origin = 0;
     for (auto const& existing : m_records) {
-        if (existing.is_private == record.is_private && existing.origin.is_same_origin(origin))
+        if (existing.is_private == record.is_private && existing.container_id == record.container_id && existing.origin.is_same_origin(origin))
             ++live_for_origin;
     }
     while (live_for_origin >= max_live_notifications_per_origin) {
         for (size_t index = 0; index < m_records.size(); ++index) {
-            if (m_records[index].is_private == record.is_private && m_records[index].origin.is_same_origin(origin)) {
+            if (m_records[index].is_private == record.is_private && m_records[index].container_id == record.container_id && m_records[index].origin.is_same_origin(origin)) {
                 close_record_from_browser(index);
                 --live_for_origin;
                 break;
@@ -284,7 +285,7 @@ void NotificationManager::backend_did_click(u64 id)
     // The page is gone, so the click opens the site instead; the notification has done its job.
     if (auto current_index = index_of(id); current_index.has_value())
         m_records.remove(*current_index);
-    Application::the().open_url_in_new_tab_from_notification(record_snapshot.origin_url, record_snapshot.page_id, record_snapshot.traversable.ptr(), record_snapshot.is_private);
+    Application::the().open_url_in_new_tab_from_notification(record_snapshot.origin_url, record_snapshot.page_id, record_snapshot.traversable.ptr(), record_snapshot.is_private, record_snapshot.container_id);
 }
 
 void NotificationManager::backend_did_close(u64 id, NotificationBackend::ByUser by_user)
