@@ -16,6 +16,11 @@ const MAX_READ_MAX_BYTES = 2_097_152;
 const MAX_INLINE_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
 const MAX_PUBLISH_BYTES = 3 * 1024 * 1024;
+const DEFAULT_OUT_MAX_BYTES = 64 * 1024 * 1024;
+const DEFAULT_OUT_MAX_ENTRIES = 512;
+const DEFAULT_OUT_MAX_FILES = 256;
+const DEFAULT_OUT_INVENTORY_BYTES = 64 * 1024;
+
 const SENSITIVE_INPUT_COMPONENTS = new Set([
   ".ssh",
   ".gnupg",
@@ -26,6 +31,307 @@ const SENSITIVE_INPUT_COMPONENTS = new Set([
   "program files",
   "programdata",
 ]);
+
+const MEMORY_FS_READ_METHODS = new Set([
+  "access",
+  "constructor",
+  "exists",
+  "getattr",
+  "list",
+  "lstat",
+  "readFile",
+  "readlink",
+  "readdir",
+  "realpath",
+  "stat",
+  "statfs",
+  "toString",
+  "valueOf",
+]);
+const MEMORY_FS_CREATE_RE = /^(?:appendFile|copy|cp|create|link|mkdir|mkdirp|mknod|open|symlink|touch|writeFile|writeLink)$/i;
+
+function quotaError(message) {
+  return new FsError("ENOSPC", message);
+}
+
+function requirePositiveInt(value, name) {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`${name} must be a positive safe integer`);
+  }
+  return value;
+}
+
+function statOrNull(memoryFs, fsPath) {
+  try {
+    return memoryFs.stat(fsPath) || null;
+  } catch {
+    return null;
+  }
+}
+
+function inspectMemoryFs(memoryFs, limits, collectFiles = false, accounting) {
+  const pendingDirs = ["/"];
+  const files = [];
+  const linkedInodes = accounting && new Set();
+  let entries = 0;
+  let bytes = 0;
+  let inventoryBytes = 2; // JSON array brackets.
+
+  function retainedSize(stat) {
+    const size = Number(stat.size ?? 0);
+    if (!accounting) return size;
+    // MemoryFs keeps a file's backing buffer when its logical size shrinks.
+    const highWater = Math.max(size, accounting.sizes.get(stat.ino) ?? 0);
+    accounting.sizes.set(stat.ino, highWater);
+    return highWater;
+  }
+
+  while (pendingDirs.length > 0) {
+    const dir = pendingDirs.pop();
+    let names;
+    try {
+      names = memoryFs.list(dir);
+    } catch {
+      continue;
+    }
+
+    for (const name of names) {
+      if (name === "." || name === "..") continue;
+      entries += 1;
+      if (entries > limits.maxEntries) {
+        throw quotaError(`/mnt/out entry limit exceeded (${limits.maxEntries})`);
+      }
+
+      const fullPath = dir === "/" ? `/${name}` : `${dir}/${name}`;
+      const st = statOrNull(memoryFs, fullPath);
+      if (!st) continue;
+      if (st.type === "dir") {
+        pendingDirs.push(fullPath);
+        continue;
+      }
+      if (st.type !== "file") continue;
+
+      const size = Number(st.size ?? 0);
+      linkedInodes?.add(st.ino);
+      bytes += retainedSize(st);
+      if (!Number.isSafeInteger(bytes) || bytes > limits.maxBytes) {
+        throw quotaError(`/mnt/out byte limit exceeded (${limits.maxBytes})`);
+      }
+      if (!collectFiles) continue;
+      if (files.length >= limits.maxFiles) {
+        throw new Error(`Output file inventory exceeds ${limits.maxFiles} files`);
+      }
+
+      const record = { path: fullPath.slice(1), size };
+      inventoryBytes += Buffer.byteLength(JSON.stringify(record), "utf8") + (files.length > 0 ? 1 : 0);
+      if (inventoryBytes > limits.maxInventoryBytes) {
+        throw new Error(`Output file inventory exceeds ${limits.maxInventoryBytes} serialized bytes`);
+      }
+      files.push(record);
+    }
+  }
+
+  if (accounting) {
+    // Unlinked files still occupy memory while a guest descriptor is open.
+    for (const [ino, { file }] of accounting.openFiles) {
+      if (linkedInodes.has(ino)) continue;
+      entries += 1;
+      bytes += retainedSize(file.getattr());
+    }
+    for (const ino of accounting.sizes.keys()) {
+      if (!linkedInodes.has(ino) && !accounting.openFiles.has(ino)) accounting.sizes.delete(ino);
+    }
+    if (entries > limits.maxEntries) throw quotaError(`/mnt/out entry limit exceeded (${limits.maxEntries})`);
+    if (!Number.isSafeInteger(bytes) || bytes > limits.maxBytes) throw quotaError(`/mnt/out byte limit exceeded (${limits.maxBytes})`);
+  }
+
+  return { bytes, entries, files };
+}
+
+function estimateValueBytes(value, seen = new Set()) {
+  if (typeof value === "string") return Buffer.byteLength(value, "utf8");
+  if (ArrayBuffer.isView(value)) return value.byteLength;
+  if (value instanceof ArrayBuffer) return value.byteLength;
+  if (!value || typeof value !== "object" || seen.has(value)) return 0;
+  seen.add(value);
+  let bytes = 0;
+  for (const nested of Object.values(value)) {
+    bytes += estimateValueBytes(nested, seen);
+  }
+  return bytes;
+}
+
+function numericAllocationHint(methodName, args) {
+  if (!/(?:alloc|setattr|truncate|write)/i.test(methodName)) return 0;
+  let largest = 0;
+  const visit = (value, key = "") => {
+    if (Number.isSafeInteger(value) && value > largest && /^(?:length|offset|size)$/i.test(key)) {
+      largest = value;
+      return;
+    }
+    if (!value || typeof value !== "object" || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return;
+    for (const [nestedKey, nested] of Object.entries(value)) visit(nested, nestedKey);
+  };
+  for (const value of args) visit(value);
+
+  // Path-first write/truncate APIs commonly carry offsets or target sizes as
+  // positional numbers rather than named object properties.
+  if (/(?:alloc|truncate|write)/i.test(methodName)) {
+    for (const value of args.slice(1)) {
+      if (Number.isSafeInteger(value) && value > largest) largest = value;
+    }
+  }
+  return largest;
+}
+
+function estimateMutationBytes(methodName, args, memoryFs, usage) {
+  if (methodName === "rename" || methodName === "move") return 0;
+  // MemoryFs path-first methods carry file content in the remaining arguments.
+  // Object-form requests are counted in full so nested byte buffers are reserved.
+  const payload = typeof args[0] === "string" ? args.slice(1) : args;
+  let bytes = payload.reduce((total, value) => total + estimateValueBytes(value), 0);
+  bytes += numericAllocationHint(methodName, args);
+
+  // A backend-level copy can duplicate retained content without receiving its
+  // bytes as an argument, so reserve the source (or the whole bounded tree for
+  // a directory) before delegating.
+  if (/^(?:copy|cp)$/i.test(methodName) && typeof args[0] === "string") {
+    const source = statOrNull(memoryFs, args[0]);
+    if (source?.type === "file") bytes += Number(source.size ?? 0);
+    if (source?.type === "dir") bytes += usage.bytes;
+  }
+  return bytes;
+}
+
+function destinationPath(methodName, args) {
+  if (/^(?:copy|cp|link|rename|symlink)$/i.test(methodName)) {
+    return typeof args[1] === "string" ? args[1] : null;
+  }
+  if (typeof args[0] === "string") return args[0];
+  if (args[0] && typeof args[0] === "object" && typeof args[0].path === "string") return args[0].path;
+  return null;
+}
+
+function missingPathEntries(memoryFs, fsPath) {
+  if (!fsPath) return 1;
+  const absolutePath = fsPath.startsWith("/") ? fsPath : `/${fsPath}`;
+  const segments = absolutePath.split("/").filter(Boolean);
+  let current = "";
+  let missing = 0;
+  for (const segment of segments) {
+    current += `/${segment}`;
+    if (!statOrNull(memoryFs, current)) missing += 1;
+  }
+  return missing;
+}
+
+function createBoundedMemoryFs(limits) {
+  const memoryFs = new MemoryFs();
+  const accounting = { sizes: new Map(), openFiles: new Map() };
+  const inspect = () => inspectMemoryFs(memoryFs, limits, false, accounting);
+  let pendingBytes = 0;
+  let pendingEntries = 0;
+
+  function withQuota(usage, bytes, entries, operation) {
+    if (bytes > limits.maxBytes - usage.bytes - pendingBytes) {
+      throw quotaError(`/mnt/out byte limit exceeded (${limits.maxBytes})`);
+    }
+    if (entries > limits.maxEntries - usage.entries - pendingEntries) {
+      throw quotaError(`/mnt/out entry limit exceeded (${limits.maxEntries})`);
+    }
+    pendingBytes += bytes;
+    pendingEntries += entries;
+    const settle = () => {
+      pendingBytes -= bytes;
+      pendingEntries -= entries;
+      inspect();
+    };
+    let result;
+    try {
+      result = operation();
+    } catch (error) {
+      settle();
+      throw error;
+    }
+    if (result && typeof result.then === "function") return Promise.resolve(result).finally(settle);
+    settle();
+    return result;
+  }
+
+  function bytesForSize(stat, size) {
+    if (!Number.isSafeInteger(size) || size < 0) throw new FsError("EINVAL", "Invalid output file size");
+    const retained = stat ? Math.max(stat.size, accounting.sizes.get(stat.ino) ?? 0) : 0;
+    return Math.max(0, size - retained);
+  }
+
+  function wrapOpenFile(file) {
+    const { ino } = file.getattr();
+    let entry = accounting.openFiles.get(ino);
+    if (!entry) {
+      entry = { file, count: 0 };
+      accounting.openFiles.set(ino, entry);
+    }
+    entry.count += 1;
+    const requireOpen = () => {
+      if (!file) throw new FsError("EBADF");
+      return file;
+    };
+    return {
+      read: (offset, length) => requireOpen().read(offset, length),
+      getattr: () => requireOpen().getattr(),
+      write(offset, data) {
+        if (!Number.isSafeInteger(offset) || offset < 0) throw new FsError("EINVAL", "Invalid output file offset");
+        const handle = requireOpen();
+        const usage = inspect();
+        return withQuota(usage, bytesForSize(handle.getattr(), offset + data.byteLength), 0, () => handle.write(offset, data));
+      },
+      setattr(attributes) {
+        const handle = requireOpen();
+        const usage = inspect();
+        const bytes = attributes.size === undefined ? 0 : bytesForSize(handle.getattr(), attributes.size);
+        return withQuota(usage, bytes, 0, () => handle.setattr(attributes));
+      },
+      close() {
+        if (!file) return;
+        file = null;
+        if (--entry.count === 0) {
+          entry.file = null;
+          accounting.openFiles.delete(ino);
+        }
+      },
+    };
+  }
+
+  return new Proxy(memoryFs, {
+    get(target, property) {
+      const member = Reflect.get(target, property, target);
+      if (
+        typeof member !== "function" ||
+        typeof property !== "string" ||
+        MEMORY_FS_READ_METHODS.has(property)
+      ) {
+        return typeof member === "function" ? member.bind(target) : member;
+      }
+
+      return (...args) => {
+        const usage = inspect();
+        const reservedBytes = property === "setattr" && args[1]?.size !== undefined
+          ? bytesForSize(statOrNull(target, args[0]), args[1].size)
+          : estimateMutationBytes(property, args, target, usage);
+        let reservedEntries = MEMORY_FS_CREATE_RE.test(property)
+          ? missingPathEntries(target, destinationPath(property, args))
+          : 0;
+        if (/^(?:copy|cp)$/i.test(property) && statOrNull(target, args[0])?.type === "dir") {
+          reservedEntries += usage.entries;
+        }
+        return withQuota(usage, reservedBytes, reservedEntries, () => {
+          const result = Reflect.apply(member, target, args);
+          return property === "open" || property === "create" ? wrapOpenFile(result) : result;
+        });
+      };
+    },
+  });
+}
 
 function clampInt(value, fallback, min, max) {
   if (value === undefined || value === null) return fallback;
@@ -256,7 +562,12 @@ function validateDataDisk(rawPath) {
 }
 
 export class UnkernelSandbox {
-  constructor() {
+  constructor({
+    outMaxBytes = DEFAULT_OUT_MAX_BYTES,
+    outMaxEntries = DEFAULT_OUT_MAX_ENTRIES,
+    outMaxFiles = DEFAULT_OUT_MAX_FILES,
+    outInventoryBytes = DEFAULT_OUT_INVENTORY_BYTES,
+  } = {}) {
     this.distroName = (process.env.UNKERNEL_DISTRO || "base").trim().toLowerCase();
     if (!["base", "alpine", "debian"].includes(this.distroName)) {
       throw new Error(`Unsupported UNKERNEL_DISTRO '${this.distroName}' (expected base, alpine, or debian)`);
@@ -276,7 +587,16 @@ export class UnkernelSandbox {
     this.bootPromise = null;
     this.bootMs = null;
     this.artifactsFs = new MemoryFs();
-    this.outFs = new MemoryFs();
+    this.outLimits = Object.freeze({
+      maxBytes: requirePositiveInt(outMaxBytes, "outMaxBytes"),
+      maxEntries: requirePositiveInt(outMaxEntries, "outMaxEntries"),
+      maxFiles: requirePositiveInt(outMaxFiles, "outMaxFiles"),
+      maxInventoryBytes: requirePositiveInt(outInventoryBytes, "outInventoryBytes"),
+    });
+    if (this.outLimits.maxFiles > this.outLimits.maxEntries) {
+      throw new Error("outMaxFiles cannot exceed outMaxEntries");
+    }
+    this.outFs = createBoundedMemoryFs(this.outLimits);
     this.mountedArtifacts = new Map();
     this.inlineFiles = new Set();
     this.sensitiveTainted = false;
@@ -385,29 +705,8 @@ export class UnkernelSandbox {
     this.artifactsFs.writeFile("/manifest.json", `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o444 });
   }
 
-  listOutFiles(dir = "/") {
-    const results = [];
-    let names = [];
-    try {
-      names = this.outFs.list(dir);
-    } catch {
-      return results;
-    }
-    for (const name of names) {
-      if (name === "." || name === "..") continue;
-      const fullPath = dir === "/" ? `/${name}` : `${dir}/${name}`;
-      const st = this.outFs.stat(fullPath);
-      if (!st) continue;
-      if (st.type === "dir") {
-        results.push(...this.listOutFiles(fullPath));
-      } else if (st.type === "file") {
-        results.push({
-          path: fullPath.slice(1),
-          size: Number(st.size ?? 0),
-        });
-      }
-    }
-    return results;
+  listOutFiles() {
+    return inspectMemoryFs(this.outFs, this.outLimits, true).files;
   }
 
   listInputFiles() {
@@ -438,6 +737,12 @@ export class UnkernelSandbox {
       artifacts_mount: "/mnt/artifacts (read-only MemoryFs)",
       out_mount: "/mnt/out (read-write MemoryFs)",
       sensitive_tainted: this.sensitiveTainted,
+      out_limits: {
+        max_bytes: this.outLimits.maxBytes,
+        max_entries: this.outLimits.maxEntries,
+        max_files_in_inventory: this.outLimits.maxFiles,
+        max_inventory_bytes: this.outLimits.maxInventoryBytes,
+      },
       mounted_artifacts: Array.from(this.mountedArtifacts.values()),
       inline_files: Array.from(this.inlineFiles.values()),
       out_files: this.listOutFiles(),
@@ -760,7 +1065,7 @@ export class UnkernelSandbox {
       }
     }
     this.artifactsFs = new MemoryFs();
-    this.outFs = new MemoryFs();
+    this.outFs = createBoundedMemoryFs(this.outLimits);
     this.mountedArtifacts.clear();
     this.inlineFiles.clear();
     this.sensitiveTainted = false;
