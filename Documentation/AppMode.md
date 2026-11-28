@@ -105,7 +105,7 @@ Include `<script src="/__ladybird_bridge.js"></script>` in `<head>` before app s
 - `window.ladybirdApp.triggers`: `list()`, `save(trigger)` (supports `interval`, `notification`, `network`, `navigation`, `webhook`, and native 5-field `cron` with `cronExpr`), `delete(id)`, `setEnabled(id, enabled)`.
 - `window.ladybirdApp.app.quit()`: Cleanly exits the app instance.
 
-When `mcp.enabled` and `mcp.allowWebMCP` are true (and `--mcp-disable-webmcp` is not set), `/__ladybird_bridge.js` also initializes `document.modelContext` / `navigator.modelContext` synchronously and dispatches `ladybird:webmcp-ready`. Both `tabs.eval` and MCP `eval_js` resolve returned Promises / top-level `await` up to 10 seconds.
+When `mcp.enabled` and `mcp.allowWebMCP` are true and `--mcp-disable-webmcp` is unset, the browser installs `document.modelContext` and `navigator.modelContext` and dispatches `ladybird:webmcp-ready`. Register tools immediately if the API is available, or wait for that event. Both `tabs.eval` and MCP `eval_js` resolve returned Promises / top-level `await` up to 10 seconds.
 
 ---
 

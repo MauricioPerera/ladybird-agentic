@@ -509,6 +509,8 @@ public:
     void did_start_load_for_extensions(ViewImplementation&, URL::URL const&);
     void did_finish_load_for_extensions(ViewImplementation&, URL::URL const&);
     void inject_webmcp_shim_if_needed(ViewImplementation&, URL::URL const&);
+    String const& ensure_webmcp_invocation_token(u64 view_id);
+    String const& ensure_webmcp_invocation_api_name(u64 view_id);
     Optional<ViewImplementation&> find_automation_view(u64 tab_id, bool require_mcp_permission) const;
     Optional<String> check_mcp_read_allowed(u64 tab_id, StringView action_description, bool is_webmcp_operation = false) const;
     Optional<String> check_mcp_mutation_allowed(u64 tab_id, StringView action_description, Optional<URL::URL> const& target_url = {}, bool is_webmcp_operation = false) const;
@@ -1153,6 +1155,8 @@ private:
     Vector<WeakPtr<PendingMCPApproval>> m_pending_mcp_approvals;
 
     HashMap<u64, OwnPtr<MCPViewQueue>> m_mcp_content_queues;
+    HashMap<u64, String> m_webmcp_invocation_tokens;
+    HashMap<u64, String> m_webmcp_invocation_api_names;
     HashMap<u64, u64> m_mcp_command_to_view;
     HashMap<u64, OwnPtr<PendingMCPNavigationWait>> m_mcp_nav_waits;
     HashMap<u64, OwnPtr<PendingMCPTreeWait>> m_mcp_tree_waits;
@@ -1240,8 +1244,6 @@ private:
     Optional<ByteString> m_app_runtime_descriptor_path;
     i64 m_app_runtime_started_at_ms { 0 };
 };
-
-WEBVIEW_API StringView webmcp_shim_javascript();
 
 }
 

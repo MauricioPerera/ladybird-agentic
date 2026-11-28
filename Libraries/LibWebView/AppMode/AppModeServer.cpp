@@ -30,7 +30,6 @@
 #include <LibURL/URL.h>
 #include <LibWebView/AppMode/AppAccountRegistry.h>
 #include <LibWebView/AppMode/AppModeServer.h>
-#include <LibWebView/Application.h>
 #include <time.h>
 
 namespace WebView {
@@ -3018,7 +3017,6 @@ AppModeServer::AppModeServer(
     , m_server(move(server))
     , m_using_stable_port(using_stable_port)
     , m_enable_webmcp_shim(config.enable_webmcp_shim)
-    , m_webmcp_shim_token(move(config.webmcp_shim_token))
     , m_session_token(move(session_token))
     , m_mcp_port_provider(move(config.mcp_port_provider))
     , m_on_quit_requested(move(config.on_quit_requested))
@@ -4267,8 +4265,13 @@ String AppModeServer::build_bridge_script() const
 )JS"sv);
     if (m_enable_webmcp_shim && m_manifest.mcp.enabled && m_manifest.mcp.allow_webmcp) {
         sb.append('\n');
-        sb.appendff("const __lbShimToken = {};\n", JsonValue(m_webmcp_shim_token).serialized());
-        sb.append(webmcp_shim_javascript());
+        sb.append(R"JS(
+// WebMCP invocation is installed by the browser process with a per-tab credential.
+// The app bridge may only announce a registration API that is already present.
+if (document.modelContext) {
+  try { window.dispatchEvent(new CustomEvent('ladybird:webmcp-ready')); } catch (e) {}
+}
+)JS"sv);
     }
     return sb.to_string_without_validation();
 }

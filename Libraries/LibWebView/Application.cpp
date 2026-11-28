@@ -1118,7 +1118,6 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                 .accounts_registry_path = move(accounts_registry_path),
                 .disable_sql_database = m_browser_options.disable_sql_database == DisableSQLDatabase::Yes,
                 .enable_webmcp_shim = app_manifest->mcp.enabled && app_manifest->mcp.allow_webmcp && !m_browser_options.mcp_disable_webmcp,
-                .webmcp_shim_token = webmcp_shim_token(),
                 .mcp_port_provider = [this]() -> Optional<u16> { return this->mcp_port(); },
                 .on_quit_requested = [this]() { quit_for_signal(); },
                 .on_launch_account = [this, target_flag = canonical_app_target_flag, target_value = canonical_app_target_value, app_storage_id = app_manifest->storage_id](StringView target_account_id) -> ErrorOr<void> {
@@ -6544,6 +6543,8 @@ void Application::did_close_mcp_view(u64 view_id)
     m_app_service_inflight_requests.remove(view_id);
     fail_mcp_requests_for_view(view_id, "Tab closed"sv);
     clear_view_mcp_secret_taint(view_id);
+    m_webmcp_invocation_tokens.remove(view_id);
+    m_webmcp_invocation_api_names.remove(view_id);
     m_mcp_content_queues.remove(view_id);
     m_mcp_console_logs.remove(view_id);
     m_mcp_network_requests.remove(view_id);
@@ -8687,7 +8688,12 @@ const scrollElementIntoNestedView = (el) => {
 )JS"sv;
 
 static constexpr auto mcp_webmcp_shim_js = R"WEBMCP(
-if (!window.__ladybirdWebMCP) {
+const __ladybirdNativeApiName = typeof arguments !== 'undefined'
+    && arguments[0]
+    && typeof arguments[0].native_api_name === 'string'
+  ? arguments[0].native_api_name
+  : '';
+if (__ladybirdNativeApiName && !window[__ladybirdNativeApiName]) {
   const _shimToken = (typeof __lbShimToken === 'string') ? __lbShimToken : '';
   const _Map = Map;
   const _Set = Set;
@@ -8697,6 +8703,11 @@ if (!window.__ladybirdWebMCP) {
   const _hasOwn = Object.prototype.hasOwnProperty;
   const _jsonParse = JSON.parse;
   const _jsonStringify = JSON.stringify;
+  const nativeInvocationToken = typeof arguments !== 'undefined'
+      && arguments[0]
+      && typeof arguments[0].native_invocation_token === 'string'
+    ? arguments[0].native_invocation_token
+    : '';
 
   const isSecure = Boolean(window.isSecureContext)
     || location.protocol === 'https:'
@@ -8931,7 +8942,9 @@ if (!window.__ladybirdWebMCP) {
   ]);
 
   const api = _freeze({
-    inspectTool: (name, ticket) => {
+    inspectTool: (name, ticket, opts = {}) => {
+      if (!nativeInvocationToken || opts.nativeInvocationToken !== nativeInvocationToken)
+        return { error: 'WebMCP inspection requires native browser authorization' };
       const tool = resolveTool(name);
       if (!tool) return { found: false };
 
@@ -8949,6 +8962,8 @@ if (!window.__ladybirdWebMCP) {
     },
 
     listTools: (opts = {}) => {
+      if (!nativeInvocationToken || opts.nativeInvocationToken !== nativeInvocationToken)
+        return { error: 'WebMCP enumeration requires native browser authorization' };
       const includeDeclarative = opts.includeDeclarative !== false;
       const tools = [];
       const seenNames = new _Set();
@@ -8994,6 +9009,8 @@ if (!window.__ladybirdWebMCP) {
     },
 
     callTool: async (name, args, opts = {}) => {
+      if (!nativeInvocationToken || opts.nativeInvocationToken !== nativeInvocationToken)
+        return { error: 'WebMCP invocation requires native browser authorization' };
       const toolName = typeof name === 'string' ? name.trim() : '';
       if (!toolName)
         return { error: 'Tool name must be a non-empty string' };
@@ -9106,7 +9123,7 @@ if (!window.__ladybirdWebMCP) {
     },
   });
 
-  _defineProperty(window, '__ladybirdWebMCP', {
+  _defineProperty(window, __ladybirdNativeApiName, {
     value: api,
     configurable: false,
     enumerable: false,
@@ -9115,11 +9132,6 @@ if (!window.__ladybirdWebMCP) {
   try { window.dispatchEvent(new CustomEvent('ladybird:webmcp-ready')); } catch (e) {}
 }
 )WEBMCP"sv;
-
-StringView webmcp_shim_javascript()
-{
-    return mcp_webmcp_shim_js;
-}
 
 String const& Application::webmcp_shim_token() const
 {
@@ -13061,15 +13073,43 @@ void Application::inject_extension(String extension_id, Optional<u64> tab_id, MC
 
 void Application::inject_webmcp_shim_if_needed(ViewImplementation& view, URL::URL const& url)
 {
-    if (!m_mcp || view.owner_view_id().has_value() || view.is_private() == IsPrivate::Yes || !view.is_mcp_access_allowed())
+    if (!m_mcp || m_browser_options.mcp_disable_webmcp || view.owner_view_id().has_value() || view.is_private() == IsPrivate::Yes || !view.is_mcp_access_allowed())
         return;
     if (!url.scheme().is_one_of("http"sv, "https"sv))
         return;
 
+    JsonObject cfg;
+    cfg.set("native_invocation_token"sv, ensure_webmcp_invocation_token(view.view_id()));
+    cfg.set("native_api_name"sv, ensure_webmcp_invocation_api_name(view.view_id()));
+    JsonArray args;
+    args.must_append(move(cfg));
+
     JsonObject payload;
     payload.set("script"sv, build_mcp_webmcp_shim_js());
-    payload.set("args"sv, JsonArray {});
+    payload.set("args"sv, move(args));
     enqueue_automation_webdriver_command(view.view_id(), "execute_script"_string, move(payload), {}, false, [](Web::WebDriver::Response) { });
+}
+
+String const& Application::ensure_webmcp_invocation_token(u64 view_id)
+{
+    if (auto token = m_webmcp_invocation_tokens.get(view_id); token.has_value())
+        return *token;
+
+    Array<u8, 32> random_bytes;
+    fill_with_random(random_bytes);
+    m_webmcp_invocation_tokens.set(view_id, MUST(String::from_byte_string(encode_hex(random_bytes))));
+    return *m_webmcp_invocation_tokens.get(view_id);
+}
+
+String const& Application::ensure_webmcp_invocation_api_name(u64 view_id)
+{
+    if (auto name = m_webmcp_invocation_api_names.get(view_id); name.has_value())
+        return *name;
+
+    Array<u8, 16> random_bytes;
+    fill_with_random(random_bytes);
+    m_webmcp_invocation_api_names.set(view_id, MUST(String::formatted("__ladybirdWebMCPNative_{}", encode_hex(random_bytes))));
+    return *m_webmcp_invocation_api_names.get(view_id);
 }
 
 void Application::list_page_tools(u64 tab_id, bool include_declarative, MCP::OnToolCallComplete on_complete)
@@ -13088,12 +13128,17 @@ void Application::list_page_tools(u64 tab_id, bool include_declarative, MCP::OnT
     JsonObject cfg;
     cfg.set("tab_id"sv, tab_id);
     cfg.set("include_declarative"sv, include_declarative);
+    cfg.set("native_invocation_token"sv, ensure_webmcp_invocation_token(tab_id));
+    cfg.set("native_api_name"sv, ensure_webmcp_invocation_api_name(tab_id));
 
     StringBuilder js;
     js.append("const cfg = arguments[0] || {};\n"sv);
     js.append(build_mcp_webmcp_shim_js());
     js.append(R"WEBMCP(
-const res = window.__ladybirdWebMCP.listTools({ includeDeclarative: cfg.include_declarative !== false });
+const res = window[cfg.native_api_name].listTools({
+  includeDeclarative: cfg.include_declarative !== false,
+  nativeInvocationToken: cfg.native_invocation_token,
+});
 return Object.assign({ tab_id: cfg.tab_id }, res);
 )WEBMCP"sv);
 
@@ -13402,14 +13447,18 @@ void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject a
 
     auto expected_document_id = initial_view->traversable().active_document().id();
     auto inspection_ticket = generate_random_uuid();
+    auto native_invocation_token = ensure_webmcp_invocation_token(tab_id);
+    auto native_api_name = ensure_webmcp_invocation_api_name(tab_id);
 
-    auto execute_tool = [this, tab_id, expected_document_id, inspection_ticket](String t_name, JsonObject t_args, bool approved_consequential, Function<void(Web::WebDriver::Response)> cb) {
+    auto execute_tool = [this, tab_id, expected_document_id, inspection_ticket, native_invocation_token, native_api_name](String t_name, JsonObject t_args, bool approved_consequential, Function<void(Web::WebDriver::Response)> cb) {
         JsonObject cfg;
         cfg.set("tab_id"sv, tab_id);
         cfg.set("tool_name"sv, move(t_name));
         cfg.set("arguments"sv, move(t_args));
         cfg.set("confirm_consequential"sv, approved_consequential);
         cfg.set("inspection_ticket"sv, inspection_ticket);
+        cfg.set("native_invocation_token"sv, native_invocation_token);
+        cfg.set("native_api_name"sv, native_api_name);
 
         StringBuilder js;
         js.append("const cfg = arguments[0] || {};\n"sv);
@@ -13417,9 +13466,10 @@ void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject a
         js.append(build_mcp_webmcp_shim_js());
         js.append(R"WEBMCP(
 (async () => {
-  return await window.__ladybirdWebMCP.callTool(cfg.tool_name, cfg.arguments || {}, {
+  return await window[cfg.native_api_name].callTool(cfg.tool_name, cfg.arguments || {}, {
     inspectionTicket: cfg.inspection_ticket,
     confirmConsequential: Boolean(cfg.confirm_consequential),
+    nativeInvocationToken: cfg.native_invocation_token,
   });
 })().then(
   (res) => done(res && typeof res === 'object' ? Object.assign({ tab_id: cfg.tab_id }, res) : { tab_id: cfg.tab_id, ok: true, result: res }),
@@ -13444,11 +13494,15 @@ void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject a
     JsonObject inspect_cfg;
     inspect_cfg.set("tool_name"sv, tool_name);
     inspect_cfg.set("inspection_ticket"sv, move(inspection_ticket));
+    inspect_cfg.set("native_invocation_token"sv, native_invocation_token);
+    inspect_cfg.set("native_api_name"sv, native_api_name);
     StringBuilder inspect_js;
     inspect_js.append("const cfg = arguments[0] || {};\n"sv);
     inspect_js.append(build_mcp_webmcp_shim_js());
     inspect_js.append(R"WEBMCP(
-return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket);
+return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_ticket, {
+  nativeInvocationToken: cfg.native_invocation_token,
+});
 )WEBMCP"sv);
 
     execute_mcp_js_json(*this, tab_id, MUST(inspect_js.to_string()), move(inspect_cfg), [this, tab_id, expected_document_id, dest_origin = move(dest_origin), target_is_offline_app, artifact_cross_boundary, pending_handle_ids = move(pending_handle_ids), pending_egress_taint_origins = move(pending_egress_taint_origins), provenance_note = move(provenance_note), require_read_only, tool_name = move(tool_name), arguments = move(arguments), original_arguments = move(original_arguments), execute_tool = move(execute_tool), on_complete = move(on_complete)](MCP::ToolCallResult inspect_res) mutable {
@@ -13467,7 +13521,7 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
             return;
         }
         if (obj.get_string("shim_token"sv) != webmcp_shim_token()) {
-            on_complete(mcp_error_result("WebMCP runtime integrity check failed (window.__ladybirdWebMCP appears spoofed or tampered)"sv));
+            on_complete(mcp_error_result("WebMCP runtime integrity check failed"sv));
             return;
         }
         auto is_consequential = obj.get_bool("consequential"sv);
@@ -13760,12 +13814,17 @@ void Application::app_service_list_tools(StringView service_id, bool include_dec
     JsonObject cfg;
     cfg.set("tab_id"sv, tab_id);
     cfg.set("include_declarative"sv, include_declarative);
+    cfg.set("native_invocation_token"sv, ensure_webmcp_invocation_token(tab_id));
+    cfg.set("native_api_name"sv, ensure_webmcp_invocation_api_name(tab_id));
 
     StringBuilder js;
     js.append("const cfg = arguments[0] || {};\n"sv);
     js.append(build_mcp_webmcp_shim_js());
     js.append(R"WEBMCP(
-const res = window.__ladybirdWebMCP.listTools({ includeDeclarative: cfg.include_declarative !== false });
+const res = window[cfg.native_api_name].listTools({
+  includeDeclarative: cfg.include_declarative !== false,
+  nativeInvocationToken: cfg.native_invocation_token,
+});
 return Object.assign({ tab_id: cfg.tab_id }, res);
 )WEBMCP"sv);
 
@@ -13811,15 +13870,19 @@ void Application::app_service_call_tool(StringView service_id, String tool_name,
     u64 tab_id = view->view_id();
     auto expected_document_id = view->traversable().active_document().id();
     auto inspection_ticket = generate_random_uuid();
+    auto native_invocation_token = ensure_webmcp_invocation_token(tab_id);
+    auto native_api_name = ensure_webmcp_invocation_api_name(tab_id);
     auto service_key = MUST(String::from_utf8(service_id));
 
-    auto execute_tool = [this, tab_id, expected_document_id, inspection_ticket](String t_name, JsonObject t_args, bool approved_consequential, Function<void(Optional<JsonValue>, Optional<String>)> cb) {
+    auto execute_tool = [this, tab_id, expected_document_id, inspection_ticket, native_invocation_token, native_api_name](String t_name, JsonObject t_args, bool approved_consequential, Function<void(Optional<JsonValue>, Optional<String>)> cb) {
         JsonObject cfg;
         cfg.set("tab_id"sv, tab_id);
         cfg.set("tool_name"sv, move(t_name));
         cfg.set("arguments"sv, move(t_args));
         cfg.set("confirm_consequential"sv, approved_consequential);
         cfg.set("inspection_ticket"sv, inspection_ticket);
+        cfg.set("native_invocation_token"sv, native_invocation_token);
+        cfg.set("native_api_name"sv, native_api_name);
 
         StringBuilder js;
         js.append("const cfg = arguments[0] || {};\n"sv);
@@ -13827,9 +13890,10 @@ void Application::app_service_call_tool(StringView service_id, String tool_name,
         js.append(build_mcp_webmcp_shim_js());
         js.append(R"WEBMCP(
 (async () => {
-  return await window.__ladybirdWebMCP.callTool(cfg.tool_name, cfg.arguments || {}, {
+  return await window[cfg.native_api_name].callTool(cfg.tool_name, cfg.arguments || {}, {
     inspectionTicket: cfg.inspection_ticket,
     confirmConsequential: Boolean(cfg.confirm_consequential),
+    nativeInvocationToken: cfg.native_invocation_token,
   });
 })().then(
   (res) => done(res && typeof res === 'object' ? Object.assign({ tab_id: cfg.tab_id }, res) : { tab_id: cfg.tab_id, ok: true, result: res }),
@@ -13872,11 +13936,15 @@ void Application::app_service_call_tool(StringView service_id, String tool_name,
     JsonObject inspect_cfg;
     inspect_cfg.set("tool_name"sv, tool_name);
     inspect_cfg.set("inspection_ticket"sv, move(inspection_ticket));
+    inspect_cfg.set("native_invocation_token"sv, native_invocation_token);
+    inspect_cfg.set("native_api_name"sv, native_api_name);
     StringBuilder inspect_js;
     inspect_js.append("const cfg = arguments[0] || {};\n"sv);
     inspect_js.append(build_mcp_webmcp_shim_js());
     inspect_js.append(R"WEBMCP(
-return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket);
+return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_ticket, {
+  nativeInvocationToken: cfg.native_invocation_token,
+});
 )WEBMCP"sv);
 
     JsonArray inspect_args;
@@ -13898,6 +13966,10 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
         auto const& obj = inspect_resp.value().as_object();
         if (!obj.get_bool("found"sv).value_or(false)) {
             on_complete({}, "WebMCP tool not found on service tab"_string);
+            return;
+        }
+        if (obj.get_string("shim_token"sv) != webmcp_shim_token()) {
+            on_complete({}, "WebMCP runtime integrity check failed"_string);
             return;
         }
         auto is_consequential = obj.get_bool("consequential"sv);

@@ -492,7 +492,7 @@ TEST_CASE(app_mode_accounts_registry_and_ipc)
     EXPECT_EQ(existing_account_update.label, "Trabajo Updated"_string);
 }
 
-TEST_CASE(app_mode_bridge_injects_webmcp_shim_when_enabled)
+TEST_CASE(app_mode_bridge_defers_webmcp_invocation_to_native_injection)
 {
     Core::EventLoop loop;
     Test::TemporaryDirectory temp { "TestAppModeWebMCPShim"sv };
@@ -524,8 +524,10 @@ TEST_CASE(app_mode_bridge_injects_webmcp_shim_when_enabled)
         }));
         auto bridge_resp = send_app_http(server->local_port(), "GET"sv, "/__ladybird_bridge.js"sv);
         EXPECT_EQ(bridge_resp.status_code, 200);
-        EXPECT(bridge_resp.body.contains("__ladybirdWebMCP"sv));
+        EXPECT(!bridge_resp.body.contains("__ladybirdWebMCP"sv));
+        EXPECT(!bridge_resp.body.contains("__lbShimToken"sv));
         EXPECT(bridge_resp.body.contains("modelContext"sv));
+        EXPECT(bridge_resp.body.contains("ladybird:webmcp-ready"sv));
     }
 
     {
@@ -538,6 +540,7 @@ TEST_CASE(app_mode_bridge_injects_webmcp_shim_when_enabled)
         auto bridge_resp = send_app_http(server->local_port(), "GET"sv, "/__ladybird_bridge.js"sv);
         EXPECT_EQ(bridge_resp.status_code, 200);
         EXPECT(!bridge_resp.body.contains("__ladybirdWebMCP"sv));
+        EXPECT(!bridge_resp.body.contains("ladybird:webmcp-ready"sv));
     }
 }
 
