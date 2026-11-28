@@ -1480,7 +1480,7 @@ void Request::authorize_network_access(RefPtr<DNS::LookupResult const> dns_resul
     }
 
     control_connection->authorize_network_access(m_client->client_id(), m_originating_page_id, m_url, move(resolved_addresses), proxy_resolves_hostnames,
-        weak_callback(*this, [dns_result = move(dns_result)](auto& self, bool is_restricted, bool is_allowed) mutable {
+        weak_callback(*this, [dns_result = move(dns_result)](auto& self, bool is_restricted, bool is_allowed) {
             if (self.m_state != State::DNSLookup)
                 return;
             if (!is_allowed) {
@@ -1489,7 +1489,7 @@ void Request::authorize_network_access(RefPtr<DNS::LookupResult const> dns_resul
                 return;
             }
             self.m_private_network_access_restricted |= is_restricted;
-            self.m_dns_result = move(dns_result);
+            self.m_dns_result = dns_result;
             self.continue_after_dns_lookup();
         }));
 }

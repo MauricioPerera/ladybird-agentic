@@ -201,6 +201,7 @@ void WorkerAgentManager::register_dedicated_worker(WebContentClient& owner_clien
                 .client = owner_client,
                 .page_id = page_id,
             },
+            .worker_owner = {},
         },
     };
     register_dedicated_worker(owner, *outside_settings, move(request), move(worker_transport));
@@ -218,6 +219,7 @@ void WorkerAgentManager::register_dedicated_worker(WebWorkerClient& owner_client
         .local_file_roots = owner_client.local_file_roots(),
         .has_cross_site_ancestor = static_cast<CanonicalWorkerEnvironmentSettingsObject const&>(*outside_settings).has_cross_site_ancestor(),
         .ancestry = {
+            .page_owner = {},
             .worker_owner = WeakPtr<WebWorkerClient> { owner_client },
         },
     };

@@ -3350,7 +3350,9 @@ void Application::configure_request_server_control_client(Requests::RequestContr
                 return use_page(client, Web::PageId { page_id });
             });
         } else {
-            WorkerAgentManager::the().for_each_page_owner_of_request_server_client(client_id, use_page);
+            WorkerAgentManager::the().for_each_page_owner_of_request_server_client(client_id, [&](WebContentClient& client, Web::PageId candidate_page_id) {
+                return use_page(client, candidate_page_id);
+            });
             if (!originating_view.has_value()) {
                 WebContentClient::for_each_client([&](WebContentClient& client) {
                     if (&client.session() != session.ptr() || !client.request_server_site_bindings().has_client(client_id))

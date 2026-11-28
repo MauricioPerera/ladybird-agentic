@@ -305,7 +305,6 @@ private:
     Requests::RequestTimingInfo acquire_timing_info() const;
 
     Requests::NetworkUsage m_performance_origin;
-    u64 m_originating_page_id { 0 };
     bool m_private_network_access_restricted { false };
     u64 m_performance_generation { 0 };
     u64 m_sampled_download_bytes { 0 };
@@ -345,6 +344,7 @@ private:
     Optional<Utf16String> m_disk_cache_partition;
     HTTP::CacheMode m_cache_mode { HTTP::CacheMode::Default };
     ConnectionFromClient* m_client { nullptr };
+    u64 m_originating_page_id { 0 };
 
     void* m_curl_multi_handle { nullptr };
     void* m_curl_easy_handle { nullptr };

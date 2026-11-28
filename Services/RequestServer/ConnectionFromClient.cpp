@@ -1078,7 +1078,8 @@ void ConnectionFromClient::authorize_and_open_websocket(u64 websocket_id, u64 or
     }
 
     auto weak_self = make_weak_ptr<ConnectionFromClient>();
-    control_connection->authorize_network_access(client_id(), originating_page_id, url, move(resolved_addresses), proxy_resolves_hostnames,
+    auto authorization_url = url;
+    control_connection->authorize_network_access(client_id(), originating_page_id, authorization_url, move(resolved_addresses), proxy_resolves_hostnames,
         [weak_self, websocket_id, originating_page_id, url = move(url), origin = move(origin), protocols = move(protocols), extensions = move(extensions), additional_request_headers = move(additional_request_headers), proxy = move(proxy), dns_result = move(dns_result)](bool is_restricted, bool is_allowed) mutable {
             auto self = weak_self.strong_ref();
             if (!self || !self->m_pending_websockets.remove(websocket_id))
