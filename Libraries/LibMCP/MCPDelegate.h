@@ -215,6 +215,35 @@ public:
         on_complete({ .is_error = true, .text = "clear_tab_artifacts not implemented"_string });
     }
 
+    virtual void list_downloads(Optional<String> status, Optional<String> container_id, size_t limit, OnToolCallComplete on_complete)
+    {
+        (void)status;
+        (void)container_id;
+        (void)limit;
+        on_complete({ .is_error = true, .text = "list_downloads not implemented"_string });
+    }
+    virtual void wait_for_download(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, OnToolCallComplete on_complete)
+    {
+        (void)download_id;
+        (void)filename_contains;
+        (void)container_id;
+        (void)since_ms;
+        (void)timeout_ms;
+        on_complete({ .is_error = true, .text = "wait_for_download not implemented"_string });
+    }
+    virtual void capture_download_artifact(u64 download_id, Optional<String> label, OnToolCallComplete on_complete)
+    {
+        (void)download_id;
+        (void)label;
+        on_complete({ .is_error = true, .text = "capture_download_artifact not implemented"_string });
+    }
+    virtual void manage_download(u64 download_id, String action, OnToolCallComplete on_complete)
+    {
+        (void)download_id;
+        (void)action;
+        on_complete({ .is_error = true, .text = "manage_download not implemented"_string });
+    }
+
     virtual ArtifactReadResult read_tab_artifact(StringView artifact_id)
     {
         (void)artifact_id;

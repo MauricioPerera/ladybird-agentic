@@ -261,6 +261,28 @@ struct ApplicationPermissionManagerObserver final : public PermissionManagerObse
     }
 };
 
+struct MCPDownloadObserver final : public FileDownloaderObserver {
+    AK_ALLOC_WITH_KMALLOC;
+
+    virtual void download_added(FileDownloader::Download const& dl) override
+    {
+        if (Application::is_initialized())
+            Application::the().handle_mcp_download_event(dl);
+    }
+
+    virtual void download_updated(FileDownloader::Download const& dl) override
+    {
+        if (Application::is_initialized())
+            Application::the().handle_mcp_download_event(dl);
+    }
+
+    virtual void download_removed(u64 id, IsPrivate is_private) override
+    {
+        if (Application::is_initialized())
+            Application::the().handle_mcp_download_removed(id, is_private);
+    }
+};
+
 Application::Application(Optional<ByteString> ladybird_binary_path)
     : m_site_compatibility_data(JsonArray {})
 {
@@ -300,6 +322,7 @@ Application::~Application()
     m_mcp.clear();
     remove_app_runtime_descriptor();
     fail_all_mcp_requests("Browser shutting down"sv);
+    m_mcp_download_observer.clear();
     if (m_flow_runner)
         m_flow_runner->cancel_all_runs("Browser shutting down"sv);
     if (m_app_flow_runner)
@@ -1440,7 +1463,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     for (auto const& art : m_mcp_tab_artifacts) {
                         if (art.id != artifact_id)
                             continue;
-                        if (!art.granted_to_app_mode || art.granted_app_origin != app_origin || art.tainted || is_view_mcp_secret_tainted(art.source_tab_id))
+                        if (!art.granted_to_app_mode || art.granted_app_origin != app_origin || is_mcp_artifact_quarantined(art))
                             return {};
                         ByteBuffer payload_bytes;
                         if (art.is_binary && art.binary_payload.has_value()) {
@@ -1475,7 +1498,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         return items;
                     auto app_origin = m_app_mode_server->origin();
                     for (auto const& art : m_mcp_tab_artifacts) {
-                        if (!art.granted_to_app_mode || art.granted_app_origin != app_origin || art.tainted || is_view_mcp_secret_tainted(art.source_tab_id))
+                        if (!art.granted_to_app_mode || art.granted_app_origin != app_origin || is_mcp_artifact_quarantined(art))
                             continue;
                         JsonObject obj;
                         obj.set("artifact_id"sv, art.id);
@@ -5974,6 +5997,12 @@ void Application::set_mcp_paused(bool paused)
             notif_ids.append(wait_id);
         for (auto wait_id : notif_ids)
             finish_mcp_notification_wait(wait_id, mcp_error_result(paused_msg));
+
+        Vector<u64> dl_ids;
+        for (auto const& [wait_id, _] : m_mcp_download_waits)
+            dl_ids.append(wait_id);
+        for (auto wait_id : dl_ids)
+            finish_mcp_download_wait(wait_id, mcp_error_result(paused_msg));
     }
     on_mcp_paused_changed(paused);
     notify_mcp_audit_observers();
@@ -6546,6 +6575,13 @@ void Application::fail_all_mcp_requests(StringView message)
         remaining_notif_waits.append(wait_id);
     for (auto wait_id : remaining_notif_waits)
         finish_mcp_notification_wait(wait_id, mcp_error_result(message));
+
+    Vector<u64> remaining_dl_waits;
+    for (auto const& [wait_id, _] : m_mcp_download_waits)
+        remaining_dl_waits.append(wait_id);
+    for (auto wait_id : remaining_dl_waits)
+        finish_mcp_download_wait(wait_id, mcp_error_result(message));
+    m_mcp_download_observer.clear();
 }
 
 void Application::enqueue_mcp_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete)
@@ -6878,8 +6914,18 @@ bool Application::is_view_mcp_secret_tainted(u64 view_id) const
 void Application::mark_view_mcp_secret_tainted(u64 view_id, StringView secret_to_scrub)
 {
     m_mcp_secret_tainted_views.set(view_id);
+    Optional<String> tainted_container;
+    ViewImplementation::for_each_view([&](ViewImplementation& candidate) {
+        if (candidate.view_id() == view_id) {
+            tainted_container = candidate.container_id().is_empty() ? "personal"_string : candidate.container_id();
+            return IterationDecision::Break;
+        }
+        return IterationDecision::Continue;
+    });
     for (auto& art : m_mcp_tab_artifacts) {
-        if (art.source_tab_id == view_id) {
+        bool matches_view = art.source_tab_id != 0 && art.source_tab_id == view_id;
+        bool matches_download_container = tainted_container.has_value() && art.kind == "download"sv && art.source_container == *tainted_container;
+        if (matches_view || matches_download_container) {
             art.tainted = true;
             art.granted_to_app_mode = false;
             art.granted_app_origin = String {};
@@ -12537,7 +12583,7 @@ void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject a
         for (auto const& art : m_mcp_tab_artifacts) {
             if (art.id != artifact_id)
                 continue;
-            if (art.tainted || is_view_mcp_secret_tainted(art.source_tab_id))
+            if (is_mcp_artifact_quarantined(art))
                 return Error::from_string_literal("Refusing to inject Vault-tainted tab artifact into page tool arguments");
             if (!art.source_origin.is_empty())
                 artifact_source_origins.append(art.source_origin);
@@ -12708,7 +12754,7 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
             Vector<String> newly_granted;
             for (auto const& handle_id : handle_ids) {
                 for (auto& art : m_mcp_tab_artifacts) {
-                    if (art.id == handle_id && !art.tainted && !is_view_mcp_secret_tainted(art.source_tab_id)) {
+                    if (art.id == handle_id && !is_mcp_artifact_quarantined(art)) {
                         if (!art.granted_to_app_mode) {
                             art.granted_to_app_mode = true;
                             art.granted_app_origin = app_origin;
@@ -13522,7 +13568,7 @@ void Application::list_tab_artifacts(Optional<String> source_container, MCP::OnT
     }
     JsonArray items;
     for (auto const& art : m_mcp_tab_artifacts) {
-        if (art.tainted || is_view_mcp_secret_tainted(art.source_tab_id))
+        if (is_mcp_artifact_quarantined(art))
             continue;
         if (source_container.has_value() && !source_container->is_empty() && art.source_container != *source_container)
             continue;
@@ -13566,7 +13612,7 @@ MCP::ArtifactReadResult Application::read_tab_artifact(StringView artifact_id)
     for (auto const& art : m_mcp_tab_artifacts) {
         if (art.id != artifact_id)
             continue;
-        if (art.tainted || is_view_mcp_secret_tainted(art.source_tab_id))
+        if (is_mcp_artifact_quarantined(art))
             return { .http_status = 403, .error = "Tab artifact is quarantined due to Vault secret taint"_string, .payload = {} };
         auto raw_bytes = (art.is_binary && art.binary_payload.has_value())
             ? art.binary_payload->bytes()
@@ -13590,6 +13636,545 @@ MCP::ArtifactReadResult Application::read_tab_artifact(StringView artifact_id)
         };
     }
     return { .http_status = 404, .error = "Tab artifact not found"_string, .payload = {} };
+}
+
+static StringView normalize_download_container(StringView container_id)
+{
+    return container_id.is_empty() ? "personal"sv : container_id;
+}
+
+static StringView download_status_to_string(FileDownloader::DownloadStatus status)
+{
+    switch (status) {
+    case FileDownloader::DownloadStatus::InProgress:
+        return "in_progress"sv;
+    case FileDownloader::DownloadStatus::Paused:
+        return "paused"sv;
+    case FileDownloader::DownloadStatus::Completed:
+        return "completed"sv;
+    case FileDownloader::DownloadStatus::Canceled:
+        return "canceled"sv;
+    case FileDownloader::DownloadStatus::Failed:
+        return "failed"sv;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+static bool download_status_is_terminal(FileDownloader::DownloadStatus status)
+{
+    return status == FileDownloader::DownloadStatus::Completed
+        || status == FileDownloader::DownloadStatus::Canceled
+        || status == FileDownloader::DownloadStatus::Failed;
+}
+
+static String guess_download_mime_type(StringView filename)
+{
+    auto ext = LexicalPath::extension(filename);
+    if (ext.equals_ignoring_ascii_case("zip"sv))
+        return "application/zip"_string;
+    if (ext.equals_ignoring_ascii_case("csv"sv))
+        return "text/csv; charset=utf-8"_string;
+    if (ext.equals_ignoring_ascii_case("json"sv))
+        return "application/json"_string;
+    if (ext.equals_ignoring_ascii_case("txt"sv) || ext.equals_ignoring_ascii_case("log"sv))
+        return "text/plain; charset=utf-8"_string;
+    if (ext.equals_ignoring_ascii_case("md"sv))
+        return "text/markdown; charset=utf-8"_string;
+    if (ext.equals_ignoring_ascii_case("html"sv) || ext.equals_ignoring_ascii_case("htm"sv))
+        return "text/html; charset=utf-8"_string;
+    if (ext.equals_ignoring_ascii_case("xml"sv))
+        return "application/xml"_string;
+    if (ext.equals_ignoring_ascii_case("pdf"sv))
+        return "application/pdf"_string;
+    if (ext.equals_ignoring_ascii_case("png"sv))
+        return "image/png"_string;
+    if (ext.equals_ignoring_ascii_case("jpg"sv) || ext.equals_ignoring_ascii_case("jpeg"sv))
+        return "image/jpeg"_string;
+    if (ext.equals_ignoring_ascii_case("webp"sv))
+        return "image/webp"_string;
+    if (ext.equals_ignoring_ascii_case("svg"sv))
+        return "image/svg+xml"_string;
+    if (ext.equals_ignoring_ascii_case("gz"sv))
+        return "application/gzip"_string;
+    if (ext.equals_ignoring_ascii_case("tar"sv))
+        return "application/x-tar"_string;
+    return "application/octet-stream"_string;
+}
+
+bool Application::is_container_mcp_secret_tainted(StringView container_id) const
+{
+    auto target = normalize_download_container(container_id);
+    bool tainted = false;
+    ViewImplementation::for_each_view([&](ViewImplementation& candidate) {
+        if (is_view_mcp_secret_tainted(candidate.view_id())
+            && normalize_download_container(candidate.container_id()) == target) {
+            tainted = true;
+            return IterationDecision::Break;
+        }
+        return IterationDecision::Continue;
+    });
+    return tainted;
+}
+
+bool Application::is_mcp_artifact_quarantined(MCPTabArtifact const& art) const
+{
+    if (art.tainted)
+        return true;
+    if (art.source_tab_id != 0 && is_view_mcp_secret_tainted(art.source_tab_id))
+        return true;
+    if (art.kind == "download"sv && is_container_mcp_secret_tainted(art.source_container))
+        return true;
+    return false;
+}
+
+Optional<StringView> Application::check_mcp_download_container_allowed(StringView container_id, bool require_mutation) const
+{
+    if (m_mcp_paused)
+        return "MCP automation is currently paused by the user"sv;
+    if (m_browser_options.mcp_webmcp_only)
+        return "Download tools are disabled in webmcp-only mode"sv;
+    auto policy = mcp_security_policy();
+    auto effective_id = normalize_download_container(container_id);
+    if (!mcp_container_is_allowed_by_policy(effective_id, policy))
+        return "Download container is blocked by MCP container isolation policy"sv;
+    if (auto mode = effective_container_mcp_policy(effective_id); mode.has_value()) {
+        if (*mode == MCPAccessMode::Blocked || *mode == MCPAccessMode::WebMCPOnly)
+            return "Download container is blocked by MCP container policy"sv;
+        if (require_mutation && *mode == MCPAccessMode::ReadOnly)
+            return "Download mutations are blocked in read-only container policy"sv;
+    }
+    if (is_container_mcp_secret_tainted(effective_id))
+        return mcp_vault_quarantine_message;
+    return {};
+}
+
+static JsonObject serialize_mcp_download(Application const&, FileDownloader::Download const& dl)
+{
+    auto basename = dl.destination.basename();
+    auto safe_name = basename.is_empty() ? String {} : sanitize_mcp_untrusted_text(basename).text;
+    JsonObject obj;
+    obj.set("download_id"sv, dl.id);
+    obj.set("filename"sv, move(safe_name));
+    obj.set("url"sv, dl.url.to_string());
+    obj.set("origin"sv, dl.url.origin().is_opaque() ? String {} : dl.url.origin().serialize());
+    obj.set("container_id"sv, String::from_utf8_without_validation(normalize_download_container(dl.container_id).bytes()));
+    obj.set("status"sv, download_status_to_string(dl.status));
+    obj.set("downloaded_size"sv, dl.downloaded_size);
+    if (dl.total_size.has_value())
+        obj.set("total_size"sv, *dl.total_size);
+    else
+        obj.set("total_size"sv, JsonValue {});
+    if (auto prog = dl.progress(); prog.has_value())
+        obj.set("progress"sv, *prog);
+    else
+        obj.set("progress"sv, JsonValue {});
+    obj.set("can_resume"sv, dl.can_resume);
+    if (dl.bytes_per_second.has_value())
+        obj.set("bytes_per_second"sv, *dl.bytes_per_second);
+    else
+        obj.set("bytes_per_second"sv, JsonValue {});
+    if (dl.error.has_value())
+        obj.set("error"sv, sanitize_mcp_untrusted_text(*dl.error).text);
+    else
+        obj.set("error"sv, JsonValue {});
+    obj.set("created_at_ms"sv, dl.created_time.milliseconds_since_epoch());
+    return obj;
+}
+
+void Application::ensure_mcp_download_observer()
+{
+    if (!m_mcp_download_observer && Application::is_initialized())
+        m_mcp_download_observer = make<MCPDownloadObserver>();
+}
+
+void Application::finish_mcp_download_wait(u64 wait_id, MCP::ToolCallResult result)
+{
+    auto wait = m_mcp_download_waits.take(wait_id);
+    if (!wait.has_value())
+        return;
+    if (wait.value()->timer) {
+        wait.value()->timer->stop();
+        wait.value()->timer.clear();
+    }
+    if (auto callback = move(wait.value()->on_complete))
+        callback(move(result));
+}
+
+void Application::handle_mcp_download_removed(u64 download_id, IsPrivate is_private)
+{
+    if (is_private == IsPrivate::Yes || m_mcp_download_waits.is_empty())
+        return;
+    Vector<u64> removed_wait_ids;
+    for (auto const& [wait_id, wait] : m_mcp_download_waits) {
+        if (wait->download_id.has_value() && *wait->download_id == download_id)
+            removed_wait_ids.append(wait_id);
+    }
+    for (auto wait_id : removed_wait_ids)
+        finish_mcp_download_wait(wait_id, mcp_error_result("Download was removed before completing"sv));
+}
+
+void Application::handle_mcp_download_event(FileDownloader::Download const& dl)
+{
+    if (m_mcp_download_waits.is_empty() || dl.is_private == IsPrivate::Yes || !download_status_is_terminal(dl.status))
+        return;
+    if (check_mcp_download_container_allowed(dl.container_id, false).has_value())
+        return;
+
+    auto effective_container = normalize_download_container(dl.container_id);
+    auto filename = dl.destination.basename();
+    auto created_ms = dl.created_time.milliseconds_since_epoch();
+
+    Vector<u64> matched_wait_ids;
+    for (auto const& [wait_id, wait] : m_mcp_download_waits) {
+        if (wait->download_id.has_value() && dl.id != *wait->download_id)
+            continue;
+        if (wait->container_id.has_value() && !wait->container_id->is_empty()
+            && normalize_download_container(*wait->container_id) != effective_container)
+            continue;
+        if (wait->since_ms.has_value() && created_ms < *wait->since_ms)
+            continue;
+        if (wait->filename_contains.has_value() && !wait->filename_contains->is_empty()
+            && !filename.contains(*wait->filename_contains, CaseSensitivity::CaseInsensitive))
+            continue;
+        matched_wait_ids.append(wait_id);
+    }
+
+    if (matched_wait_ids.is_empty())
+        return;
+
+    auto dl_json = serialize_mcp_download(*this, dl);
+    for (auto wait_id : matched_wait_ids) {
+        JsonObject out;
+        out.set("matched"sv, true);
+        out.set("already_finished"sv, false);
+        out.set("download"sv, dl_json);
+        out = shield_mcp_json_object(this, "wait_for_download"sv, {}, out);
+        finish_mcp_download_wait(wait_id, scrub_mcp_tool_result(mcp_ok_json(JsonValue { move(out) })));
+    }
+}
+
+void Application::list_downloads(Optional<String> status, Optional<String> container_id, size_t limit, MCP::OnToolCallComplete on_complete)
+{
+    if (m_mcp_paused) {
+        on_complete(mcp_error_result("MCP automation is currently paused by the user"sv));
+        return;
+    }
+    if (m_browser_options.mcp_webmcp_only) {
+        on_complete(mcp_error_result("Download tools are disabled in webmcp-only mode"sv));
+        return;
+    }
+    if (container_id.has_value() && !container_id->is_empty()) {
+        if (auto err = check_mcp_download_container_allowed(*container_id, false); err.has_value()) {
+            on_complete(mcp_error_result(*err));
+            return;
+        }
+    }
+
+    auto all_non_private = m_file_downloader.downloads_of_session(IsPrivate::No);
+    Vector<FileDownloader::Download const*> filtered;
+    for (auto const& dl : all_non_private) {
+        if (check_mcp_download_container_allowed(dl.container_id, false).has_value())
+            continue;
+        if (container_id.has_value() && !container_id->is_empty()
+            && normalize_download_container(dl.container_id) != normalize_download_container(*container_id))
+            continue;
+        if (status.has_value() && !status->is_empty() && download_status_to_string(dl.status) != *status)
+            continue;
+        filtered.append(&dl);
+    }
+
+    quick_sort(filtered, [](FileDownloader::Download const* a, FileDownloader::Download const* b) {
+        if (a->created_time != b->created_time)
+            return a->created_time > b->created_time;
+        return a->id > b->id;
+    });
+
+    size_t clamped_limit = clamp(limit, static_cast<size_t>(1), static_cast<size_t>(200));
+    JsonArray items;
+    for (size_t i = 0; i < min(filtered.size(), clamped_limit); ++i)
+        items.must_append(JsonValue { serialize_mcp_download(*this, *filtered[i]) });
+
+    JsonObject out;
+    out.set("count"sv, static_cast<u64>(items.size()));
+    out.set("total_matching"sv, static_cast<u64>(filtered.size()));
+    out.set("downloads"sv, move(items));
+    out = shield_mcp_json_object(this, "list_downloads"sv, {}, out);
+    on_complete(scrub_mcp_tool_result(mcp_ok_json(JsonValue { move(out) })));
+}
+
+void Application::wait_for_download(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, MCP::OnToolCallComplete on_complete)
+{
+    if (m_mcp_paused) {
+        on_complete(mcp_error_result("MCP automation is currently paused by the user"sv));
+        return;
+    }
+    if (m_browser_options.mcp_webmcp_only) {
+        on_complete(mcp_error_result("Download tools are disabled in webmcp-only mode"sv));
+        return;
+    }
+    if (container_id.has_value() && !container_id->is_empty()) {
+        if (auto err = check_mcp_download_container_allowed(*container_id, false); err.has_value()) {
+            on_complete(mcp_error_result(*err));
+            return;
+        }
+    }
+
+    ensure_mcp_download_observer();
+
+    if (download_id.has_value()) {
+        auto dl = m_file_downloader.download(*download_id);
+        if (!dl.has_value() || dl->is_private == IsPrivate::Yes) {
+            on_complete(mcp_error_result("Download not found or not accessible"sv));
+            return;
+        }
+        if (auto err = check_mcp_download_container_allowed(dl->container_id, false); err.has_value()) {
+            on_complete(mcp_error_result(*err));
+            return;
+        }
+        if (download_status_is_terminal(dl->status)) {
+            JsonObject out;
+            out.set("matched"sv, true);
+            out.set("already_finished"sv, true);
+            out.set("download"sv, serialize_mcp_download(*this, *dl));
+            out = shield_mcp_json_object(this, "wait_for_download"sv, {}, out);
+            on_complete(scrub_mcp_tool_result(mcp_ok_json(JsonValue { move(out) })));
+            return;
+        }
+    } else if (since_ms.has_value()) {
+        auto all_non_private = m_file_downloader.downloads_of_session(IsPrivate::No);
+        FileDownloader::Download const* latest_match = nullptr;
+        for (auto const& dl : all_non_private) {
+            if (!download_status_is_terminal(dl.status))
+                continue;
+            if (check_mcp_download_container_allowed(dl.container_id, false).has_value())
+                continue;
+            if (dl.created_time.milliseconds_since_epoch() < *since_ms)
+                continue;
+            if (container_id.has_value() && !container_id->is_empty()
+                && normalize_download_container(dl.container_id) != normalize_download_container(*container_id))
+                continue;
+            if (filename_contains.has_value() && !filename_contains->is_empty()
+                && !dl.destination.basename().contains(*filename_contains, CaseSensitivity::CaseInsensitive))
+                continue;
+            if (!latest_match || dl.created_time > latest_match->created_time || (dl.created_time == latest_match->created_time && dl.id > latest_match->id))
+                latest_match = &dl;
+        }
+        if (latest_match) {
+            JsonObject out;
+            out.set("matched"sv, true);
+            out.set("already_finished"sv, true);
+            out.set("download"sv, serialize_mcp_download(*this, *latest_match));
+            out = shield_mcp_json_object(this, "wait_for_download"sv, {}, out);
+            on_complete(scrub_mcp_tool_result(mcp_ok_json(JsonValue { move(out) })));
+            return;
+        }
+    }
+
+    u32 clamped = clamp(timeout_ms, 100u, 60000u);
+    auto wait_id = m_next_mcp_wait_id++;
+    auto wait = make<PendingMCPDownloadWait>();
+    wait->download_id = download_id;
+    wait->filename_contains = move(filename_contains);
+    wait->container_id = move(container_id);
+    wait->since_ms = since_ms;
+    wait->on_complete = move(on_complete);
+    wait->timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(clamped), [this, wait_id] {
+        finish_mcp_download_wait(wait_id, mcp_error_result("Timed out waiting for download"sv));
+    });
+    auto& wait_ref = *wait;
+    m_mcp_download_waits.set(wait_id, move(wait));
+    wait_ref.timer->start();
+}
+
+void Application::capture_download_artifact(u64 download_id, Optional<String> label, MCP::OnToolCallComplete on_complete)
+{
+    if (m_mcp_paused) {
+        on_complete(mcp_error_result("MCP automation is currently paused by the user"sv));
+        return;
+    }
+    if (m_browser_options.mcp_webmcp_only) {
+        on_complete(mcp_error_result("Download tools are disabled in webmcp-only mode"sv));
+        return;
+    }
+
+    auto dl = m_file_downloader.download(download_id);
+    if (!dl.has_value() || dl->is_private == IsPrivate::Yes) {
+        on_complete(mcp_error_result("Download not found or not accessible"sv));
+        return;
+    }
+    if (auto err = check_mcp_download_container_allowed(dl->container_id, false); err.has_value()) {
+        on_complete(mcp_error_result(*err));
+        return;
+    }
+    if (dl->status != FileDownloader::DownloadStatus::Completed) {
+        on_complete(mcp_error_result(MUST(String::formatted("Download {} is not completed (status: {})", download_id, download_status_to_string(dl->status)))));
+        return;
+    }
+
+    auto const& path = dl->destination.string();
+    if (path.is_empty() || !FileSystem::exists(path)) {
+        on_complete(mcp_error_result("Downloaded file no longer exists at destination"sv));
+        return;
+    }
+    if (FileSystem::is_link(path)) {
+        on_complete(mcp_error_result("Refusing to capture symbolic link or reparse point download target"sv));
+        return;
+    }
+    if (!FileSystem::is_regular_file(path)) {
+        on_complete(mcp_error_result("Downloaded target is not a regular file"sv));
+        return;
+    }
+    auto canonical_or_err = FileSystem::real_path(path);
+    if (canonical_or_err.is_error()) {
+        on_complete(mcp_error_result("Failed resolving canonical path for downloaded file"sv));
+        return;
+    }
+    auto canonical_path = canonical_or_err.release_value();
+    if (FileSystem::is_link(canonical_path) || !FileSystem::is_regular_file(canonical_path)) {
+        on_complete(mcp_error_result("Refusing to capture non-regular or linked download target"sv));
+        return;
+    }
+
+    auto file_or_err = Core::File::open(canonical_path, Core::File::OpenMode::Read);
+    if (file_or_err.is_error()) {
+        on_complete(mcp_error_result("Failed opening downloaded file for artifact capture"sv));
+        return;
+    }
+    auto file = file_or_err.release_value();
+    auto size_or_err = file->size();
+    if (size_or_err.is_error()) {
+        on_complete(mcp_error_result("Failed checking downloaded file size"sv));
+        return;
+    }
+    if (size_or_err.value() > MAX_MCP_TAB_BINARY_ARTIFACT_BYTES) {
+        on_complete(mcp_error_result("Downloaded file exceeds 8 MiB maximum binary artifact size limit"sv));
+        return;
+    }
+    auto bytes_or_err = file->read_until_eof();
+    if (bytes_or_err.is_error()) {
+        on_complete(mcp_error_result("Failed reading downloaded file bytes"sv));
+        return;
+    }
+    auto payload_bytes = bytes_or_err.release_value();
+    if (payload_bytes.size() > MAX_MCP_TAB_BINARY_ARTIFACT_BYTES) {
+        on_complete(mcp_error_result("Downloaded file exceeds 8 MiB maximum binary artifact size limit"sv));
+        return;
+    }
+
+    auto basename = dl->destination.basename();
+    auto safe_filename = basename.is_empty() ? "download.bin"_string : sanitize_mcp_untrusted_text(basename).text;
+    auto safe_label = (label.has_value() && !label->is_empty())
+        ? sanitize_mcp_untrusted_text(*label).text
+        : safe_filename;
+    auto mime_type = guess_download_mime_type(basename);
+    auto byte_length = payload_bytes.size();
+    auto hash_hex = MUST(String::from_byte_string(encode_hex(Crypto::Hash::digest(Crypto::Hash::HashKind::SHA256, payload_bytes.bytes()).bytes())));
+    auto preview = MUST(String::formatted("[download {}, {} bytes]", mime_type, byte_length));
+    auto now_ms = UnixDateTime::now().milliseconds_since_epoch();
+
+    auto total_artifact_bytes = [&]() -> size_t {
+        size_t total = 0;
+        for (auto const& existing : m_mcp_tab_artifacts)
+            total += existing.byte_length;
+        return total;
+    };
+    while (!m_mcp_tab_artifacts.is_empty()
+        && (m_mcp_tab_artifacts.size() >= MAX_MCP_TAB_ARTIFACTS
+            || total_artifact_bytes() + byte_length > MAX_MCP_TAB_ARTIFACTS_TOTAL_BYTES)) {
+        (void)m_mcp_tab_artifacts.take_first();
+    }
+
+    MCPTabArtifact art {
+        .id = MUST(String::formatted("art-{}", m_next_mcp_artifact_id++)),
+        .label = move(safe_label),
+        .source_tab_id = 0,
+        .source_url = scrub_mcp_secrets(dl->url.to_string()),
+        .source_origin = dl->url.origin().is_opaque() ? String {} : dl->url.origin().serialize(),
+        .source_container = String::from_utf8_without_validation(normalize_download_container(dl->container_id).bytes()),
+        .kind = "download"_string,
+        .mime_type = move(mime_type),
+        .text_payload = {},
+        .json_payload = {},
+        .binary_payload = move(payload_bytes),
+        .byte_length = byte_length,
+        .sha256 = move(hash_hex),
+        .preview = move(preview),
+        .created_at_ms = now_ms,
+        .is_binary = true,
+        .granted_to_app_mode = false,
+        .granted_app_origin = {},
+        .tainted = false,
+    };
+    auto meta = serialize_mcp_artifact_metadata(art);
+    m_mcp_tab_artifacts.append(move(art));
+
+    meta.set("download_id"sv, dl->id);
+    meta.set("filename"sv, move(safe_filename));
+    meta.set("artifact_count"sv, static_cast<u64>(m_mcp_tab_artifacts.size()));
+    meta = shield_mcp_json_object(this, "capture_download_artifact"sv, {}, meta);
+    on_complete(scrub_mcp_tool_result(mcp_ok_json(JsonValue { move(meta) })));
+}
+
+void Application::manage_download(u64 download_id, String action, MCP::OnToolCallComplete on_complete)
+{
+    if (m_mcp_paused) {
+        on_complete(mcp_error_result("MCP automation is currently paused by the user"sv));
+        return;
+    }
+    if (m_browser_options.mcp_webmcp_only) {
+        on_complete(mcp_error_result("Download tools are disabled in webmcp-only mode"sv));
+        return;
+    }
+
+    auto dl = m_file_downloader.download(download_id);
+    if (!dl.has_value() || dl->is_private == IsPrivate::Yes) {
+        on_complete(mcp_error_result("Download not found or not accessible"sv));
+        return;
+    }
+    if (auto err = check_mcp_download_container_allowed(dl->container_id, true); err.has_value()) {
+        on_complete(mcp_error_result(*err));
+        return;
+    }
+
+    if (action == "pause"sv) {
+        if (dl->status != FileDownloader::DownloadStatus::InProgress) {
+            on_complete(mcp_error_result(MUST(String::formatted("Cannot pause download {} in status '{}'", download_id, download_status_to_string(dl->status)))));
+            return;
+        }
+        if (!dl->can_resume) {
+            on_complete(mcp_error_result("Download does not support pause/resume (server did not advertise byte ranges or validator)"sv));
+            return;
+        }
+        m_file_downloader.pause_download(download_id);
+    } else if (action == "resume"sv) {
+        if (dl->status != FileDownloader::DownloadStatus::Paused) {
+            on_complete(mcp_error_result(MUST(String::formatted("Cannot resume download {} in status '{}'", download_id, download_status_to_string(dl->status)))));
+            return;
+        }
+        m_file_downloader.resume_download(download_id);
+    } else if (action == "cancel"sv) {
+        if (!FileDownloader::status_is_active(dl->status)) {
+            on_complete(mcp_error_result(MUST(String::formatted("Cannot cancel download {} in status '{}'", download_id, download_status_to_string(dl->status)))));
+            return;
+        }
+        m_file_downloader.cancel_download(download_id);
+    } else {
+        on_complete(mcp_error_result("Invalid download action; expected 'pause', 'resume', or 'cancel'"sv));
+        return;
+    }
+
+    auto updated = m_file_downloader.download(download_id);
+    if (!updated.has_value()) {
+        on_complete(mcp_error_result("Download disappeared after applying action"sv));
+        return;
+    }
+
+    JsonObject out;
+    out.set("ok"sv, true);
+    out.set("action"sv, move(action));
+    out.set("download"sv, serialize_mcp_download(*this, *updated));
+    out = shield_mcp_json_object(this, "manage_download"sv, {}, out);
+    on_complete(scrub_mcp_tool_result(mcp_ok_json(JsonValue { move(out) })));
 }
 
 static MCP::ProtocolCallResult mcp_proto_error(i32 code, StringView msg)

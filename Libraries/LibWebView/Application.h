@@ -117,6 +117,7 @@ public:
 
 struct ApplicationSettingsObserver;
 struct ApplicationPermissionManagerObserver;
+struct MCPDownloadObserver;
 
 class WEBVIEW_API Application
     : public DevTools::DevToolsDelegate
@@ -833,6 +834,10 @@ private:
     virtual void capture_tab_artifact(u64 tab_id, String kind, Optional<String> label, Optional<String> root_selector, bool main_content_only, bool include_links, size_t max_chars, Optional<String> tool_name, JsonObject arguments, bool redact_media, MCP::OnToolCallComplete) override;
     virtual void list_tab_artifacts(Optional<String> source_container, MCP::OnToolCallComplete) override;
     virtual void clear_tab_artifacts(Optional<String> artifact_id, MCP::OnToolCallComplete) override;
+    virtual void list_downloads(Optional<String> status, Optional<String> container_id, size_t limit, MCP::OnToolCallComplete) override;
+    virtual void wait_for_download(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, MCP::OnToolCallComplete) override;
+    virtual void capture_download_artifact(u64 download_id, Optional<String> label, MCP::OnToolCallComplete) override;
+    virtual void manage_download(u64 download_id, String action, MCP::OnToolCallComplete) override;
     virtual MCP::ArtifactReadResult read_tab_artifact(StringView artifact_id) override;
     virtual void on_mcp_tool_audit(StringView tool_name, Optional<u64> tab_id, bool is_error, StringView summary) override;
 
@@ -1084,6 +1089,8 @@ private:
         bool by_user { false };
         bool os_delivered { true };
     };
+    friend struct MCPDownloadObserver;
+
     struct PendingMCPNotificationWait {
         AK_ALLOC_WITH_KMALLOC;
         Optional<u64> tab_id;
@@ -1094,11 +1101,26 @@ private:
         RefPtr<Core::Timer> timer;
         MCP::OnToolCallComplete on_complete;
     };
+    struct PendingMCPDownloadWait {
+        AK_ALLOC_WITH_KMALLOC;
+        Optional<u64> download_id;
+        Optional<String> filename_contains;
+        Optional<String> container_id;
+        Optional<i64> since_ms;
+        RefPtr<Core::Timer> timer;
+        MCP::OnToolCallComplete on_complete;
+    };
 
     void poll_mcp_condition_wait(u64 wait_id);
     void finish_mcp_condition_wait(u64 wait_id, MCP::ToolCallResult);
     void handle_browser_notification_event(MCPNotificationEntry);
     void finish_mcp_notification_wait(u64 wait_id, MCP::ToolCallResult);
+    void ensure_mcp_download_observer();
+    void finish_mcp_download_wait(u64 wait_id, MCP::ToolCallResult);
+    void handle_mcp_download_event(FileDownloader::Download const&);
+    void handle_mcp_download_removed(u64 download_id, IsPrivate);
+    Optional<StringView> check_mcp_download_container_allowed(StringView container_id, bool require_mutation) const;
+    bool is_container_mcp_secret_tainted(StringView container_id) const;
     static JsonObject mcp_notification_entry_to_json(MCPNotificationEntry const&);
     void cancel_mcp_approvals_for_view(u64 view_id);
     void cancel_all_mcp_approvals();
@@ -1117,6 +1139,8 @@ private:
     Vector<MCPNotificationEntry> m_mcp_notifications;
     HashMap<u64, OwnPtr<PendingMCPNotificationWait>> m_mcp_notification_waits;
     HashTable<u64> m_mcp_suppressed_notification_ids;
+    HashMap<u64, OwnPtr<PendingMCPDownloadWait>> m_mcp_download_waits;
+    OwnPtr<MCPDownloadObserver> m_mcp_download_observer;
 
     mutable HashMap<u64, u64> m_navigation_listener_ids;
 
@@ -1147,6 +1171,7 @@ private:
         String granted_app_origin;
         bool tainted { false };
     };
+    bool is_mcp_artifact_quarantined(MCPTabArtifact const&) const;
     void call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, bool confirm_consequential, bool require_read_only, MCP::OnToolCallComplete);
     String const& webmcp_shim_token() const;
     String build_mcp_webmcp_shim_js() const;

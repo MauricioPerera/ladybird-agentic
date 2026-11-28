@@ -1142,6 +1142,66 @@ public:
         cb(ok_json_result(JsonValue { move(out) }));
     }
 
+    virtual void list_downloads(Optional<String> status, Optional<String> container_id, size_t limit, MCP::OnToolCallComplete cb) override
+    {
+        JsonArray items;
+        JsonObject dl;
+        dl.set("download_id"sv, 42);
+        dl.set("filename"sv, "export.zip"_string);
+        dl.set("status"sv, status.value_or("completed"_string));
+        dl.set("container_id"sv, container_id.value_or("work"_string));
+        dl.set("downloaded_size"sv, 19763);
+        dl.set("total_size"sv, 19763);
+        items.must_append(move(dl));
+
+        JsonObject out;
+        out.set("count"sv, 1);
+        out.set("limit"sv, static_cast<u64>(limit));
+        out.set("downloads"sv, move(items));
+        cb(ok_json_result(JsonValue { move(out) }));
+    }
+
+    virtual void wait_for_download(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, MCP::OnToolCallComplete cb) override
+    {
+        JsonObject dl;
+        dl.set("download_id"sv, download_id.value_or(42));
+        dl.set("filename"sv, filename_contains.value_or("export.zip"_string));
+        dl.set("container_id"sv, container_id.value_or("work"_string));
+        dl.set("status"sv, "completed"_string);
+        if (since_ms.has_value())
+            dl.set("created_at_ms"sv, *since_ms);
+
+        JsonObject out;
+        out.set("matched"sv, true);
+        out.set("timeout_ms"sv, static_cast<u64>(timeout_ms));
+        out.set("download"sv, move(dl));
+        cb(ok_json_result(JsonValue { move(out) }));
+    }
+
+    virtual void capture_download_artifact(u64 download_id, Optional<String> label, MCP::OnToolCallComplete cb) override
+    {
+        JsonObject out;
+        out.set("artifact_id"sv, "art-dl-42"_string);
+        out.set("download_id"sv, download_id);
+        out.set("kind"sv, "download"_string);
+        out.set("mime_type"sv, "application/zip"_string);
+        out.set("label"sv, label.value_or("export.zip"_string));
+        out.set("is_binary"sv, true);
+        cb(ok_json_result(JsonValue { move(out) }));
+    }
+
+    virtual void manage_download(u64 download_id, String action, MCP::OnToolCallComplete cb) override
+    {
+        JsonObject dl;
+        dl.set("download_id"sv, download_id);
+        dl.set("status"sv, action == "pause"sv ? "paused"_string : (action == "cancel"sv ? "canceled"_string : "in_progress"_string));
+        JsonObject out;
+        out.set("ok"sv, true);
+        out.set("action"sv, move(action));
+        out.set("download"sv, move(dl));
+        cb(ok_json_result(JsonValue { move(out) }));
+    }
+
 private:
     WebView::FlowStore m_store;
     WebView::ExtensionStore m_ext_store;
@@ -1386,11 +1446,15 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     EXPECT(instructions->contains("call_page_tool"sv));
     EXPECT(instructions->contains("list_notifications"sv));
     EXPECT(instructions->contains("wait_for_notification"sv));
+    EXPECT(instructions->contains("list_downloads"sv));
+    EXPECT(instructions->contains("wait_for_download"sv));
+    EXPECT(instructions->contains("capture_download_artifact"sv));
+    EXPECT(instructions->contains("manage_download"sv));
 
     auto tools_rpc = call_mcp_rpc(port, token, 2, "tools/list"sv, JsonObject {});
     auto tools = tools_rpc.get_object("result"sv)->get_array("tools"sv);
     EXPECT(tools.has_value());
-    EXPECT_EQ(tools->size(), 65u);
+    EXPECT_EQ(tools->size(), 69u);
 
     Optional<JsonObject> save_flow_tool;
     Optional<JsonObject> run_flow_tool;
@@ -1421,6 +1485,10 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     bool found_wait_for = false;
     bool found_list_tab_artifacts = false;
     bool found_clear_tab_artifacts = false;
+    Optional<JsonObject> list_downloads_tool;
+    Optional<JsonObject> wait_for_download_tool;
+    Optional<JsonObject> capture_download_artifact_tool;
+    Optional<JsonObject> manage_download_tool;
     for (size_t i = 0; i < tools->size(); ++i) {
         auto tool = tools->at(i).as_object();
         auto name = tool.get_string("name"sv).value_or(String {});
@@ -1476,6 +1544,14 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
             found_list_tab_artifacts = true;
         else if (name == "clear_tab_artifacts"sv)
             found_clear_tab_artifacts = true;
+        else if (name == "list_downloads"sv)
+            list_downloads_tool = tool;
+        else if (name == "wait_for_download"sv)
+            wait_for_download_tool = tool;
+        else if (name == "capture_download_artifact"sv)
+            capture_download_artifact_tool = tool;
+        else if (name == "manage_download"sv)
+            manage_download_tool = tool;
         else if (name == "get_console_logs"sv)
             found_console = true;
         else if (name == "get_network_requests"sv)
@@ -1510,6 +1586,14 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     EXPECT(capture_tab_artifact_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("kind"sv));
     EXPECT(found_list_tab_artifacts);
     EXPECT(found_clear_tab_artifacts);
+    EXPECT(list_downloads_tool.has_value());
+    EXPECT(list_downloads_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("status"sv));
+    EXPECT(wait_for_download_tool.has_value());
+    EXPECT(wait_for_download_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("filename_contains"sv));
+    EXPECT(capture_download_artifact_tool.has_value());
+    EXPECT(capture_download_artifact_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("download_id"sv));
+    EXPECT(manage_download_tool.has_value());
+    EXPECT(manage_download_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("action"sv));
     EXPECT(list_page_tools_tool.has_value());
     EXPECT(call_page_tool_tool.has_value());
     EXPECT(call_page_tool_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("arguments"sv));
@@ -4080,4 +4164,89 @@ TEST_CASE(mcp_artifact_http_export_guards_and_binary_roundtrip)
     EXPECT(ok.headers.contains("Cache-Control: no-store"sv));
     EXPECT(ok.headers.contains("X-Ladybird-Artifact-Id: art-png-1"sv));
     EXPECT(ok.headers.contains("X-Ladybird-Artifact-Sha256: deadbeefcafebabe"sv));
+}
+
+TEST_CASE(mcp_download_tools_validation_and_webmcp_only_guards)
+{
+    Core::EventLoop loop;
+    auto temp_dir = make_temp_mcp_dir();
+    ScopeGuard cleanup = [&] {
+        (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed);
+    };
+
+    FakeMCPDelegate delegate(temp_dir);
+    auto token = "dl-tools-token"_string;
+    auto server = MUST(MCP::MCPServer::create(delegate, 0, token));
+    auto port = *server->local_port();
+
+    // 1. Parameter validation rejections
+    {
+        JsonObject bad_status;
+        bad_status.set("status"sv, "bogus"_string);
+        EXPECT(call_mcp_tool(port, token, 1, "list_downloads"sv, move(bad_status)).get_bool("isError"sv).value_or(false));
+
+        JsonObject bad_limit;
+        bad_limit.set("limit"sv, 999);
+        EXPECT(call_mcp_tool(port, token, 2, "list_downloads"sv, move(bad_limit)).get_bool("isError"sv).value_or(false));
+
+        JsonObject bad_timeout;
+        bad_timeout.set("timeout_ms"sv, 10);
+        EXPECT(call_mcp_tool(port, token, 3, "wait_for_download"sv, move(bad_timeout)).get_bool("isError"sv).value_or(false));
+
+        JsonObject bad_capture;
+        EXPECT(call_mcp_tool(port, token, 4, "capture_download_artifact"sv, move(bad_capture)).get_bool("isError"sv).value_or(false));
+
+        JsonObject bad_action;
+        bad_action.set("download_id"sv, 42);
+        bad_action.set("action"sv, "delete"_string);
+        EXPECT(call_mcp_tool(port, token, 5, "manage_download"sv, move(bad_action)).get_bool("isError"sv).value_or(false));
+    }
+
+    // 2. Valid round-trips
+    {
+        JsonObject list_args;
+        list_args.set("status"sv, "completed"_string);
+        list_args.set("container_id"sv, "work"_string);
+        list_args.set("limit"sv, 25);
+        auto list_res = parse_tool_json_payload(call_mcp_tool(port, token, 10, "list_downloads"sv, move(list_args)));
+        EXPECT_EQ(list_res.get_u64("count"sv), 1u);
+        EXPECT_EQ(list_res.get_u64("limit"sv), 25u);
+
+        JsonObject wait_args;
+        wait_args.set("download_id"sv, 42);
+        wait_args.set("filename_contains"sv, "export"_string);
+        wait_args.set("timeout_ms"sv, 5000);
+        auto wait_res = parse_tool_json_payload(call_mcp_tool(port, token, 11, "wait_for_download"sv, move(wait_args)));
+        EXPECT_EQ(wait_res.get_bool("matched"sv), true);
+        EXPECT_EQ(wait_res.get_object("download"sv)->get_u64("download_id"sv), 42u);
+
+        JsonObject cap_args;
+        cap_args.set("download_id"sv, 42);
+        cap_args.set("label"sv, "yt.zip"_string);
+        auto cap_res = parse_tool_json_payload(call_mcp_tool(port, token, 12, "capture_download_artifact"sv, move(cap_args)));
+        EXPECT_EQ(cap_res.get_string("artifact_id"sv), "art-dl-42"_string);
+        EXPECT_EQ(cap_res.get_string("kind"sv), "download"_string);
+
+        JsonObject mg_args;
+        mg_args.set("download_id"sv, 42);
+        mg_args.set("action"sv, "pause"_string);
+        auto mg_res = parse_tool_json_payload(call_mcp_tool(port, token, 13, "manage_download"sv, move(mg_args)));
+        EXPECT_EQ(mg_res.get_bool("ok"sv), true);
+        EXPECT_EQ(mg_res.get_string("action"sv), "pause"_string);
+    }
+
+    // 3. Paused and webmcp_only enforcement
+    server->set_paused(true);
+    EXPECT(call_mcp_tool(port, token, 20, "list_downloads"sv, JsonObject {}).get_bool("isError"sv).value_or(false));
+    server->set_paused(false);
+
+    delegate.mock_webmcp_only = true;
+    for (auto tool_name : Array { "list_downloads"sv, "wait_for_download"sv, "capture_download_artifact"sv, "manage_download"sv }) {
+        JsonObject args;
+        if (tool_name == "capture_download_artifact"sv || tool_name == "manage_download"sv)
+            args.set("download_id"sv, 42);
+        if (tool_name == "manage_download"sv)
+            args.set("action"sv, "pause"_string);
+        EXPECT(call_mcp_tool(port, token, 30, tool_name, move(args)).get_bool("isError"sv).value_or(false));
+    }
 }
