@@ -545,7 +545,7 @@ void Application::focus_page_from_notification(WebView::WebContentPage& page)
         ui->async_app_focus_view_from_notification(page.view().view_id());
 }
 
-void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Web::PageId, WebView::CanonicalTraversable* canonical_traversable, WebView::IsPrivate is_private)
+void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Web::PageId, WebView::CanonicalTraversable* canonical_traversable, WebView::IsPrivate is_private, String const& container_id)
 {
     Optional<u64> view_id;
     if (canonical_traversable) {
@@ -553,7 +553,7 @@ void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Web
             view_id = view->view_id();
     }
     if (auto* ui = ConnectionFromUI::the())
-        ui->async_app_open_url_in_new_tab_from_notification(url, view_id, is_private);
+        ui->async_app_open_url_in_new_tab_from_notification(url, view_id, is_private, container_id);
 }
 
 void Application::resolve_external_url_handler(URL::URL const& url, WebView::ExternalURLHandlerCallback callback) const
