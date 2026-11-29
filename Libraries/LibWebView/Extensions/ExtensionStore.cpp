@@ -176,7 +176,7 @@ Optional<InstalledExtension> ExtensionStore::get_extension(StringView id) const
     return {};
 }
 
-ErrorOr<InstalledExtension> ExtensionStore::install_unpacked(ByteString directory_path)
+ErrorOr<InstalledExtension> ExtensionStore::install_unpacked(ByteString directory_path, ExtensionInstallState install_state)
 {
     auto trimmed = directory_path.view().trim_whitespace();
     if (trimmed.is_empty())
@@ -201,11 +201,11 @@ ErrorOr<InstalledExtension> ExtensionStore::install_unpacked(ByteString director
     if (auto existing = m_extensions.get(manifest.id); existing.has_value()) {
         if (existing->root_path != normalized)
             return Error::from_string_literal("An extension with this id is already installed from another directory");
-        ext.enabled = existing->enabled;
-        ext.allow_in_private = existing->allow_in_private;
+        ext.enabled = install_state == ExtensionInstallState::Disabled ? false : existing->enabled;
+        ext.allow_in_private = install_state == ExtensionInstallState::Disabled ? false : existing->allow_in_private;
         ext.installed_at_ms = existing->installed_at_ms;
     } else {
-        ext.enabled = true;
+        ext.enabled = install_state == ExtensionInstallState::PreserveOrEnable;
         ext.allow_in_private = false;
         ext.installed_at_ms = now;
     }
