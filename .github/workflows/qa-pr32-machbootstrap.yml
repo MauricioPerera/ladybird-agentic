@@ -12,10 +12,11 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 355
     env:
-      QA_SOURCE_COMMIT: '80574784425bbd68495dc79ee9958465b672fef5'
-      QA_SOURCE_TREE: '088fc4d8e6596ebeaeef1e37cad8682b188db6f0'
+      QA_SOURCE_COMMIT: '9f0bbe16b7e8fefe946d4657683386dd4aaa4c61'
+      QA_SOURCE_TREE: '3c07f41a5d0efb829a18012fa058c57f63c2ac6a'
       QA_BASE_COMMIT: 'ba0e27bec1100cff1ff5b24e99eb7dbd901f7f95'
-      QA_TEST_COUNT: '10'
+      QA_PR_COMMIT: 'e8ee520f7486ce2a0eedc6cede14b502ad9c5b5b'
+      QA_TEST_COUNT: '15'
       HOMEBREW_NO_AUTO_UPDATE: '1'
       VCPKG_MAX_CONCURRENCY: '3'
       CARGO_BUILD_JOBS: '3'
@@ -23,7 +24,7 @@ jobs:
       - name: Check out the tested source
         uses: actions/checkout@v7.0.1
         with:
-          ref: '80574784425bbd68495dc79ee9958465b672fef5'
+          ref: '9f0bbe16b7e8fefe946d4657683386dd4aaa4c61'
           fetch-depth: 2
           persist-credentials: false
 
@@ -33,7 +34,8 @@ jobs:
           test "$(uname -s)" = Darwin
           test "$(uname -m)" = arm64
           test "$(git rev-parse HEAD)" = "$QA_SOURCE_COMMIT"
-          test "$(git rev-parse HEAD^)" = "$QA_BASE_COMMIT"
+          test "$(git rev-parse HEAD^1)" = "$QA_BASE_COMMIT"
+          test "$(git rev-parse HEAD^2)" = "$QA_PR_COMMIT"
           test "$(git rev-parse HEAD^{tree})" = "$QA_SOURCE_TREE"
           sw_vers
           xcodebuild -version
