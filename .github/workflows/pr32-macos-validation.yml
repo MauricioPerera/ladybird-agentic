@@ -1,0 +1,101 @@
+name: PR 32 macOS Mach IPC regression
+
+on:
+  push:
+    branches:
+      - codex-validation/pr-32-macos
+
+permissions:
+  contents: read
+
+jobs:
+  mach-bootstrap:
+    name: macOS Mach bootstrap regression
+    runs-on: xcode-27
+    timeout-minutes: 100
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      VCPKG_MAX_CONCURRENCY: '3'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify the source under test
+        shell: bash
+        run: |
+          set -euo pipefail
+          changed=$(git diff --name-only HEAD^ HEAD)
+          test "$changed" = '.github/workflows/pr32-macos-validation.yml'
+          printf 'Candidate source: %s\n' "$(git rev-parse HEAD^)"
+          sw_vers
+          xcodebuild -version
+
+      - name: Install native build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install autoconf autoconf-archive automake libtool nasm ninja pkgconf wasm-tools
+          rustup toolchain install
+
+      - name: Check that stale exit events preserve newer registrations
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p libipc_rust --features cpp_transport mach_bootstrap::tests::a_stale_exit_does_not_remove_a_reused_pid -- --exact | tee "$RUNNER_TEMP/pr32-rust-tests.log"
+          grep -F 'a_stale_exit_does_not_remove_a_reused_pid ... ok' "$RUNNER_TEMP/pr32-rust-tests.log"
+
+      - name: Build the native IPC test binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 Meta/ladybird.py build --jobs 3 TestLibIPC
+
+      - name: Run the Mach bootstrap cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_binary=$(find Build -type f -name TestLibIPC -print -quit)
+          test -n "$test_binary"
+          test -x "$test_binary"
+          python3 - "$test_binary" <<'PY'
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          cases = re.findall(r'^TEST_CASE\((\w+)\)', Path('Tests/LibIPC/TestMachBootstrap.cpp').read_text(), re.M)
+          if not cases:
+              raise SystemExit('No Mach bootstrap tests found')
+          available = subprocess.check_output([sys.argv[1], '--list'], text=True, timeout=60)
+          failures = []
+          for case in cases:
+              try:
+                  if not re.search(rf'(?<!\w){re.escape(case)}(?!\w)', available):
+                      raise RuntimeError('case was omitted from the macOS test binary')
+                  subprocess.run([sys.argv[1], case], check=True, timeout=75)
+              except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                  failures.append(case)
+                  print(f'MACH_BOOTSTRAP_FAIL {case}: {error}', flush=True)
+              else:
+                  print(f'MACH_BOOTSTRAP_PASS {case}', flush=True)
+          print(f'Mach bootstrap cases passed: {len(cases) - len(failures)}/{len(cases)}', flush=True)
+          if failures:
+              raise SystemExit('Failed Mach bootstrap cases: ' + ', '.join(failures))
+          PY
+
+      - name: Build the WebDriver and WebView regression targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build Build/release --target TestLibWebView WebDriver --parallel 3
+
+      - name: Run the WebDriver Mach bootstrap regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_binary=$(find Build -type f -name TestLibWebView -print -quit)
+          test -x "$test_binary"
+          "$test_binary" --list | grep -E '::queued_bootstrap_callbacks_are_discarded_when_browser_launch_fails$'
+          "$test_binary" queued_bootstrap_callbacks_are_discarded_when_browser_launch_fails
