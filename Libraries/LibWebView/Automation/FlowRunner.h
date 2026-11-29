@@ -69,8 +69,12 @@ private:
         bool close_tab_on_finish { false };
         size_t step_index { 0 };
         MonotonicTime step_started_at;
+        i64 run_started_epoch_ms { 0 };
         RefPtr<Core::Timer> step_timer;
         Optional<u64> nav_wait_id;
+        Optional<u64> download_wait_id;
+        Optional<u64> last_download_id;
+        Optional<String> last_artifact_id;
         Function<void(FlowRunRecord const&)> on_complete;
         bool finished { false };
     };

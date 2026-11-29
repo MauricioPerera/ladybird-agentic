@@ -18,32 +18,35 @@
 
 namespace {
 
-// A view that records the URL each tab it opens is loaded with.
+// A view that records the URL and container of each tab it opens.
 class TestWebView final : public WebView::HeadlessWebView {
 public:
-    static NonnullOwnPtr<TestWebView> create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size)
+    static NonnullOwnPtr<TestWebView> create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size, String container_id = {})
     {
-        auto view = adopt_own(*new TestWebView(move(theme), window_size));
+        auto view = adopt_own(*new TestWebView(move(theme), window_size, move(container_id)));
         view->initialize_tab(Web::HTML::VisibilityState::Visible);
         return view;
     }
 
     Vector<URL::URL> const& new_tab_urls() const { return m_new_tab_urls; }
+    Vector<String> const& new_tab_container_ids() const { return m_new_tab_container_ids; }
 
 private:
-    TestWebView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size)
-        : HeadlessWebView(move(theme), viewport_size)
+    TestWebView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, String container_id)
+        : HeadlessWebView(move(theme), viewport_size, WebView::IsPrivate::No, move(container_id))
     {
     }
 
     virtual WebView::ViewImplementation* create_view_for_new_tab_or_window(WebView::IsPrivate is_private) override
     {
         auto* view = HeadlessWebView::create_view_for_new_tab_or_window(is_private);
+        m_new_tab_container_ids.append(view->container_id());
         view->on_url_change = [this](auto const& url) { m_new_tab_urls.append(url); };
         return view;
     }
 
     Vector<URL::URL> m_new_tab_urls;
+    Vector<String> m_new_tab_container_ids;
 };
 
 void move_mouse_to(WebView::ViewImplementation& view, Web::DevicePixelPoint position)
@@ -95,7 +98,7 @@ TEST_CASE(shadow_tree_tooltips_and_links)
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
 
-    auto view = TestWebView::create(move(theme), { 800, 600 });
+    auto view = TestWebView::create(move(theme), { 800, 600 }, "agent"_string);
 
     size_t loads_finished = 0;
     view->on_load_finish = [&](auto const&) { ++loads_finished; };
@@ -188,6 +191,8 @@ document.getElementById("carriage-returns").setAttribute("title", "One\r\nTwo\rT
     Core::EventLoop::current().spin_until([&]() {
         return view->new_tab_urls().contains_slow(URL::Parser::basic_parse("data:text/html,around-host"sv).release_value());
     });
+    VERIFY(view->new_tab_container_ids().size() == 1);
+    VERIFY(view->new_tab_container_ids().first() == "agent"sv);
 
     // An element assigned to a slot: The title and the link around the slot apply to it.
     since = report_counts();

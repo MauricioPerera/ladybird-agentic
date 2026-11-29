@@ -92,6 +92,18 @@ StringView flow_action_name(FlowStep::Action action)
         return "screenshot"sv;
     case FlowStep::Action::UploadFile:
         return "upload_file"sv;
+    case FlowStep::Action::WaitForDownload:
+        return "wait_for_download"sv;
+    case FlowStep::Action::CaptureDownloadArtifact:
+        return "capture_download_artifact"sv;
+    case FlowStep::Action::CallPageTool:
+        return "call_page_tool"sv;
+    case FlowStep::Action::CaptureTabArtifact:
+        return "capture_tab_artifact"sv;
+    case FlowStep::Action::OpenArtifactPreview:
+        return "open_artifact_preview"sv;
+    case FlowStep::Action::LoginWithCredential:
+        return "login_with_credential"sv;
     }
     VERIFY_NOT_REACHED();
 }
@@ -151,6 +163,18 @@ static Optional<FlowStep::Action> parse_step_action(StringView action)
         return FlowStep::Action::Screenshot;
     if (action == "upload_file"sv)
         return FlowStep::Action::UploadFile;
+    if (action == "wait_for_download"sv)
+        return FlowStep::Action::WaitForDownload;
+    if (action == "capture_download_artifact"sv)
+        return FlowStep::Action::CaptureDownloadArtifact;
+    if (action == "call_page_tool"sv)
+        return FlowStep::Action::CallPageTool;
+    if (action == "capture_tab_artifact"sv)
+        return FlowStep::Action::CaptureTabArtifact;
+    if (action == "open_artifact_preview"sv)
+        return FlowStep::Action::OpenArtifactPreview;
+    if (action == "login_with_credential"sv)
+        return FlowStep::Action::LoginWithCredential;
     return {};
 }
 
@@ -275,6 +299,49 @@ static ErrorOr<FlowStep> parse_step(JsonValue const& value)
         step.save_as = *save_as;
     else if (auto name = obj.get_string("name"sv); name.has_value() && !name->is_empty())
         step.save_as = *name;
+    if (auto filename_contains = obj.get_string("filename_contains"sv); filename_contains.has_value() && !filename_contains->is_empty())
+        step.filename_contains = *filename_contains;
+    if (auto dl_id_str = obj.get_string("download_id"sv); dl_id_str.has_value() && !dl_id_str->is_empty())
+        step.download_id = *dl_id_str;
+    else if (auto dl_id_int = obj.get_integer<i64>("download_id"sv); dl_id_int.has_value()) {
+        if (*dl_id_int <= 0)
+            return Error::from_string_literal("Step 'download_id' must be positive");
+        step.download_id = String::number(static_cast<u64>(*dl_id_int));
+    }
+    if (auto container_id = obj.get_string("container_id"sv); container_id.has_value() && !container_id->is_empty())
+        step.container_id = *container_id;
+    if (auto tool_name = obj.get_string("tool_name"sv); tool_name.has_value() && !tool_name->is_empty())
+        step.tool_name = *tool_name;
+    if (auto args_obj = obj.get_object("arguments"sv); args_obj.has_value())
+        step.arguments = *args_obj;
+    if (auto confirm = obj.get_bool("confirm_consequential"sv); confirm.has_value())
+        step.confirm_consequential = *confirm;
+    if (auto kind = obj.get_string("kind"sv); kind.has_value() && !kind->is_empty())
+        step.kind = *kind;
+    if (auto root_sel = obj.get_string("root_selector"sv); root_sel.has_value() && !root_sel->is_empty())
+        step.root_selector = *root_sel;
+    if (auto main_only = obj.get_bool("main_content_only"sv); main_only.has_value())
+        step.main_content_only = *main_only;
+    if (auto inc_links = obj.get_bool("include_links"sv); inc_links.has_value())
+        step.include_links = *inc_links;
+    if (auto max_chars = obj.get_integer<i64>("max_chars"sv); max_chars.has_value())
+        step.max_chars = clamp(static_cast<size_t>(max<i64>(500, *max_chars)), static_cast<size_t>(500), static_cast<size_t>(2000000));
+    if (auto redact = obj.get_bool("redact_media"sv); redact.has_value())
+        step.redact_media = *redact;
+    if (auto art_id = obj.get_string("artifact_id"sv); art_id.has_value() && !art_id->is_empty())
+        step.artifact_id = *art_id;
+    if (auto activate = obj.get_bool("activate"sv); activate.has_value())
+        step.activate = *activate;
+    if (auto cred_id = obj.get_string("credential_id"sv); cred_id.has_value() && !cred_id->is_empty())
+        step.credential_id = *cred_id;
+    if (auto u_sel = obj.get_string("username_selector"sv); u_sel.has_value() && !u_sel->is_empty())
+        step.username_selector = *u_sel;
+    if (auto p_sel = obj.get_string("password_selector"sv); p_sel.has_value() && !p_sel->is_empty())
+        step.password_selector = *p_sel;
+    if (auto t_sel = obj.get_string("totp_selector"sv); t_sel.has_value() && !t_sel->is_empty())
+        step.totp_selector = *t_sel;
+    if (auto s_sel = obj.get_string("submit_selector"sv); s_sel.has_value() && !s_sel->is_empty())
+        step.submit_selector = *s_sel;
     if (auto timeout_ms = obj.get_integer<i64>("timeout_ms"sv); timeout_ms.has_value())
         step.timeout_ms = clamp_timeout_ms(*timeout_ms);
     if (auto ms = obj.get_integer<i64>("ms"sv); ms.has_value())
@@ -321,6 +388,25 @@ static ErrorOr<FlowStep> parse_step(JsonValue const& value)
     case FlowStep::Action::Forward:
     case FlowStep::Action::Sleep:
     case FlowStep::Action::Screenshot:
+    case FlowStep::Action::WaitForDownload:
+    case FlowStep::Action::CaptureDownloadArtifact:
+    case FlowStep::Action::OpenArtifactPreview:
+        break;
+    case FlowStep::Action::CallPageTool:
+        if (!step.tool_name.has_value() || step.tool_name->bytes_as_string_view().trim_whitespace().is_empty())
+            return Error::from_string_literal("Step 'call_page_tool' requires a non-empty 'tool_name'");
+        break;
+    case FlowStep::Action::CaptureTabArtifact: {
+        auto k = step.kind.value_or("markdown"_string);
+        if (k != "markdown"sv && k != "text"sv && k != "webmcp_tool"sv && k != "screenshot"sv)
+            return Error::from_string_literal("Step 'capture_tab_artifact' 'kind' must be 'markdown', 'text', 'webmcp_tool', or 'screenshot'");
+        if (k == "webmcp_tool"sv && (!step.tool_name.has_value() || step.tool_name->bytes_as_string_view().trim_whitespace().is_empty()))
+            return Error::from_string_literal("Step 'capture_tab_artifact' with kind='webmcp_tool' requires a non-empty 'tool_name'");
+        break;
+    }
+    case FlowStep::Action::LoginWithCredential:
+        if (!step.credential_id.has_value() || step.credential_id->bytes_as_string_view().trim_whitespace().is_empty())
+            return Error::from_string_literal("Step 'login_with_credential' requires a non-empty 'credential_id'");
         break;
     case FlowStep::Action::UploadFile:
         if (!step.locator.has_value())
@@ -442,12 +528,52 @@ JsonObject serialize_flow_definition(FlowDefinition const& flow)
             s.set("contains"sv, *step.contains);
         if (step.equals.has_value())
             s.set("equals"sv, *step.equals);
-        if (step.action == FlowStep::Action::Open || step.action == FlowStep::Action::Reload)
+        if (step.action == FlowStep::Action::Open || step.action == FlowStep::Action::Reload || step.action == FlowStep::Action::OpenArtifactPreview || step.action == FlowStep::Action::LoginWithCredential)
             s.set("wait_for_load"sv, step.wait_for_load);
         if (step.script.has_value())
             s.set("script"sv, *step.script);
         if (step.save_as.has_value())
             s.set("save_as"sv, *step.save_as);
+        if (step.filename_contains.has_value())
+            s.set("filename_contains"sv, *step.filename_contains);
+        if (step.download_id.has_value())
+            s.set("download_id"sv, *step.download_id);
+        if (step.container_id.has_value())
+            s.set("container_id"sv, *step.container_id);
+        if (step.tool_name.has_value())
+            s.set("tool_name"sv, *step.tool_name);
+        if (step.arguments.has_value())
+            s.set("arguments"sv, *step.arguments);
+        if (step.action == FlowStep::Action::CallPageTool && step.confirm_consequential)
+            s.set("confirm_consequential"sv, true);
+        if (step.kind.has_value())
+            s.set("kind"sv, *step.kind);
+        if (step.root_selector.has_value())
+            s.set("root_selector"sv, *step.root_selector);
+        if (step.action == FlowStep::Action::CaptureTabArtifact) {
+            if (!step.main_content_only)
+                s.set("main_content_only"sv, false);
+            if (!step.include_links)
+                s.set("include_links"sv, false);
+            if (step.redact_media)
+                s.set("redact_media"sv, true);
+        }
+        if (step.max_chars.has_value())
+            s.set("max_chars"sv, static_cast<u64>(*step.max_chars));
+        if (step.artifact_id.has_value())
+            s.set("artifact_id"sv, *step.artifact_id);
+        if (step.action == FlowStep::Action::OpenArtifactPreview && !step.activate)
+            s.set("activate"sv, false);
+        if (step.credential_id.has_value())
+            s.set("credential_id"sv, *step.credential_id);
+        if (step.username_selector.has_value())
+            s.set("username_selector"sv, *step.username_selector);
+        if (step.password_selector.has_value())
+            s.set("password_selector"sv, *step.password_selector);
+        if (step.totp_selector.has_value())
+            s.set("totp_selector"sv, *step.totp_selector);
+        if (step.submit_selector.has_value())
+            s.set("submit_selector"sv, *step.submit_selector);
         if (step.timeout_ms.has_value())
             s.set("timeout_ms"sv, static_cast<u64>(*step.timeout_ms));
         if (step.ms.has_value())

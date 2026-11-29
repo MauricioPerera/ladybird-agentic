@@ -7,9 +7,11 @@ Because Ladybird does not yet implement WebAssembly JSPI (`WebAssembly.Suspendin
 ## Security Boundaries (Hardcoded, Non-Overridable)
 
 - **Strict Network Airgap:** `createKernel()` is always called without a `net` backend. Guest Linux processes have no external network access (`eth0` is absent).
-- **Zero Host Filesystem Exposure:** `nodeFs()` is never imported or called. Only two in-memory `MemoryFs` filesystems exist:
+- **Zero Host Filesystem Exposure (Opt-In Read-Only `/mnt/input` Only):** `nodeFs()` is never exposed to MCP arguments. Only two `MemoryFs` mounts exist by default:
   - `/mnt/artifacts` — mounted `{ readOnly: true }`; populated only by host-side `sandbox_mount_ladybird_artifacts` / `sandbox_exec(ladybird_artifacts=...)` or sanitized inline `files`.
   - `/mnt/out` — writable `MemoryFs` scratch/output directory for guest programs.
+  - Optional `UNKERNEL_INPUT_DIR` environment variable mounts a validated local drop-in directory strictly **read-only** at `/mnt/input` (`nodeFs(dir)` with `{ readOnly: true }`), refusing roots, user home root, system paths, and `.ssh`/`.gnupg`/`.aws`/`AppData`/`Ladybird/Profiles`.
+- **Snapshot-Isolated Prebuilt Data Disk (`UNKERNEL_DATA_DISK`):** Optional pre-provisioned `.img` (e.g., Alpine + `python3`) attached via `openDisk(..., { snapshot: true })` so guest writes never mutate the host `.img` across resets.
 - **Loopback-Only Artifact Fetch:** Fetches `GET /mcp/artifacts/<id>` strictly from `127.0.0.1` / `localhost` / `[::1]` using `Authorization: Bearer <LADYBIRD_MCP_TOKEN>` with **no `Origin` header**, inheriting Ladybird's pause kill-switch, `webmcp_only` restrictions, and Blind Vault secret-taint quarantine. Verifies `SHA-256` against `X-Ladybird-Artifact-Sha256`.
 - **Bounded Execution:** `timeout_ms` capped at `60000` (aborted VMs are reset cleanly) and output per stream capped at `1 MiB`.
 
@@ -29,7 +31,20 @@ Environment variables:
 - `LADYBIRD_MCP_SESSION_ID` — Optional `Mcp-Session-Id` header
 - `UNKERNEL_DISTRO` — `"base"` (default, bundled busybox, zero download), `"alpine"`, or `"debian"`
 - `UNKERNEL_ALLOW_DISTRO_DOWNLOAD` — set to `"1"` to permit downloading `alpine` / `debian` EROFS images once into `~/.cache/unkernel`
+- `UNKERNEL_DATA_DISK` — Optional path to a pre-provisioned ext4 disk (attached in `{ snapshot: true }` CoW mode so writes inside the guest never mutate the `.img` on disk)
+- `UNKERNEL_INPUT_DIR` — Optional local drop-in directory mounted **read-only** at `/mnt/input` (`sandbox.mjs` validates that it is not a root, home root, system dir, or sensitive credential/profile folder)
 - `UNKERNEL_MEM_MIB` — Guest memory in MiB (default: `256` for `"base"`, `512` for `"alpine"`/`"debian"`)
+
+### One-Time Offline Python 3 & Data/Docs Provisioning (`alpine`)
+
+To run Python 3 inside the air-gapped Alpine guest (for example [scripts/analyze_youtube_studio.py](scripts/analyze_youtube_studio.py) over exported YouTube Studio CSV/ZIPs), provision a cached disk once online:
+
+```sh
+npm run setup:alpine-python   # minimal: python3
+npm run setup:alpine-data     # full offline Data & Docs toolkit: python3, sqlite, jq, poppler-utils (pdftotext), py3-pillow, py3-openpyxl
+```
+
+Then run `server.mjs` completely **offline** (`UNKERNEL_ALLOW_DISTRO_DOWNLOAD=0`) pointing `UNKERNEL_DISTRO=alpine` and `UNKERNEL_DATA_DISK` at the generated `.img`.
 
 Launch as an MCP stdio server (`--experimental-wasm-jspi` is required on Node 24 for `WebAssembly.Suspending` / `WebAssembly.promising`):
 
@@ -43,7 +58,8 @@ LADYBIRD_MCP_URL="http://127.0.0.1:45773/mcp" LADYBIRD_MCP_TOKEN="..." node --ex
 | Tool | Purpose |
 | --- | --- |
 | `sandbox_status` | Inspect VM status, distro, airgap flags, mounted artifacts, and `/mnt/out` inventory |
-| `sandbox_mount_ladybird_artifacts` | Fetch captured Ladybird tab artifacts directly from `/mcp/artifacts/<id>` into `/mnt/artifacts` (`manifest.json` + `<id>.<ext>`) |
+| `sandbox_mount_ladybird_artifacts` | Fetch captured Ladybird tab or download artifacts directly from `/mcp/artifacts/<id>` into `/mnt/artifacts` (`manifest.json`, `<id>.<ext>`, and `/mnt/artifacts/by-label/<sanitized_label>`) |
 | `sandbox_exec` | Run commands in the offline Linux guest (`/mnt/artifacts` RO, `/mnt/out` RW) with hard timeout and output bounds |
 | `sandbox_read_output` | Read generated files safely from `/mnt/out` (`utf8` or `base64`) |
+| `sandbox_publish_output` | Push a generated `/mnt/out` artifact (HTML dashboard, SVG/PNG, Markdown, CSV, JSON, PDF) directly back to Ladybird via `POST /mcp/artifacts` for `open_artifact_preview` |
 | `sandbox_reset` | Power down/stop the VM and clear in-memory mounts |

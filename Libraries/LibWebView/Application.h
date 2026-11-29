@@ -117,11 +117,13 @@ public:
 
 struct ApplicationSettingsObserver;
 struct ApplicationPermissionManagerObserver;
+struct MCPDownloadObserver;
 
 class WEBVIEW_API Application
     : public DevTools::DevToolsDelegate
     , public MCP::MCPDelegate {
     AK_MAKE_NONCOPYABLE(Application);
+    friend class FlowRunner;
 
 public:
     AK_ALLOC_WITH_KMALLOC;
@@ -475,7 +477,8 @@ public:
     void did_close_mcp_view(u64 view_id);
     void record_mcp_console_output(u64 view_id, ConsoleOutput const&);
     void record_mcp_network_request_started(u64 view_id, u64 request_id, URL::URL const&, ByteString const& method, Optional<String> const& initiator_type);
-    void record_mcp_network_response_headers(u64 view_id, u64 request_id, u32 status_code, Optional<String> const& reason_phrase);
+    void record_mcp_network_response_headers(u64 view_id, u64 request_id, u32 status_code, Optional<String> const& reason_phrase, Optional<String> const& content_type = {});
+    void record_mcp_network_response_body(u64 view_id, u64 request_id, ReadonlyBytes data);
     void record_mcp_network_request_finished(u64 view_id, u64 request_id, u64 body_size, Optional<Requests::NetworkError> const&);
     bool has_app_mode_server() const { return m_app_mode_server != nullptr; }
     bool is_offline_app_mode_navigation_blocked(URL::URL const& active_doc_url, URL::Origin const& initiator_origin, URL::URL const& target_url) const;
@@ -514,6 +517,10 @@ public:
     void enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete);
     u64 start_automation_navigation_wait(u64 view_id, u32 timeout_ms, bool require_mcp_permission, Function<void(ErrorOr<void>)> on_complete);
     void cancel_automation_navigation_wait(u64 wait_id);
+    u64 start_automation_download_wait(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete);
+    void cancel_automation_download_wait(u64 wait_id);
+    void capture_automation_download_artifact(u64 download_id, Optional<String> label, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete);
+    bool is_mcp_artifact_preview_url(URL::URL const&) const;
     ByteString effective_upload_directory() const;
     bool upload_directory_overridden_by_cli() const;
     ErrorOr<void> open_upload_directory() const;
@@ -629,7 +636,8 @@ private:
     ErrorOr<void> launch_devtools_server();
     ErrorOr<void> launch_mcp_server();
     void ensure_notification_observer();
-    Optional<ViewImplementation&> find_or_adopt_service_view(AppServiceConfig const&, Optional<StringView> preferred_container = {});
+    Optional<ViewImplementation&> find_mapped_service_view(AppServiceConfig const&);
+    Optional<ViewImplementation&> find_or_adopt_service_view(AppServiceConfig const&);
     void app_service_read_markdown(StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
     void app_service_list_tools(StringView service_id, bool include_declarative, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
     void app_service_call_tool(StringView service_id, String tool_name, JsonObject arguments, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
@@ -782,7 +790,7 @@ private:
     virtual void find_elements(u64 tab_id, String selector, String strategy, MCP::OnToolCallComplete) override;
     virtual void click_element(u64 tab_id, Optional<String> ref, Optional<String> selector, Optional<String> element_id, String strategy, Optional<i32> x, Optional<i32> y, String button, u32 click_count, Vector<String> modifiers, MCP::OnToolCallComplete) override;
     virtual void type_text(u64 tab_id, Optional<String> ref, Optional<String> selector, Optional<String> element_id, String text, bool clear_first, String strategy, bool use_keyboard, MCP::OnToolCallComplete) override;
-    virtual void get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, MCP::OnToolCallComplete) override;
+    virtual void get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, bool diff, MCP::OnToolCallComplete) override;
     virtual void get_page_markdown(u64 tab_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, MCP::OnToolCallComplete) override;
     virtual void press_key(u64 tab_id, String key, Optional<String> ref, Optional<String> selector, Vector<String> modifiers, MCP::OnToolCallComplete) override;
     virtual void scroll_page(u64 tab_id, String direction, i32 amount, Optional<String> ref, Optional<String> selector, MCP::OnToolCallComplete) override;
@@ -797,6 +805,7 @@ private:
     virtual void wait_for_notification(Optional<u64> tab_id, Optional<String> origin, Optional<String> title_contains, Optional<String> body_contains, Optional<String> event_type, u32 timeout_ms, MCP::OnToolCallComplete) override;
     virtual void get_console_logs(u64 tab_id, size_t limit, bool clear, MCP::OnToolCallComplete) override;
     virtual void get_network_requests(u64 tab_id, size_t limit, bool clear, bool only_errors, MCP::OnToolCallComplete) override;
+    virtual void capture_network_response(u64 tab_id, Optional<u64> request_id, Optional<String> url_contains, Optional<String> method, Optional<String> label, bool only_2xx, MCP::OnToolCallComplete) override;
     virtual void add_network_rule(u64 tab_id, JsonObject rule_args, MCP::OnToolCallComplete) override;
     virtual void list_network_rules(u64 tab_id, MCP::OnToolCallComplete) override;
     virtual void clear_network_rules(u64 tab_id, Optional<String> rule_id, MCP::OnToolCallComplete) override;
@@ -833,7 +842,13 @@ private:
     virtual void capture_tab_artifact(u64 tab_id, String kind, Optional<String> label, Optional<String> root_selector, bool main_content_only, bool include_links, size_t max_chars, Optional<String> tool_name, JsonObject arguments, bool redact_media, MCP::OnToolCallComplete) override;
     virtual void list_tab_artifacts(Optional<String> source_container, MCP::OnToolCallComplete) override;
     virtual void clear_tab_artifacts(Optional<String> artifact_id, MCP::OnToolCallComplete) override;
+    virtual void list_downloads(Optional<String> status, Optional<String> container_id, size_t limit, MCP::OnToolCallComplete) override;
+    virtual void wait_for_download(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, MCP::OnToolCallComplete) override;
+    virtual void capture_download_artifact(u64 download_id, Optional<String> label, MCP::OnToolCallComplete) override;
+    virtual void manage_download(u64 download_id, String action, MCP::OnToolCallComplete) override;
     virtual MCP::ArtifactReadResult read_tab_artifact(StringView artifact_id) override;
+    virtual MCP::ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source) override;
+    virtual void open_artifact_preview(String artifact_id, bool activate, bool wait_for_load, MCP::OnToolCallComplete) override;
     virtual void on_mcp_tool_audit(StringView tool_name, Optional<u64> tab_id, bool is_error, StringView summary) override;
 
     static Application* s_the;
@@ -1066,12 +1081,23 @@ private:
         Optional<String> initiator_type;
         Optional<u32> status_code;
         Optional<String> reason_phrase;
+        Optional<String> content_type;
         u64 body_size { 0 };
+        ByteBuffer response_body;
+        bool body_truncated { false };
         Optional<String> error;
         i64 started_at_ms { 0 };
         Optional<i64> finished_at_ms;
         bool finished { false };
     };
+    struct MCPSnapshotBaseline {
+        String url;
+        String title;
+        String root_selector;
+        String text_excerpt;
+        Vector<JsonObject> elements;
+    };
+    HashMap<u64, MCPSnapshotBaseline> m_mcp_snapshot_baselines;
     struct MCPNotificationEntry {
         i64 timestamp_ms { 0 };
         u64 notification_id { 0 };
@@ -1084,6 +1110,9 @@ private:
         bool by_user { false };
         bool os_delivered { true };
     };
+    friend struct MCPDownloadObserver;
+    friend class MCPPreviewHttpConnection;
+
     struct PendingMCPNotificationWait {
         AK_ALLOC_WITH_KMALLOC;
         Optional<u64> tab_id;
@@ -1094,11 +1123,27 @@ private:
         RefPtr<Core::Timer> timer;
         MCP::OnToolCallComplete on_complete;
     };
+    struct PendingMCPDownloadWait {
+        AK_ALLOC_WITH_KMALLOC;
+        Optional<u64> download_id;
+        Optional<String> filename_contains;
+        Optional<String> container_id;
+        Optional<i64> since_ms;
+        bool enforce_mcp_policy { true };
+        RefPtr<Core::Timer> timer;
+        MCP::OnToolCallComplete on_complete;
+    };
 
     void poll_mcp_condition_wait(u64 wait_id);
     void finish_mcp_condition_wait(u64 wait_id, MCP::ToolCallResult);
     void handle_browser_notification_event(MCPNotificationEntry);
     void finish_mcp_notification_wait(u64 wait_id, MCP::ToolCallResult);
+    void ensure_mcp_download_observer();
+    void finish_mcp_download_wait(u64 wait_id, MCP::ToolCallResult);
+    void handle_mcp_download_event(FileDownloader::Download const&);
+    void handle_mcp_download_removed(u64 download_id, IsPrivate);
+    Optional<StringView> check_mcp_download_container_allowed(StringView container_id, bool require_mutation) const;
+    bool is_container_mcp_secret_tainted(StringView container_id) const;
     static JsonObject mcp_notification_entry_to_json(MCPNotificationEntry const&);
     void cancel_mcp_approvals_for_view(u64 view_id);
     void cancel_all_mcp_approvals();
@@ -1117,6 +1162,13 @@ private:
     Vector<MCPNotificationEntry> m_mcp_notifications;
     HashMap<u64, OwnPtr<PendingMCPNotificationWait>> m_mcp_notification_waits;
     HashTable<u64> m_mcp_suppressed_notification_ids;
+    HashMap<u64, OwnPtr<PendingMCPDownloadWait>> m_mcp_download_waits;
+    OwnPtr<MCPDownloadObserver> m_mcp_download_observer;
+    struct MCPDownloadSSENotifyState {
+        FileDownloader::DownloadStatus status { FileDownloader::DownloadStatus::InProgress };
+        MonotonicTime last_sent;
+    };
+    HashMap<u64, MCPDownloadSSENotifyState> m_mcp_download_sse_last_notified;
 
     mutable HashMap<u64, u64> m_navigation_listener_ids;
 
@@ -1146,13 +1198,26 @@ private:
         bool granted_to_app_mode { false };
         String granted_app_origin;
         bool tainted { false };
+        bool sensitive_source { false };
     };
+    bool is_mcp_artifact_quarantined(MCPTabArtifact const&) const;
     void call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, bool confirm_consequential, bool require_read_only, MCP::OnToolCallComplete);
     String const& webmcp_shim_token() const;
     String build_mcp_webmcp_shim_js() const;
     Vector<MCPTabArtifact> m_mcp_tab_artifacts;
     u64 m_next_mcp_artifact_id { 1 };
     mutable String m_webmcp_shim_token;
+
+    struct ArtifactPreviewEntry {
+        String artifact_id;
+        i64 created_at_ms { 0 };
+    };
+    ErrorOr<u16> ensure_mcp_artifact_preview_server();
+    void stop_mcp_artifact_preview_server();
+    void handle_mcp_artifact_preview_client();
+    RefPtr<Core::TCPServer> m_mcp_preview_server;
+    Optional<u16> m_mcp_preview_port;
+    HashMap<String, ArtifactPreviewEntry> m_mcp_preview_tokens;
 
     struct HeadlessSessionState;
     HeadlessWebView& register_headless_mcp_view(NonnullOwnPtr<HeadlessWebView>, MCPAccessMode, bool activate, bool exit_on_last_close);

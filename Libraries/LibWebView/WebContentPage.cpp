@@ -1387,6 +1387,8 @@ void WebContentPage::did_start_network_request(u64 request_id, URL::URL url, Byt
 void WebContentPage::did_receive_network_response_body(u64 request_id, ByteBuffer data)
 {
     if (displays_tab()) {
+        if (Application::is_initialized() && view().is_mcp_access_allowed())
+            Application::the().record_mcp_network_response_body(view().view_id(), request_id, data.bytes());
         if (view().on_network_response_body_received)
             view().on_network_response_body_received(request_id, move(data));
     }
@@ -2599,8 +2601,16 @@ void WebContentPage::did_complete_js_console_input(u64 request_id, Optional<Vect
 void WebContentPage::did_receive_network_response_headers(u64 request_id, u32 status_code, Optional<String> reason_phrase, Vector<HTTP::Header> response_headers, Requests::CacheState cache_state)
 {
     if (displays_tab()) {
-        if (Application::is_initialized() && view().is_mcp_access_allowed())
-            Application::the().record_mcp_network_response_headers(view().view_id(), request_id, status_code, reason_phrase);
+        if (Application::is_initialized() && view().is_mcp_access_allowed()) {
+            Optional<String> content_type;
+            for (auto const& h : response_headers) {
+                if (h.name.equals_ignoring_ascii_case("content-type"sv)) {
+                    content_type = String::from_utf8_without_validation(h.value.bytes());
+                    break;
+                }
+            }
+            Application::the().record_mcp_network_response_headers(view().view_id(), request_id, status_code, reason_phrase, content_type);
+        }
         if (Application::is_initialized() && view().is_private() == IsPrivate::No && Application::the().has_app_mode_server())
             Application::the().record_app_service_network_headers(view().view_id(), request_id, status_code);
         if (view().on_network_response_headers_received)
