@@ -51,6 +51,40 @@ TEST_CASE(bootstrap_round_trip)
     EXPECT(server_ports.has_value());
 }
 
+TEST_CASE(registered_child_cannot_request_an_on_demand_transport)
+{
+    auto browser_receive_right = TRY_OR_FAIL(Core::MachPort::create_with_right(Core::MachPort::PortRight::Receive));
+    auto child_send_right = TRY_OR_FAIL(browser_receive_right.insert_right(Core::MachPort::MessageRight::MakeSend));
+    auto child_receive_right = TRY_OR_FAIL(Core::MachPort::create_with_right(Core::MachPort::PortRight::Receive));
+    auto browser_send_right = TRY_OR_FAIL(child_receive_right.insert_right(Core::MachPort::MessageRight::MakeSend));
+
+    IPC::TransportBootstrapMachServer server;
+    {
+        MutexLocker locker(server.child_registration_lock());
+        server.register_child_transport(getpid(), { move(child_receive_right), move(child_send_right) });
+    }
+
+    size_t request_count = 0;
+    IPC::MachBootstrapListener listener { server_name() };
+    EXPECT(listener.is_initialized());
+    listener.on_bootstrap_request = [&](auto request) {
+        auto result = server.handle_bootstrap_request(request.pid, move(request.reply_port));
+        if (request_count++ == 0) {
+            VERIFY(!result.is_error());
+            EXPECT(result.value().template has<IPC::TransportBootstrapMachServer::ChildTransportHandled>());
+            return;
+        }
+        EXPECT(result.is_error());
+    };
+
+    auto startup_ports = TRY_OR_FAIL(IPC::bootstrap_transport_from_mach_server(listener.server_port_name()));
+    EXPECT(MACH_PORT_VALID(startup_ports.receive_right.port()));
+    EXPECT(MACH_PORT_VALID(startup_ports.send_right.port()));
+    EXPECT(IPC::bootstrap_transport_from_mach_server(listener.server_port_name()).is_error());
+    listener.stop();
+    EXPECT_EQ(request_count, 2u);
+}
+
 TEST_CASE(bootstrap_sends_only_the_task_name_port)
 {
     IPC::TransportBootstrapMachServer server;
