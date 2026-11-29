@@ -57,24 +57,29 @@ TransportBootstrapMachServer::~TransportBootstrapMachServer()
 
 void TransportBootstrapMachServer::register_child_transport(pid_t pid, TransportBootstrapMachPorts ports)
 {
+    m_registered_child_pids.set(pid);
     FFI::ipc_mach_bootstrap_server_register_child_transport(m_server, pid, ports.receive_right.release(), ports.send_right.release());
 }
 
 void TransportBootstrapMachServer::unregister_child_transport(pid_t pid)
 {
     MutexLocker locker(m_child_registration_mutex);
+    m_registered_child_pids.remove(pid);
     FFI::ipc_mach_bootstrap_server_unregister_child_transport(m_server, pid);
 }
 
 ErrorOr<TransportBootstrapMachServer::BootstrapRequestResult> TransportBootstrapMachServer::handle_bootstrap_request(pid_t pid, Core::MachPort reply_port)
 {
     Optional<TransportBootstrapMachPorts> child_transport;
+    bool is_registered_child = false;
     {
         MutexLocker locker(m_child_registration_mutex);
         u32 receive_right = MACH_PORT_NULL;
         u32 send_right = MACH_PORT_NULL;
         if (FFI::ipc_mach_bootstrap_server_take_child_transport(m_server, pid, &receive_right, &send_right))
             child_transport = adopt_transport_ports(receive_right, send_right);
+        else
+            is_registered_child = m_registered_child_pids.contains(pid);
     }
 
     if (child_transport.has_value()) {
@@ -84,6 +89,9 @@ ErrorOr<TransportBootstrapMachServer::BootstrapRequestResult> TransportBootstrap
             return Core::mach_error_to_error(result);
         return ChildTransportHandled {};
     }
+
+    if (is_registered_child)
+        return Error::from_string_literal("A helper process cannot request an on-demand Mach transport");
 
     u32 receive_right = MACH_PORT_NULL;
     u32 send_right = MACH_PORT_NULL;
