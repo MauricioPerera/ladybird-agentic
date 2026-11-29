@@ -878,7 +878,7 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     if (!bootstrap_listener.is_initialized())
         return Error::from_string_literal("Unable to start the Mach server for the Hub");
     bootstrap_listener.on_bootstrap_request = [hub_bootstrap](IPC::MachBootstrapListener::BootstrapRequest request) {
-        if (auto result = hub_bootstrap->server.handle_bootstrap_request(request.pid, move(request.reply_port)); result.is_error())
+        if (auto result = hub_bootstrap->server.handle_bootstrap_request(request.pid, request.audit_token, move(request.reply_port)); result.is_error())
             dbgln("Unable to bootstrap the Hub: {}", result.error());
     };
     hub_arguments.append(ByteString::formatted("--ui-mach-server={}", bootstrap_listener.server_port_name()));

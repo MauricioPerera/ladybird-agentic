@@ -6,9 +6,14 @@
 
 #include <AK/ByteString.h>
 #include <AK/Optional.h>
+#include <AK/ScopeGuard.h>
 #include <LibCore/MachPort.h>
 #include <LibIPC/RustFFI.h>
 #include <LibIPC/TransportBootstrapMach.h>
+#include <Security/Security.h>
+#include <bsm/libbsm.h>
+#include <errno.h>
+#include <unistd.h>
 
 namespace IPC {
 
@@ -45,8 +50,94 @@ ErrorOr<TransportBootstrapMachPorts> bootstrap_transport_from_mach_server(String
     return bootstrap_transport_from_server_port(server_port);
 }
 
+static ErrorOr<SecCodeRef> copy_live_same_user_client_code(audit_token_t const& audit_token)
+{
+    if (audit_token_to_euid(audit_token) != geteuid())
+        return Error::from_string_literal("Mach bootstrap client belongs to another user");
+
+    auto audit_data = CFDataCreate(nullptr, reinterpret_cast<UInt8 const*>(&audit_token), sizeof(audit_token));
+    if (!audit_data)
+        return Error::from_errno(ENOMEM);
+    ScopeGuard release_audit_data = [&] { CFRelease(audit_data); };
+
+    void const* attribute_keys[] = { kSecGuestAttributeAudit };
+    void const* attribute_values[] = { audit_data };
+    auto attributes = CFDictionaryCreate(nullptr, attribute_keys, attribute_values, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!attributes)
+        return Error::from_errno(ENOMEM);
+    ScopeGuard release_attributes = [&] { CFRelease(attributes); };
+
+    SecCodeRef client_code = nullptr;
+    if (SecCodeCopyGuestWithAttributes(nullptr, attributes, kSecCSDefaultFlags, &client_code) != errSecSuccess)
+        return Error::from_string_literal("Mach bootstrap client is not a live code object");
+    return client_code;
+}
+
+static ErrorOr<void> authenticate_on_demand_client(audit_token_t const& audit_token)
+{
+    auto client_code = TRY(copy_live_same_user_client_code(audit_token));
+    ScopeGuard release_client_code = [&] { CFRelease(client_code); };
+
+    SecCodeRef browser_code = nullptr;
+    if (SecCodeCopySelf(kSecCSDefaultFlags, &browser_code) != errSecSuccess)
+        return Error::from_string_literal("Could not identify the browser code object");
+    ScopeGuard release_browser_code = [&] { CFRelease(browser_code); };
+
+    SecStaticCodeRef static_browser_code = nullptr;
+    if (SecCodeCopyStaticCode(browser_code, kSecCSDefaultFlags, &static_browser_code) != errSecSuccess)
+        return Error::from_string_literal("Could not inspect the browser code identity");
+    ScopeGuard release_static_browser_code = [&] { CFRelease(static_browser_code); };
+
+    SecRequirementRef browser_requirement = nullptr;
+    if (SecCodeCopyDesignatedRequirement(static_browser_code, kSecCSDefaultFlags, &browser_requirement) != errSecSuccess)
+        return Error::from_string_literal("The browser has no designated code requirement");
+    ScopeGuard release_browser_requirement = [&] { CFRelease(browser_requirement); };
+
+    // A designated requirement contains the executable's identifier and signing anchor. For ad-hoc local builds it
+    // binds to that exact build instead, so both supported signing modes reject differently signed helper binaries.
+    if (SecCodeCheckValidity(client_code, kSecCSStrictValidate, browser_requirement) != errSecSuccess)
+        return Error::from_string_literal("Mach bootstrap client does not have the browser code identity");
+    return {};
+}
+
+TransportBootstrapMachServer::OnDemandClientAuthenticator authenticate_on_demand_clients_as(Vector<ByteString> trusted_browser_executables)
+{
+    return [trusted_browser_executables = move(trusted_browser_executables)](audit_token_t const& audit_token) -> ErrorOr<void> {
+        auto client_code = TRY(copy_live_same_user_client_code(audit_token));
+        ScopeGuard release_client_code = [&] { CFRelease(client_code); };
+
+        for (auto const& executable : trusted_browser_executables) {
+            auto executable_url = CFURLCreateFromFileSystemRepresentation(nullptr, reinterpret_cast<UInt8 const*>(executable.characters()), executable.length(), false);
+            if (!executable_url)
+                continue;
+            ScopeGuard release_executable_url = [&] { CFRelease(executable_url); };
+
+            SecStaticCodeRef expected_code = nullptr;
+            if (SecStaticCodeCreateWithPath(executable_url, kSecCSDefaultFlags, &expected_code) != errSecSuccess)
+                continue;
+            ScopeGuard release_expected_code = [&] { CFRelease(expected_code); };
+            if (SecStaticCodeCheckValidity(expected_code, kSecCSStrictValidate, nullptr) != errSecSuccess)
+                continue;
+
+            SecRequirementRef expected_requirement = nullptr;
+            if (SecCodeCopyDesignatedRequirement(expected_code, kSecCSDefaultFlags, &expected_requirement) != errSecSuccess)
+                continue;
+            ScopeGuard release_expected_requirement = [&] { CFRelease(expected_requirement); };
+            if (SecCodeCheckValidity(client_code, kSecCSStrictValidate, expected_requirement) == errSecSuccess)
+                return {};
+        }
+        return Error::from_string_literal("Mach bootstrap client does not match a trusted browser executable");
+    };
+}
+
 TransportBootstrapMachServer::TransportBootstrapMachServer()
-    : m_server(FFI::ipc_mach_bootstrap_server_create())
+    : TransportBootstrapMachServer(authenticate_on_demand_client)
+{
+}
+
+TransportBootstrapMachServer::TransportBootstrapMachServer(OnDemandClientAuthenticator authenticator)
+    : m_on_demand_client_authenticator(move(authenticator))
+    , m_server(FFI::ipc_mach_bootstrap_server_create())
 {
 }
 
@@ -60,21 +151,27 @@ void TransportBootstrapMachServer::register_child_transport(pid_t pid, Transport
     FFI::ipc_mach_bootstrap_server_register_child_transport(m_server, pid, ports.receive_right.release(), ports.send_right.release());
 }
 
-void TransportBootstrapMachServer::unregister_child_transport(pid_t pid)
+ErrorOr<TransportBootstrapMachServer::BootstrapRequestResult> TransportBootstrapMachServer::handle_bootstrap_request(pid_t pid, audit_token_t const& audit_token, Core::MachPort reply_port)
 {
-    MutexLocker locker(m_child_registration_mutex);
-    FFI::ipc_mach_bootstrap_server_unregister_child_transport(m_server, pid);
-}
+    if (pid <= 0 || audit_token_to_pid(audit_token) != pid)
+        return Error::from_string_literal("Mach bootstrap pid does not match its audit token");
 
-ErrorOr<TransportBootstrapMachServer::BootstrapRequestResult> TransportBootstrapMachServer::handle_bootstrap_request(pid_t pid, Core::MachPort reply_port)
-{
     Optional<TransportBootstrapMachPorts> child_transport;
+    bool is_registered_child = false;
     {
         MutexLocker locker(m_child_registration_mutex);
         u32 receive_right = MACH_PORT_NULL;
         u32 send_right = MACH_PORT_NULL;
-        if (FFI::ipc_mach_bootstrap_server_take_child_transport(m_server, pid, &receive_right, &send_right))
+        switch (FFI::ipc_mach_bootstrap_server_take_child_transport(m_server, pid, &receive_right, &send_right)) {
+        case FFI::ChildTransportStatus::Received:
             child_transport = adopt_transport_ports(receive_right, send_right);
+            break;
+        case FFI::ChildTransportStatus::Registered:
+            is_registered_child = true;
+            break;
+        case FFI::ChildTransportStatus::NotRegistered:
+            break;
+        }
     }
 
     if (child_transport.has_value()) {
@@ -84,6 +181,13 @@ ErrorOr<TransportBootstrapMachServer::BootstrapRequestResult> TransportBootstrap
             return Core::mach_error_to_error(result);
         return ChildTransportHandled {};
     }
+
+    if (is_registered_child)
+        return Error::from_string_literal("A helper process cannot request an on-demand Mach transport");
+
+    if (!m_on_demand_client_authenticator)
+        return Error::from_string_literal("Mach bootstrap has no on-demand client authenticator");
+    TRY(m_on_demand_client_authenticator(audit_token));
 
     u32 receive_right = MACH_PORT_NULL;
     u32 send_right = MACH_PORT_NULL;
