@@ -1233,6 +1233,8 @@ private:
     FlowRunner& app_flow_runner();
 
     OwnPtr<AppModeServer> m_app_mode_server;
+    HashMap<String, pid_t> m_app_account_processes;
+    Optional<MonotonicTime> m_last_app_account_launch;
     HashMap<String, u64> m_app_service_tabs;
     HashMap<u64, HashMap<u64, ServiceInFlightRequest>> m_app_service_inflight_requests;
     Optional<ByteString> m_app_runtime_descriptor_path;

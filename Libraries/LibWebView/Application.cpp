@@ -151,10 +151,46 @@ namespace WebView {
 
 static constexpr size_t maximum_content_blocker_list_size = 64 * MiB;
 static constexpr size_t maximum_combined_content_blocker_list_size = 256 * MiB;
+static constexpr auto minimum_app_account_launch_interval = AK::Duration::from_seconds(1);
 
 Application* Application::s_the = nullptr;
 
 static constexpr double default_display_refresh_rate = 60.0;
+
+static bool is_app_process_running(pid_t pid)
+{
+    if (pid <= 0)
+        return false;
+#if defined(AK_OS_WINDOWS)
+    auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!handle)
+        return false;
+    DWORD exit_code = 0;
+    bool running = GetExitCodeProcess(handle, &exit_code) && exit_code == STILL_ACTIVE;
+    CloseHandle(handle);
+    return running;
+#else
+    auto result = Core::System::kill(pid, 0);
+    return !result.is_error() || !result.error().is_errno() || result.error().code() != ESRCH;
+#endif
+}
+
+static bool app_runtime_descriptor_is_live(StringView path)
+{
+    auto file = Core::File::open(path, Core::File::OpenMode::Read);
+    if (file.is_error())
+        return false;
+    auto contents = file.value()->read_until_eof();
+    if (contents.is_error())
+        return false;
+    auto json = JsonValue::from_string(contents.value());
+    if (json.is_error() || !json.value().is_object())
+        return false;
+    auto pid = json.value().as_object().get_i64("pid"sv);
+    if (!pid.has_value() || *pid <= 0 || *pid > NumericLimits<pid_t>::max())
+        return false;
+    return is_app_process_running(static_cast<pid_t>(*pid));
+}
 
 static JsonObject build_async_eval_payload(String script, u32 timeout_ms = 10000)
 {
@@ -948,7 +984,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
 
     // Browsers launched by WebDriver are driven directly and must never join an existing browser process. A browser
     // that logs process statistics must not join one either, since that browser would not sample them.
-    bool coordinate_browser_process = !headless_mode.has_value() && !webdriver_browser_endpoint.has_value() && !m_stats_log && !app_manifest.has_value() && should_coordinate_browser_process();
+    bool coordinate_browser_process = !headless_mode.has_value() && !webdriver_browser_endpoint.has_value() && !m_stats_log && should_coordinate_browser_process();
 
     // Synchronous IPC used to forward URLs to an existing browser process requires an event loop.
     if (coordinate_browser_process)
@@ -1085,7 +1121,32 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                 .webmcp_shim_token = webmcp_shim_token(),
                 .mcp_port_provider = [this]() -> Optional<u16> { return this->mcp_port(); },
                 .on_quit_requested = [this]() { quit_for_signal(); },
-                .on_launch_account = [target_flag = canonical_app_target_flag, target_value = canonical_app_target_value](StringView target_account_id) -> ErrorOr<void> {
+                .on_launch_account = [this, target_flag = canonical_app_target_flag, target_value = canonical_app_target_value, app_storage_id = app_manifest->storage_id](StringView target_account_id) -> ErrorOr<void> {
+                    auto target_account = TRY(String::from_utf8(target_account_id));
+                    auto runtime_descriptor_path = LexicalPath::join(
+                        m_instance_data_directory,
+                        "AppRuntime"sv,
+                        ByteString::formatted("{}--{}.json", app_storage_id, target_account_id))
+                                                       .string();
+                    if (app_runtime_descriptor_is_live(runtime_descriptor_path))
+                        return {};
+
+                    Vector<String> exited_accounts;
+                    for (auto const& [account_id, pid] : m_app_account_processes) {
+                        if (!is_app_process_running(pid))
+                            exited_accounts.append(account_id);
+                    }
+                    for (auto const& account_id : exited_accounts)
+                        m_app_account_processes.remove(account_id);
+
+                    if (auto pid = m_app_account_processes.get(target_account); pid.has_value())
+                        return {};
+                    if (m_app_account_processes.size() >= AppAccountRegistry::maximum_account_count)
+                        return Error::from_string_literal("Maximum App Mode account process count reached");
+                    auto now = MonotonicTime::now();
+                    if (m_last_app_account_launch.has_value() && now - *m_last_app_account_launch < minimum_app_account_launch_interval)
+                        return Error::from_string_literal("App Mode account launch rate limit reached");
+
                     auto executable = TRY(Core::System::current_executable_path());
                     Vector<ByteString> arguments;
                     if (!target_flag.is_empty() && !target_value.is_empty()) {
@@ -1094,11 +1155,13 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     }
                     arguments.append("--account"sv);
                     arguments.append(ByteString { target_account_id });
-                    TRY(Core::Process::spawn({
+                    auto process = TRY(Core::Process::spawn({
                         .executable = move(executable),
                         .new_process_group = true,
                         .arguments = arguments,
                     }));
+                    m_app_account_processes.set(move(target_account), process.pid());
+                    m_last_app_account_launch = now;
                     return {};
                 },
                 .on_service_open = [this](StringView service_id, Optional<URL::URL> url, bool activate, bool reuse) -> ErrorOr<AppServiceTabState> {
@@ -1121,14 +1184,14 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         };
                     };
 
-                    if (reuse) {
-                        if (auto existing = find_or_adopt_service_view(*svc); existing.has_value()) {
-                            if (url.has_value())
-                                existing->load_from_browser_ui(target_url);
-                            if (activate && existing->on_activate_tab)
-                                existing->on_activate_tab();
-                            return build_state(*existing);
-                        }
+                    if (auto existing = find_or_adopt_service_view(*svc); existing.has_value()) {
+                        if (!reuse)
+                            return Error::from_string_literal("Service tab is already open; close it before opening a replacement");
+                        if (url.has_value())
+                            existing->load_from_browser_ui(target_url);
+                        if (activate && existing->on_activate_tab)
+                            existing->on_activate_tab();
+                        return build_state(*existing);
                     }
 
                     auto svc_policy = effective_container_mcp_policy(svc->container);
@@ -1137,6 +1200,8 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         : svc_policy.value_or(MCPAccessMode::Full);
                     if (initial_mode == MCPAccessMode::Blocked)
                         return Error::from_string_literal("Service container is blocked by MCP container policy (--mcp-container-policies)");
+                    if (list_allowed_tabs().size() >= mcp_security_policy().max_tabs)
+                        return Error::from_string_literal("Maximum concurrent MCP tabs limit reached (--mcp-max-tabs)");
                     auto view = open_automation_view(activate ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, initial_mode, svc->container);
                     if (!view.has_value() || view->is_private() == IsPrivate::Yes)
                         return Error::from_string_literal("UI unavailable to open service tab");
@@ -1191,7 +1256,6 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     auto view = find_mapped_service_view(*svc);
                     if (!view.has_value())
                         return false;
-                    m_app_service_tabs.remove(service_id);
                     view->force_close();
                     return true;
                 },
@@ -1397,6 +1461,10 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     if (!view.has_value()) {
                         if (!open_if_closed) {
                             on_done({}, "Service tab is not open"_string);
+                            return;
+                        }
+                        if (list_allowed_tabs().size() >= mcp_security_policy().max_tabs) {
+                            on_done({}, "Maximum concurrent MCP tabs limit reached (--mcp-max-tabs)"_string);
                             return;
                         }
                         view = open_automation_view(activate ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, MCPAccessMode::Full, svc->container);

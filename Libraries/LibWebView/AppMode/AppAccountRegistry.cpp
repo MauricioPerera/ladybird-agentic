@@ -17,7 +17,31 @@
 #include <LibWebView/AppMode/AppAccountRegistry.h>
 #include <LibWebView/AppMode/AppManifest.h>
 
+#if defined(AK_OS_WINDOWS)
+#    include <AK/Windows.h>
+#else
+#    include <errno.h>
+#    include <sys/file.h>
+#endif
+
 namespace WebView {
+
+static ErrorOr<NonnullOwnPtr<Core::File>> lock_account_registry(ByteString const& registry_path)
+{
+    auto lock_path = ByteString::formatted("{}.lock", registry_path);
+    auto lock_file = TRY(Core::File::open(lock_path, Core::File::OpenMode::ReadWrite | Core::File::OpenMode::NoFollow, 0600));
+#if defined(AK_OS_WINDOWS)
+    OVERLAPPED overlapped {};
+    if (!LockFileEx(to_handle(lock_file->fd()), LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &overlapped))
+        return Error::from_windows_error();
+#else
+    while (flock(lock_file->fd(), LOCK_EX) < 0) {
+        if (errno != EINTR)
+            return Error::from_errno(errno);
+    }
+#endif
+    return lock_file;
+}
 
 String AppAccountRegistry::default_label_for_account(StringView account_id)
 {
@@ -108,6 +132,10 @@ ErrorOr<AppAccountRecord> AppAccountRegistry::upsert(
     if (!AppManifest::is_valid_app_id(account_id))
         return Error::from_string_literal("Account id must start with [a-z0-9] and contain only [a-z0-9_-] (1..64 chars)");
 
+    auto parent_dir = LexicalPath { registry_path }.parent();
+    TRY(Core::Directory::create(parent_dir, Core::Directory::CreateDirectories::Yes, 0700));
+    auto registry_lock = TRY(lock_account_registry(registry_path));
+
     auto now_ms = UnixDateTime::now().milliseconds_since_epoch();
     auto existing_records = TRY(list(registry_path));
     auto profile_name = AppManifest::profile_name_for_account(app_id, account_id);
@@ -132,6 +160,9 @@ ErrorOr<AppAccountRecord> AppAccountRegistry::upsert(
     }
 
     if (!result.has_value()) {
+        if (existing_records.size() >= maximum_account_count)
+            return Error::from_string_literal("Maximum App Mode account count reached");
+
         String resolved_label = default_label_for_account(account_id);
         if (label.has_value() && !label->trim_whitespace().is_empty()) {
             auto trimmed = label->trim_whitespace();
@@ -149,9 +180,6 @@ ErrorOr<AppAccountRecord> AppAccountRegistry::upsert(
         existing_records.append(created);
         result = move(created);
     }
-
-    auto parent_dir = LexicalPath { registry_path }.parent();
-    TRY(Core::Directory::create(parent_dir, Core::Directory::CreateDirectories::Yes, 0700));
 
     JsonArray accounts_json;
     for (auto const& record : existing_records) {

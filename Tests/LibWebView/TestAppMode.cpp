@@ -16,6 +16,7 @@
 #include <LibTest/TemporaryDirectory.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
+#include <LibWebView/AppMode/AppAccountRegistry.h>
 #include <LibWebView/AppMode/AppManifest.h>
 #include <LibWebView/AppMode/AppModeServer.h>
 #include <LibWebView/Automation/FlowStore.h>
@@ -480,6 +481,15 @@ TEST_CASE(app_mode_accounts_registry_and_ipc)
     EXPECT_EQ(launch_resp.status_code, 200);
     EXPECT(launched_account.has_value());
     EXPECT_EQ(*launched_account, "trabajo"_string);
+
+    for (size_t index = 1; index < WebView::AppAccountRegistry::maximum_account_count; ++index) {
+        auto account_id = ByteString::formatted("account-{}", index);
+        TRY_OR_FAIL(WebView::AppAccountRegistry::upsert(registry_path, "acct-test"sv, account_id, {}, false));
+    }
+    auto account_overflow = WebView::AppAccountRegistry::upsert(registry_path, "acct-test"sv, "one-too-many"sv, {}, false);
+    EXPECT(account_overflow.is_error());
+    auto existing_account_update = TRY_OR_FAIL(WebView::AppAccountRegistry::upsert(registry_path, "acct-test"sv, "trabajo"sv, "Trabajo Updated"sv, false));
+    EXPECT_EQ(existing_account_update.label, "Trabajo Updated"_string);
 }
 
 TEST_CASE(app_mode_bridge_injects_webmcp_shim_when_enabled)
