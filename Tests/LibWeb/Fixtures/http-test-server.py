@@ -1032,6 +1032,7 @@ def _setup_tls_test_servers(http_port, ca_cert_output):
         scenarios[name] = (leaf, leaf_key)
         return intermediate, intermediate_key
 
+    complete_chain_intermediate, _ = add_scenario("complete_chain", "complete-chain.localhost", None, "dead")
     add_scenario("good_der", "good-der.localhost", "intermediate-der.der", "der")
     add_scenario("good_pkcs7", "good-pkcs7.localhost", "intermediate-pkcs7.p7c", "pkcs7")
     add_scenario("dead", "dead.localhost", None, "dead")
@@ -1140,12 +1141,13 @@ def _setup_tls_test_servers(http_port, ca_cert_output):
     config = {}
     wpt_ssl_context = None
     for name, (leaf, leaf_key) in scenarios.items():
-        # The cert file holds *only* the leaf — so, each HTTPS host presents a broken chain (the intermediate is omitted
-        # and must be fetched via AIA).
+        # Only the control serves its intermediate. The other AIA scenarios require issuer fetching.
         cert_path = os.path.join(scratch, f"{name}.crt")
         key_path = os.path.join(scratch, f"{name}.key")
         with open(cert_path, "wb") as f:
             f.write(leaf.public_bytes(Encoding.PEM))
+            if name == "complete_chain":
+                f.write(complete_chain_intermediate.public_bytes(Encoding.PEM))
         with open(key_path, "wb") as f:
             f.write(leaf_key.private_bytes(Encoding.PEM, PrivateFormat.TraditionalOpenSSL, NoEncryption()))
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

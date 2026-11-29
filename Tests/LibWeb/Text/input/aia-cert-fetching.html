@@ -1,8 +1,7 @@
 <!doctype html>
 <script src="./include.js"></script>
 <script>
-    // Exercises AIA fetching end-to-end: The fixture's HTTPS hosts present a broken chain (leaf only), and
-    // RequestServer must fetch the missing intermediate from the leaf's caIssuers URL to complete verification.
+    // RequestServer refuses AIA issuer URLs on loopback. A host serving the complete chain still validates.
     asyncTest(async done => {
         const base = httpTestServer().baseURL;
 
@@ -15,7 +14,7 @@
             return;
         }
 
-        if (!config.good_der) {
+        if (!config.complete_chain || !config.good_der) {
             println(
                 "FAIL - AIA test HTTPS servers unavailable (is the 'cryptography' package installed for the test runner's python?)"
             );
@@ -32,17 +31,19 @@
             }
         }
 
+        const completeChain = await loads(config.complete_chain);
         const goodDer = await loads(config.good_der);
         const goodPkcs7 = await loads(config.good_pkcs7);
         const dead = await loads(config.dead);
         const untrusted = await loads(config.untrusted);
         const [dedupA, dedupB] = await Promise.all([loads(config.dedup_a), loads(config.dedup_b)]);
 
-        println("DER intermediate via AIA: " + goodDer);
-        println("PKCS#7 intermediate via AIA: " + goodPkcs7);
+        println("server-provided intermediate: " + completeChain);
+        println("DER intermediate at a loopback AIA URL: " + goodDer);
+        println("PKCS#7 intermediate at a loopback AIA URL: " + goodPkcs7);
         println("dead AIA URL: " + dead);
         println("untrusted intermediate (must not validate): " + untrusted);
-        println("both hosts sharing an intermediate: " + dedupA + ", " + dedupB);
+        println("both hosts sharing a loopback AIA URL: " + dedupA + ", " + dedupB);
         done();
     });
 </script>
