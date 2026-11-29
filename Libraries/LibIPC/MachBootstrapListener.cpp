@@ -13,13 +13,23 @@ namespace IPC {
 MachBootstrapListener::MachBootstrapListener(ByteString server_port_name)
     : m_server_port_name(move(server_port_name))
 {
-    auto handle_request = [](void* listener, i32 pid, u32 task_name_port, u32 reply_port) {
+    auto handle_request = [](void* listener, i32 pid, ReadonlySpan<u32> audit_token_values, u32 task_name_port, u32 reply_port) {
         auto& self = *static_cast<MachBootstrapListener*>(listener);
         VERIFY(self.on_bootstrap_request);
+        auto task_name_right = Core::MachPort::adopt_right(task_name_port, Core::MachPort::PortRight::Send);
+        auto reply_right = Core::MachPort::adopt_right(reply_port, Core::MachPort::PortRight::SendOnce);
+        if (audit_token_values.size() != sizeof(audit_token_t) / sizeof(u32)) {
+            dbgln("Mach bootstrap listener received an invalid audit token");
+            return;
+        }
+        audit_token_t audit_token {};
+        for (size_t index = 0; index < audit_token_values.size(); ++index)
+            audit_token.val[index] = audit_token_values[index];
         self.on_bootstrap_request({
             .pid = pid,
-            .task_name_port = Core::MachPort::adopt_right(task_name_port, Core::MachPort::PortRight::Send),
-            .reply_port = Core::MachPort::adopt_right(reply_port, Core::MachPort::PortRight::SendOnce),
+            .audit_token = audit_token,
+            .task_name_port = move(task_name_right),
+            .reply_port = move(reply_right),
         });
     };
     m_listener = FFI::ipc_mach_bootstrap_listener_create(m_server_port_name.bytes(), this, handle_request);

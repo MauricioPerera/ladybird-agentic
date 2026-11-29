@@ -1591,7 +1591,7 @@ void Application::create_mach_port_server([[maybe_unused]] ByteString const& pro
     set_mach_server_name(m_mach_port_server->server_port_name());
 
     m_mach_port_server->on_bootstrap_request = [this](IPC::MachBootstrapListener::BootstrapRequest request) {
-        auto result = m_transport_bootstrap_server.handle_bootstrap_request(request.pid, move(request.reply_port));
+        auto result = m_transport_bootstrap_server.handle_bootstrap_request(request.pid, request.audit_token, move(request.reply_port));
         if (result.is_error()) {
             dbgln("Unable to bootstrap helper process {}: {}", request.pid, result.error());
             return;
@@ -3698,12 +3698,6 @@ Optional<Process&> Application::find_process(pid_t pid)
 
 void Application::process_did_exit(Process&& process, Optional<int>)
 {
-#if defined(AK_OS_MACOS)
-    // A helper that exits before it fetches its transport leaves its ports registered. Holding them would keep the
-    // other end of the transport from noticing that the helper is gone.
-    m_transport_bootstrap_server.unregister_child_transport(process.pid());
-#endif
-
     if (m_event_loop->was_exit_requested())
         return;
 

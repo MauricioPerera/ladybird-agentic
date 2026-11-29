@@ -1427,6 +1427,8 @@ fn read_port_descriptor(bytes: &[u8], offset: usize) -> Option<(PortName, u32)> 
 /// A request for the ports of a transport, from the process the audit trailer names.
 pub struct BootstrapRequest {
     pub pid: i32,
+    /// The kernel-authenticated identity of the sender.
+    pub audit_token: [u32; 8],
     pub task_name_port: MachPort,
     /// The send-once right to answer through, which a request need not have.
     pub reply_port: Option<MachPort>,
@@ -1444,7 +1446,7 @@ pub fn receive_bootstrap_request(server_port: &MachPort) -> Result<ReceivedBoots
     // NB: As <mach/message.h> lays out mach_msg_audit_trailer_t, and numbers its elements.
     const AUDIT_TRAILER_SIZE: usize = 52;
     const MACH_RCV_TRAILER_AUDIT: i32 = 3;
-    const PID_OFFSET_IN_AUDIT_TRAILER: usize = 20 + 5 * size_of::<u32>();
+    const AUDIT_TOKEN_OFFSET_IN_TRAILER: usize = 20;
     const MACH_RCV_INTERRUPTED: KernReturn = 0x1000_4005;
 
     let mut buffer = MessageBuffer::new(BOOTSTRAP_REQUEST_SIZE + AUDIT_TRAILER_SIZE);
@@ -1492,13 +1494,21 @@ pub fn receive_bootstrap_request(server_port: &MachPort) -> Result<ReceivedBoots
     }
 
     // NB: The audit trailer follows the message, so its position is only known for a well-formed request.
-    let pid = read_u32(bytes, BOOTSTRAP_REQUEST_SIZE + PID_OFFSET_IN_AUDIT_TRAILER).unwrap_or(0) as i32;
+    let audit_token = std::array::from_fn(|index| {
+        read_u32(
+            bytes,
+            BOOTSTRAP_REQUEST_SIZE + AUDIT_TOKEN_OFFSET_IN_TRAILER + index * size_of::<u32>(),
+        )
+        .unwrap_or(0)
+    });
+    let pid = audit_token[5] as i32;
     let task_name_port = read_u32(bytes, descriptor_offset).unwrap_or(MACH_PORT_NULL);
     write_u32(bytes, descriptor_offset, MACH_PORT_NULL);
     write_u32(bytes, 8, MACH_PORT_NULL);
     drop(resources);
     Ok(ReceivedBootstrapRequest::Request(BootstrapRequest {
         pid,
+        audit_token,
         task_name_port: MachPort::adopt(task_name_port, PortRight::Send),
         reply_port: (reply_port != MACH_PORT_NULL).then(|| MachPort::adopt(reply_port, PortRight::SendOnce)),
     }))

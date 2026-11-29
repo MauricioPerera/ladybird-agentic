@@ -11,6 +11,7 @@
 #include <AK/String.h>
 #include <AK/kmalloc.h>
 #include <LibCore/MachPort.h>
+#include <LibIPC/MachBootstrapMessages.h>
 
 #if !defined(AK_OS_MACH)
 #    error "MachBootstrapListener is only available on Mach kernel-based OS's"
@@ -40,6 +41,7 @@ public:
 
     struct BootstrapRequest {
         pid_t pid { -1 };
+        audit_token_t audit_token {};
         Core::MachPort task_name_port;
         Core::MachPort reply_port;
     };
