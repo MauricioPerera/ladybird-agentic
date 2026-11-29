@@ -79,6 +79,36 @@ static ErrorOr<FlowLocator> interpolate_locator(FlowLocator const& locator, Hash
     return out;
 }
 
+static JsonValue interpolate_json_value(JsonValue const& value, HashMap<String, String> const& vars)
+{
+    if (value.is_string())
+        return JsonValue { interpolate_flow_variables(value.as_string(), vars) };
+    if (value.is_array()) {
+        JsonArray arr;
+        arr.ensure_capacity(value.as_array().size());
+        for (auto const& item : value.as_array().values())
+            arr.must_append(interpolate_json_value(item, vars));
+        return JsonValue { move(arr) };
+    }
+    if (value.is_object()) {
+        JsonObject obj;
+        value.as_object().for_each_member([&](String const& k, JsonValue const& v) {
+            obj.set(k, interpolate_json_value(v, vars));
+        });
+        return JsonValue { move(obj) };
+    }
+    return value;
+}
+
+static JsonObject interpolate_json_object(JsonObject const& obj, HashMap<String, String> const& vars)
+{
+    JsonObject out;
+    obj.for_each_member([&](String const& k, JsonValue const& v) {
+        out.set(k, interpolate_json_value(v, vars));
+    });
+    return out;
+}
+
 static String generate_run_id()
 {
     return MUST(String::formatted("run-{}-{}", UnixDateTime::now().milliseconds_since_epoch(), get_random<u32>()));
@@ -902,9 +932,194 @@ void FlowRunner::run_next_step(String const& run_id)
             auto parsed = JsonValue::from_string(result.text);
             if (parsed.is_error())
                 weak_self->complete_current_step(run_id, idx, JsonValue { result.text });
+            else {
+                auto val = parsed.release_value();
+                if (val.is_object()) {
+                    if (auto art_id = val.as_object().get_string("artifact_id"sv); art_id.has_value() && !art_id->is_empty())
+                        active_run.last_artifact_id = *art_id;
+                }
+                weak_self->complete_current_step(run_id, idx, move(val));
+            }
+        });
+        return;
+    }
+
+    case FlowStep::Action::CallPageTool: {
+        if (!step.tool_name.has_value() || step.tool_name->is_empty()) {
+            fail_run(run_id, "Step 'call_page_tool' requires 'tool_name'"_string);
+            return;
+        }
+        if (uses_tainted_var(*step.tool_name, run.tainted_runtime_vars)) {
+            fail_run(run_id, "Refusing to interpolate untrusted page-extracted variable into call_page_tool tool_name"_string);
+            return;
+        }
+        auto resolved_tool_name = interpolate_flow_variables(*step.tool_name, run.runtime_vars);
+        auto resolved_args = step.arguments.has_value()
+            ? interpolate_json_object(*step.arguments, run.runtime_vars)
+            : JsonObject {};
+
+        m_application.call_page_tool(run.tab_id, move(resolved_tool_name), move(resolved_args), step.confirm_consequential, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx](MCP::ToolCallResult result) {
+            if (!weak_self)
+                return;
+            auto active = weak_self->m_active_runs.get(run_id);
+            if (!active.has_value())
+                return;
+            auto& active_run = *active.value();
+            if (active_run.finished || active_run.step_index != idx)
+                return;
+            if (result.is_error) {
+                weak_self->fail_run(run_id, result.text.is_empty() ? "call_page_tool failed"_string : result.text);
+                return;
+            }
+            auto parsed = JsonValue::from_string(result.text);
+            if (parsed.is_error())
+                weak_self->complete_current_step(run_id, idx, JsonValue { result.text });
             else
                 weak_self->complete_current_step(run_id, idx, parsed.release_value());
         });
+        return;
+    }
+
+    case FlowStep::Action::CaptureTabArtifact: {
+        auto kind = step.kind.value_or("markdown"_string);
+        if (uses_tainted_var(kind, run.tainted_runtime_vars)) {
+            fail_run(run_id, "Refusing to interpolate untrusted variable into capture_tab_artifact kind"_string);
+            return;
+        }
+        if (step.tool_name.has_value() && uses_tainted_var(*step.tool_name, run.tainted_runtime_vars)) {
+            fail_run(run_id, "Refusing to interpolate untrusted variable into capture_tab_artifact tool_name"_string);
+            return;
+        }
+        auto resolved_kind = interpolate_flow_variables(kind, run.runtime_vars);
+        Optional<String> resolved_label;
+        if (step.label.has_value())
+            resolved_label = interpolate_flow_variables(*step.label, run.runtime_vars);
+        Optional<String> resolved_root;
+        if (step.root_selector.has_value())
+            resolved_root = interpolate_flow_variables(*step.root_selector, run.runtime_vars);
+        Optional<String> resolved_tool;
+        if (step.tool_name.has_value())
+            resolved_tool = interpolate_flow_variables(*step.tool_name, run.runtime_vars);
+        auto resolved_args = step.arguments.has_value()
+            ? interpolate_json_object(*step.arguments, run.runtime_vars)
+            : JsonObject {};
+        auto max_chars = step.max_chars.value_or(resolved_kind == "text"sv ? 200000uz : 40000uz);
+
+        m_application.capture_tab_artifact(run.tab_id, move(resolved_kind), move(resolved_label), move(resolved_root), step.main_content_only, step.include_links, max_chars, move(resolved_tool), move(resolved_args), step.redact_media, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx](MCP::ToolCallResult result) {
+            if (!weak_self)
+                return;
+            auto active = weak_self->m_active_runs.get(run_id);
+            if (!active.has_value())
+                return;
+            auto& active_run = *active.value();
+            if (active_run.finished || active_run.step_index != idx)
+                return;
+            if (result.is_error || result.text.is_empty()) {
+                weak_self->fail_run(run_id, result.text.is_empty() ? "Tab artifact capture failed"_string : result.text);
+                return;
+            }
+            auto parsed = JsonValue::from_string(result.text);
+            if (parsed.is_error()) {
+                weak_self->complete_current_step(run_id, idx, JsonValue { result.text });
+            } else {
+                auto val = parsed.release_value();
+                if (val.is_object()) {
+                    if (auto art_id = val.as_object().get_string("artifact_id"sv); art_id.has_value() && !art_id->is_empty())
+                        active_run.last_artifact_id = *art_id;
+                }
+                weak_self->complete_current_step(run_id, idx, move(val));
+            }
+        });
+        return;
+    }
+
+    case FlowStep::Action::OpenArtifactPreview: {
+        Optional<String> resolved_artifact_id;
+        if (step.artifact_id.has_value()) {
+            if (uses_tainted_var(*step.artifact_id, run.tainted_runtime_vars)) {
+                fail_run(run_id, "Refusing to interpolate untrusted page-extracted variable into open_artifact_preview artifact_id"_string);
+                return;
+            }
+            resolved_artifact_id = interpolate_flow_variables(*step.artifact_id, run.runtime_vars);
+        } else {
+            resolved_artifact_id = run.last_artifact_id;
+        }
+        if (!resolved_artifact_id.has_value() || resolved_artifact_id->is_empty()) {
+            fail_run(run_id, "Step 'open_artifact_preview' requires 'artifact_id' or a prior artifact capture step"_string);
+            return;
+        }
+        m_application.open_artifact_preview(move(*resolved_artifact_id), step.activate, step.wait_for_load, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx](MCP::ToolCallResult result) {
+            if (!weak_self)
+                return;
+            auto active = weak_self->m_active_runs.get(run_id);
+            if (!active.has_value())
+                return;
+            auto& active_run = *active.value();
+            if (active_run.finished || active_run.step_index != idx)
+                return;
+            if (result.is_error) {
+                weak_self->fail_run(run_id, result.text.is_empty() ? "open_artifact_preview failed"_string : result.text);
+                return;
+            }
+            auto parsed = JsonValue::from_string(result.text);
+            if (parsed.is_error())
+                weak_self->complete_current_step(run_id, idx, JsonValue { result.text });
+            else
+                weak_self->complete_current_step(run_id, idx, parsed.release_value());
+        });
+        return;
+    }
+
+    case FlowStep::Action::LoginWithCredential: {
+        if (!step.credential_id.has_value() || step.credential_id->is_empty()) {
+            fail_run(run_id, "Step 'login_with_credential' requires 'credential_id'"_string);
+            return;
+        }
+        if (uses_tainted_var(*step.credential_id, run.tainted_runtime_vars)
+            || (step.username_selector.has_value() && uses_tainted_var(*step.username_selector, run.tainted_runtime_vars))
+            || (step.password_selector.has_value() && uses_tainted_var(*step.password_selector, run.tainted_runtime_vars))
+            || (step.totp_selector.has_value() && uses_tainted_var(*step.totp_selector, run.tainted_runtime_vars))
+            || (step.submit_selector.has_value() && uses_tainted_var(*step.submit_selector, run.tainted_runtime_vars))) {
+            fail_run(run_id, "Refusing to interpolate untrusted page-extracted variable into login_with_credential"_string);
+            return;
+        }
+        auto resolved_cred_id = interpolate_flow_variables(*step.credential_id, run.runtime_vars);
+        auto interp_opt = [&](Optional<String> const& s) -> Optional<String> {
+            if (!s.has_value())
+                return {};
+            return interpolate_flow_variables(*s, run.runtime_vars);
+        };
+        m_application.login_with_credential_tool(
+            run.tab_id,
+            move(resolved_cred_id),
+            {},
+            interp_opt(step.username_selector),
+            {},
+            interp_opt(step.password_selector),
+            {},
+            interp_opt(step.totp_selector),
+            {},
+            interp_opt(step.submit_selector),
+            step.wait_for_load,
+            [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx](MCP::ToolCallResult result) {
+                if (!weak_self)
+                    return;
+                auto active = weak_self->m_active_runs.get(run_id);
+                if (!active.has_value())
+                    return;
+                auto& active_run = *active.value();
+                if (active_run.finished || active_run.step_index != idx)
+                    return;
+                if (result.is_error) {
+                    weak_self->fail_run(run_id, result.text.is_empty() ? "login_with_credential failed"_string : result.text);
+                    return;
+                }
+                auto parsed = JsonValue::from_string(result.text);
+                if (parsed.is_error())
+                    weak_self->complete_current_step(run_id, idx, JsonValue { result.text });
+                else
+                    weak_self->complete_current_step(run_id, idx, parsed.release_value());
+            });
         return;
     }
     }
@@ -1191,7 +1406,11 @@ void FlowRunner::complete_current_step(String const& run_id, size_t step_index, 
                 || step_def.action == FlowStep::Action::Screenshot
                 || step_def.action == FlowStep::Action::UploadFile
                 || step_def.action == FlowStep::Action::WaitForDownload
-                || step_def.action == FlowStep::Action::CaptureDownloadArtifact)
+                || step_def.action == FlowStep::Action::CaptureDownloadArtifact
+                || step_def.action == FlowStep::Action::CallPageTool
+                || step_def.action == FlowStep::Action::CaptureTabArtifact
+                || step_def.action == FlowStep::Action::OpenArtifactPreview
+                || step_def.action == FlowStep::Action::LoginWithCredential)
             && step_def.save_as.has_value())) {
         auto key = step_def.save_as.value_or("extracted"_string);
         run.record.outputs.set(key, step_res.output);
@@ -1203,12 +1422,15 @@ void FlowRunner::complete_current_step(String const& run_id, size_t step_index, 
             if (step_def.action == FlowStep::Action::WaitForDownload) {
                 if (auto dl_id = step_res.output.as_object().get_integer<u64>("download_id"sv); dl_id.has_value())
                     run.runtime_vars.set(key, String::number(*dl_id));
-            } else if (step_def.action == FlowStep::Action::CaptureDownloadArtifact) {
+            } else if (step_def.action == FlowStep::Action::CaptureDownloadArtifact || step_def.action == FlowStep::Action::CaptureTabArtifact) {
                 if (auto art_id = step_res.output.as_object().get_string("artifact_id"sv); art_id.has_value())
                     run.runtime_vars.set(key, *art_id);
+            } else if (step_def.action == FlowStep::Action::OpenArtifactPreview) {
+                if (auto preview_url = step_res.output.as_object().get_string("preview_url"sv); preview_url.has_value())
+                    run.runtime_vars.set(key, *preview_url);
             }
         }
-        if (step_def.action == FlowStep::Action::Extract || step_def.action == FlowStep::Action::Eval)
+        if (step_def.action == FlowStep::Action::Extract || step_def.action == FlowStep::Action::Eval || step_def.action == FlowStep::Action::CallPageTool)
             run.tainted_runtime_vars.set(key);
     }
 

@@ -393,3 +393,80 @@ TEST_CASE(download_flow_steps_roundtrip)
     EXPECT_EQ(reparsed.steps[1].action, WebView::FlowStep::Action::CaptureDownloadArtifact);
     EXPECT_EQ(reparsed.steps[1].download_id.value_or(String {}), "{{dl}}"sv);
 }
+
+TEST_CASE(flow_definition_wave1_actions_and_validation)
+{
+    auto json = MUST(JsonValue::from_string(R"JSON({
+        "id": "wave1-actions-flow",
+        "name": "Wave 1 Actions Flow",
+        "steps": [
+            { "action": "login_with_credential", "credential_id": "cred-{{env}}", "wait_for_load": true },
+            { "action": "call_page_tool", "tool_name": "fetchReport", "arguments": { "month": "{{m}}" }, "confirm_consequential": true, "save_as": "report" },
+            { "action": "capture_tab_artifact", "kind": "markdown", "root_selector": "main.article", "label": "rows.md", "save_as": "art" },
+            { "action": "open_artifact_preview", "artifact_id": "{{art}}", "activate": false, "wait_for_load": true }
+        ]
+    })JSON"sv));
+
+    auto parsed = MUST(WebView::parse_flow_definition(json));
+    EXPECT_EQ(parsed.steps.size(), 4u);
+    EXPECT_EQ(parsed.steps[0].action, WebView::FlowStep::Action::LoginWithCredential);
+    EXPECT_EQ(parsed.steps[0].credential_id.value_or(String {}), "cred-{{env}}"sv);
+    EXPECT_EQ(parsed.steps[0].wait_for_load, true);
+
+    EXPECT_EQ(parsed.steps[1].action, WebView::FlowStep::Action::CallPageTool);
+    EXPECT_EQ(parsed.steps[1].tool_name.value_or(String {}), "fetchReport"sv);
+    EXPECT(parsed.steps[1].arguments.has_value());
+    EXPECT_EQ(parsed.steps[1].confirm_consequential, true);
+    EXPECT_EQ(parsed.steps[1].save_as.value_or(String {}), "report"sv);
+
+    EXPECT_EQ(parsed.steps[2].action, WebView::FlowStep::Action::CaptureTabArtifact);
+    EXPECT_EQ(parsed.steps[2].kind.value_or(String {}), "markdown"sv);
+    EXPECT_EQ(parsed.steps[2].root_selector.value_or(String {}), "main.article"sv);
+    EXPECT_EQ(parsed.steps[2].label.value_or(String {}), "rows.md"sv);
+    EXPECT_EQ(parsed.steps[2].save_as.value_or(String {}), "art"sv);
+
+    EXPECT_EQ(parsed.steps[3].action, WebView::FlowStep::Action::OpenArtifactPreview);
+    EXPECT_EQ(parsed.steps[3].artifact_id.value_or(String {}), "{{art}}"sv);
+    EXPECT_EQ(parsed.steps[3].activate, false);
+    EXPECT_EQ(parsed.steps[3].wait_for_load, true);
+
+    auto serialized = WebView::serialize_flow_definition(parsed);
+    auto reparsed = MUST(WebView::parse_flow_definition(JsonValue { move(serialized) }));
+    EXPECT_EQ(reparsed.steps.size(), 4u);
+    EXPECT_EQ(reparsed.steps[0].action, WebView::FlowStep::Action::LoginWithCredential);
+    EXPECT_EQ(reparsed.steps[1].action, WebView::FlowStep::Action::CallPageTool);
+    EXPECT(reparsed.steps[1].arguments.has_value());
+    EXPECT_EQ(reparsed.steps[2].action, WebView::FlowStep::Action::CaptureTabArtifact);
+    EXPECT_EQ(reparsed.steps[2].kind.value_or(String {}), "markdown"sv);
+    EXPECT_EQ(reparsed.steps[3].action, WebView::FlowStep::Action::OpenArtifactPreview);
+    EXPECT_EQ(reparsed.steps[3].activate, false);
+
+    // Missing or invalid required fields must fail validation; open_artifact_preview may omit artifact_id to chain from last_artifact_id
+    EXPECT(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
+        "id": "bad-login",
+        "name": "Bad Login",
+        "steps": [{ "action": "login_with_credential" }]
+    })JSON"sv))).is_error());
+    EXPECT(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
+        "id": "bad-pagetool",
+        "name": "Bad PageTool",
+        "steps": [{ "action": "call_page_tool" }]
+    })JSON"sv))).is_error());
+    EXPECT(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
+        "id": "bad-capture",
+        "name": "Bad Capture",
+        "steps": [{ "action": "capture_tab_artifact", "kind": "invalid_kind" }]
+    })JSON"sv))).is_error());
+    EXPECT(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
+        "id": "bad-capture-webmcp",
+        "name": "Bad Capture WebMCP",
+        "steps": [{ "action": "capture_tab_artifact", "kind": "webmcp_tool" }]
+    })JSON"sv))).is_error());
+    auto chained_preview = MUST(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
+        "id": "chained-preview",
+        "name": "Chained Preview",
+        "steps": [{ "action": "open_artifact_preview" }]
+    })JSON"sv))));
+    EXPECT_EQ(chained_preview.steps[0].action, WebView::FlowStep::Action::OpenArtifactPreview);
+    EXPECT(!chained_preview.steps[0].artifact_id.has_value());
+}

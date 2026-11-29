@@ -123,6 +123,7 @@ class WEBVIEW_API Application
     : public DevTools::DevToolsDelegate
     , public MCP::MCPDelegate {
     AK_MAKE_NONCOPYABLE(Application);
+    friend class FlowRunner;
 
 public:
     AK_ALLOC_WITH_KMALLOC;
@@ -476,7 +477,8 @@ public:
     void did_close_mcp_view(u64 view_id);
     void record_mcp_console_output(u64 view_id, ConsoleOutput const&);
     void record_mcp_network_request_started(u64 view_id, u64 request_id, URL::URL const&, ByteString const& method, Optional<String> const& initiator_type);
-    void record_mcp_network_response_headers(u64 view_id, u64 request_id, u32 status_code, Optional<String> const& reason_phrase);
+    void record_mcp_network_response_headers(u64 view_id, u64 request_id, u32 status_code, Optional<String> const& reason_phrase, Optional<String> const& content_type = {});
+    void record_mcp_network_response_body(u64 view_id, u64 request_id, ReadonlyBytes data);
     void record_mcp_network_request_finished(u64 view_id, u64 request_id, u64 body_size, Optional<Requests::NetworkError> const&);
     bool has_app_mode_server() const { return m_app_mode_server != nullptr; }
     bool is_offline_app_mode_navigation_blocked(URL::URL const& active_doc_url, URL::Origin const& initiator_origin, URL::URL const& target_url) const;
@@ -787,7 +789,7 @@ private:
     virtual void find_elements(u64 tab_id, String selector, String strategy, MCP::OnToolCallComplete) override;
     virtual void click_element(u64 tab_id, Optional<String> ref, Optional<String> selector, Optional<String> element_id, String strategy, Optional<i32> x, Optional<i32> y, String button, u32 click_count, Vector<String> modifiers, MCP::OnToolCallComplete) override;
     virtual void type_text(u64 tab_id, Optional<String> ref, Optional<String> selector, Optional<String> element_id, String text, bool clear_first, String strategy, bool use_keyboard, MCP::OnToolCallComplete) override;
-    virtual void get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, MCP::OnToolCallComplete) override;
+    virtual void get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, bool diff, MCP::OnToolCallComplete) override;
     virtual void get_page_markdown(u64 tab_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, MCP::OnToolCallComplete) override;
     virtual void press_key(u64 tab_id, String key, Optional<String> ref, Optional<String> selector, Vector<String> modifiers, MCP::OnToolCallComplete) override;
     virtual void scroll_page(u64 tab_id, String direction, i32 amount, Optional<String> ref, Optional<String> selector, MCP::OnToolCallComplete) override;
@@ -802,6 +804,7 @@ private:
     virtual void wait_for_notification(Optional<u64> tab_id, Optional<String> origin, Optional<String> title_contains, Optional<String> body_contains, Optional<String> event_type, u32 timeout_ms, MCP::OnToolCallComplete) override;
     virtual void get_console_logs(u64 tab_id, size_t limit, bool clear, MCP::OnToolCallComplete) override;
     virtual void get_network_requests(u64 tab_id, size_t limit, bool clear, bool only_errors, MCP::OnToolCallComplete) override;
+    virtual void capture_network_response(u64 tab_id, Optional<u64> request_id, Optional<String> url_contains, Optional<String> method, Optional<String> label, bool only_2xx, MCP::OnToolCallComplete) override;
     virtual void add_network_rule(u64 tab_id, JsonObject rule_args, MCP::OnToolCallComplete) override;
     virtual void list_network_rules(u64 tab_id, MCP::OnToolCallComplete) override;
     virtual void clear_network_rules(u64 tab_id, Optional<String> rule_id, MCP::OnToolCallComplete) override;
@@ -843,7 +846,7 @@ private:
     virtual void capture_download_artifact(u64 download_id, Optional<String> label, MCP::OnToolCallComplete) override;
     virtual void manage_download(u64 download_id, String action, MCP::OnToolCallComplete) override;
     virtual MCP::ArtifactReadResult read_tab_artifact(StringView artifact_id) override;
-    virtual MCP::ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes) override;
+    virtual MCP::ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source) override;
     virtual void open_artifact_preview(String artifact_id, bool activate, bool wait_for_load, MCP::OnToolCallComplete) override;
     virtual void on_mcp_tool_audit(StringView tool_name, Optional<u64> tab_id, bool is_error, StringView summary) override;
 
@@ -1077,12 +1080,23 @@ private:
         Optional<String> initiator_type;
         Optional<u32> status_code;
         Optional<String> reason_phrase;
+        Optional<String> content_type;
         u64 body_size { 0 };
+        ByteBuffer response_body;
+        bool body_truncated { false };
         Optional<String> error;
         i64 started_at_ms { 0 };
         Optional<i64> finished_at_ms;
         bool finished { false };
     };
+    struct MCPSnapshotBaseline {
+        String url;
+        String title;
+        String root_selector;
+        String text_excerpt;
+        Vector<JsonObject> elements;
+    };
+    HashMap<u64, MCPSnapshotBaseline> m_mcp_snapshot_baselines;
     struct MCPNotificationEntry {
         i64 timestamp_ms { 0 };
         u64 notification_id { 0 };
@@ -1183,6 +1197,7 @@ private:
         bool granted_to_app_mode { false };
         String granted_app_origin;
         bool tainted { false };
+        bool sensitive_source { false };
     };
     bool is_mcp_artifact_quarantined(MCPTabArtifact const&) const;
     void call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, bool confirm_consequential, bool require_read_only, MCP::OnToolCallComplete);

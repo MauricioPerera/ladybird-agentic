@@ -239,6 +239,7 @@ export class UnkernelSandbox {
     this.outFs = new MemoryFs();
     this.mountedArtifacts = new Map();
     this.inlineFiles = new Set();
+    this.sensitiveTainted = false;
   }
 
   async resolveDistroSpec() {
@@ -396,6 +397,7 @@ export class UnkernelSandbox {
       data_disk_configured: Boolean(this.dataDiskPath),
       artifacts_mount: "/mnt/artifacts (read-only MemoryFs)",
       out_mount: "/mnt/out (read-write MemoryFs)",
+      sensitive_tainted: this.sensitiveTainted,
       mounted_artifacts: Array.from(this.mountedArtifacts.values()),
       inline_files: Array.from(this.inlineFiles.values()),
       out_files: this.listOutFiles(),
@@ -454,6 +456,12 @@ export class UnkernelSandbox {
       const kind = resp.headers.get("x-ladybird-artifact-kind") || "unknown";
       const label = resp.headers.get("x-ladybird-artifact-label") || "";
       const container = resp.headers.get("x-ladybird-artifact-container") || "";
+      const sourceOrigin = resp.headers.get("x-ladybird-artifact-origin") || "";
+      const sensitiveHeader = (resp.headers.get("x-ladybird-artifact-sensitive") || "").trim().toLowerCase();
+      const sensitiveSource = sensitiveHeader === "true" || sensitiveHeader === "1" || sensitiveHeader === "yes";
+      if (sensitiveSource) {
+        this.sensitiveTainted = true;
+      }
       const mimeType = resp.headers.get("content-type") || "application/octet-stream";
       const ext = extensionForArtifact(mimeType, kind);
       const guestRel = `${rawId}${ext}`;
@@ -483,6 +491,8 @@ export class UnkernelSandbox {
         kind,
         label,
         source_container: container,
+        source_origin: sourceOrigin,
+        sensitive_source: sensitiveSource,
         mime_type: mimeType,
         byte_length: rawBuf.byteLength,
         sha256: actualSha,
@@ -632,6 +642,7 @@ export class UnkernelSandbox {
       returned_bytes: slice.byteLength,
       truncated,
       encoding,
+      sensitive_tainted: this.sensitiveTainted,
       content: encoding === "base64" ? buf.toString("base64") : buf.toString("utf8"),
     };
   }
@@ -669,6 +680,9 @@ export class UnkernelSandbox {
       "X-Ladybird-Artifact-Kind": "sandbox_output",
       "X-Ladybird-Artifact-Label": resolvedLabel || path.posix.basename(rel),
     };
+    if (this.sensitiveTainted) {
+      headers["X-Ladybird-Artifact-Sensitive"] = "true";
+    }
     if (sessionId) {
       headers["Mcp-Session-Id"] = sessionId;
     }
@@ -709,6 +723,7 @@ export class UnkernelSandbox {
     this.outFs = new MemoryFs();
     this.mountedArtifacts.clear();
     this.inlineFiles.clear();
+    this.sensitiveTainted = false;
     return {
       reset: true,
       running: false,

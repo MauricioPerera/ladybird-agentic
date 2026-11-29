@@ -209,8 +209,10 @@ public:
                     .mime_type = art.mime_type,
                     .sha256 = art.sha256,
                     .source_container = art.source_container,
+                    .source_origin = art.source_origin,
                     .bytes = copied.release_value(),
                     .is_binary = art.is_binary,
+                    .sensitive_source = art.sensitive_source,
                 },
             };
         }
@@ -319,8 +321,11 @@ public:
         out.set("length"sv, static_cast<u64>(text.bytes().size()));
         cb(ok_json_result(JsonValue { move(out) }));
     }
-    virtual void get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, MCP::OnToolCallComplete cb) override
+    bool last_snapshot_diff { false };
+
+    virtual void get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, bool diff, MCP::OnToolCallComplete cb) override
     {
+        last_snapshot_diff = diff;
         last_action = RecordedAction { "get_page_snapshot"_string, {}, root_selector, {} };
         JsonArray elements;
         JsonObject btn;
@@ -336,6 +341,7 @@ public:
         if (root_selector.has_value() && !root_selector->is_empty())
             out.set("root_selector"sv, *root_selector);
         out.set("element_count"sv, 1);
+        out.set("diff"sv, diff);
         out.set("elements"sv, move(elements));
         cb(ok_json_result(JsonValue { move(out) }));
     }
@@ -499,6 +505,22 @@ public:
         out.set("tab_id"sv, tab_id);
         out.set("count"sv, 1);
         out.set("requests"sv, move(reqs));
+        cb(ok_json_result(JsonValue { move(out) }));
+    }
+
+    virtual void capture_network_response(u64 tab_id, Optional<u64> request_id, Optional<String> url_contains, Optional<String> method, Optional<String> label, bool only_2xx, MCP::OnToolCallComplete cb) override
+    {
+        (void)only_2xx;
+        last_action = RecordedAction { "capture_network_response"_string, {}, label.has_value() ? label : url_contains, method };
+        auto rid = request_id.value_or(1u);
+        JsonObject out;
+        out.set("artifact_id"sv, MUST(String::formatted("art-net-{}", rid)));
+        out.set("tab_id"sv, tab_id);
+        out.set("request_id"sv, rid);
+        out.set("kind"sv, "network_response"_string);
+        out.set("mime_type"sv, "application/json; charset=utf-8"_string);
+        out.set("label"sv, label.value_or("response.json"_string));
+        out.set("sensitive_source"sv, true);
         cb(ok_json_result(JsonValue { move(out) }));
     }
     virtual void evaluate_javascript(u64 tab_id, String, MCP::OnToolCallComplete cb) override
@@ -1202,7 +1224,7 @@ public:
         cb(ok_json_result(JsonValue { move(out) }));
     }
 
-    virtual MCP::ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes) override
+    virtual MCP::ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source) override
     {
         if (bytes.is_empty())
             return { .http_status = 400, .error = "Empty artifact"_string, .metadata = {} };
@@ -1214,14 +1236,17 @@ public:
             .mime_type = mime_type,
             .sha256 = "pubsha256deadbeef"_string,
             .source_container = "sandbox"_string,
+            .source_origin = {},
             .bytes = move(bytes),
             .is_binary = true,
+            .sensitive_source = sensitive_source,
         });
         JsonObject meta;
         meta.set("artifact_id"sv, id);
         meta.set("kind"sv, move(kind));
         meta.set("label"sv, move(label));
         meta.set("mime_type"sv, move(mime_type));
+        meta.set("sensitive_source"sv, sensitive_source);
         return { .http_status = 201, .error = {}, .metadata = move(meta) };
     }
 
@@ -1490,7 +1515,7 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     auto tools_rpc = call_mcp_rpc(port, token, 2, "tools/list"sv, JsonObject {});
     auto tools = tools_rpc.get_object("result"sv)->get_array("tools"sv);
     EXPECT(tools.has_value());
-    EXPECT_EQ(tools->size(), 70u);
+    EXPECT_EQ(tools->size(), 71u);
 
     Optional<JsonObject> save_flow_tool;
     Optional<JsonObject> run_flow_tool;
@@ -1526,6 +1551,7 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     Optional<JsonObject> capture_download_artifact_tool;
     Optional<JsonObject> manage_download_tool;
     Optional<JsonObject> open_artifact_preview_tool;
+    Optional<JsonObject> capture_network_response_tool;
     for (size_t i = 0; i < tools->size(); ++i) {
         auto tool = tools->at(i).as_object();
         auto name = tool.get_string("name"sv).value_or(String {});
@@ -1595,6 +1621,8 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
             found_console = true;
         else if (name == "get_network_requests"sv)
             found_network = true;
+        else if (name == "capture_network_response"sv)
+            capture_network_response_tool = tool;
         else if (name == "wait_for"sv)
             found_wait_for = true;
     }
@@ -1611,6 +1639,7 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     EXPECT(wheel_tool.has_value());
     EXPECT(snapshot_tool.has_value());
     EXPECT(snapshot_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("root_selector"sv));
+    EXPECT(snapshot_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("diff"sv));
     EXPECT(get_page_markdown_tool.has_value());
     EXPECT(get_page_markdown_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("main_content_only"sv));
     EXPECT(add_network_rule_tool.has_value());
@@ -1635,6 +1664,8 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     EXPECT(manage_download_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("action"sv));
     EXPECT(open_artifact_preview_tool.has_value());
     EXPECT(open_artifact_preview_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("artifact_id"sv));
+    EXPECT(capture_network_response_tool.has_value());
+    EXPECT(capture_network_response_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("request_id"sv));
     EXPECT(list_page_tools_tool.has_value());
     EXPECT(call_page_tool_tool.has_value());
     EXPECT(call_page_tool_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("arguments"sv));
@@ -1682,10 +1713,14 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
 
     auto action_enum = step_props->get_object("action"sv)->get_array("enum"sv);
     EXPECT(action_enum.has_value());
-    EXPECT_EQ(action_enum->size(), 18u);
+    EXPECT_EQ(action_enum->size(), 22u);
     bool has_upload_file_step = false;
     bool has_wait_for_download_step = false;
     bool has_capture_download_step = false;
+    bool has_call_page_tool_step = false;
+    bool has_capture_tab_artifact_step = false;
+    bool has_open_artifact_preview_step = false;
+    bool has_login_with_credential_step = false;
     action_enum->for_each([&](JsonValue const& v) {
         if (!v.is_string())
             return;
@@ -1695,10 +1730,22 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
             has_wait_for_download_step = true;
         else if (v.as_string() == "capture_download_artifact"sv)
             has_capture_download_step = true;
+        else if (v.as_string() == "call_page_tool"sv)
+            has_call_page_tool_step = true;
+        else if (v.as_string() == "capture_tab_artifact"sv)
+            has_capture_tab_artifact_step = true;
+        else if (v.as_string() == "open_artifact_preview"sv)
+            has_open_artifact_preview_step = true;
+        else if (v.as_string() == "login_with_credential"sv)
+            has_login_with_credential_step = true;
     });
     EXPECT(has_upload_file_step);
     EXPECT(has_wait_for_download_step);
     EXPECT(has_capture_download_step);
+    EXPECT(has_call_page_tool_step);
+    EXPECT(has_capture_tab_artifact_step);
+    EXPECT(has_open_artifact_preview_step);
+    EXPECT(has_login_with_credential_step);
     EXPECT(step_props->has("path"sv));
     EXPECT(step_props->has("paths"sv));
     EXPECT(step_props->has("filename_contains"sv));
@@ -4247,6 +4294,24 @@ TEST_CASE(mcp_artifact_http_export_guards_and_binary_roundtrip)
     EXPECT(ok.headers.contains("Cache-Control: no-store"sv));
     EXPECT(ok.headers.contains("X-Ladybird-Artifact-Id: art-png-1"sv));
     EXPECT(ok.headers.contains("X-Ladybird-Artifact-Sha256: deadbeefcafebabe"sv));
+    EXPECT(ok.headers.contains("X-Ladybird-Artifact-Sensitive: false"sv));
+
+    delegate.mock_artifacts.append(MCP::ArtifactPayload {
+        .id = "art-sens-1"_string,
+        .kind = "network_response"_string,
+        .label = "resp.json"_string,
+        .mime_type = "application/json"_string,
+        .sha256 = "feedfacecafebeef"_string,
+        .source_container = "work"_string,
+        .source_origin = "https://portal.example"_string,
+        .bytes = MUST(ByteBuffer::copy("{\"ok\":true}"sv.bytes())),
+        .is_binary = false,
+        .sensitive_source = true,
+    });
+    auto sens = send_mcp_http_path(*port, "/mcp/artifacts/art-sens-1"sv, "artifact-token-99"sv, ""sv, {}, {}, "GET"sv);
+    EXPECT_EQ(sens.status_code, 200);
+    EXPECT(sens.headers.contains("X-Ladybird-Artifact-Origin: https://portal.example"sv));
+    EXPECT(sens.headers.contains("X-Ladybird-Artifact-Sensitive: true"sv));
 }
 
 TEST_CASE(mcp_download_tools_validation_and_webmcp_only_guards)
@@ -4439,4 +4504,135 @@ TEST_CASE(mcp_artifact_publish_and_preview_guards)
     JsonObject wm_prev;
     wm_prev.set("artifact_id"sv, pub_id);
     EXPECT(call_mcp_tool(port, token, 3, "open_artifact_preview"sv, move(wm_prev)).get_bool("isError"sv).value_or(false));
+    delegate.mock_webmcp_only = false;
+
+    // Publish with X-Ladybird-Artifact-Sensitive: true preserves taint provenance
+    auto send_sensitive_publish = [&]() -> HttpResponse {
+        auto socket = MUST(Core::TCPSocket::connect(Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port }));
+        StringView body = "<h1>Sensitive</h1>"sv;
+        StringBuilder req;
+        req.append("POST /mcp/artifacts HTTP/1.1\r\n"sv);
+        req.appendff("Host: 127.0.0.1:{}\r\n", port);
+        req.appendff("Authorization: Bearer {}\r\n", token);
+        req.append("Content-Type: text/html; charset=utf-8\r\n"sv);
+        req.append("X-Ladybird-Artifact-Label: sens.html\r\n"sv);
+        req.append("X-Ladybird-Artifact-Sensitive: true\r\n"sv);
+        req.appendff("Content-Length: {}\r\nConnection: close\r\n\r\n", body.length());
+        req.append(body);
+        MUST(socket->write_until_depleted(req.string_view().bytes()));
+        MUST(socket->set_blocking(false));
+
+        ByteBuffer raw;
+        bool done = false;
+        auto timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(5), [&] { done = true; });
+        timer->start();
+        socket->on_ready_to_read = [&] {
+            Array<u8, 8192> buf;
+            while (!done) {
+                auto r = socket->read_some(buf);
+                if (r.is_error())
+                    break;
+                if (r.value().is_empty() || socket->is_eof()) {
+                    if (!r.value().is_empty())
+                        MUST(raw.try_append(r.value()));
+                    done = true;
+                    break;
+                }
+                MUST(raw.try_append(r.value()));
+            }
+        };
+        Core::EventLoop::current().spin_until([&] { return done; });
+        timer->stop();
+
+        auto text = String::from_utf8(StringView { raw.bytes() }).release_value();
+        auto split = text.bytes_as_string_view().find("\r\n\r\n"sv);
+        HttpResponse out;
+        if (split.has_value()) {
+            out.headers = MUST(text.substring_from_byte_offset_with_shared_superstring(0, *split));
+            out.body = MUST(text.substring_from_byte_offset_with_shared_superstring(*split + 4, text.bytes().size() - (*split + 4)));
+            auto first_line = out.headers.bytes_as_string_view().find_first_split_view('\r');
+            auto sp1 = first_line.find(' ');
+            if (sp1.has_value())
+                out.status_code = first_line.substring_view(*sp1 + 1, 3).to_number<int>().value_or(0);
+        }
+        return out;
+    };
+    auto sens_pub = send_sensitive_publish();
+    EXPECT_EQ(sens_pub.status_code, 201);
+    auto sens_pub_json = MUST(JsonValue::from_string(sens_pub.body)).as_object();
+    EXPECT_EQ(sens_pub_json.get_bool("sensitive_source"sv), true);
+}
+
+TEST_CASE(mcp_capture_network_response_and_snapshot_diff_and_new_flow_actions)
+{
+    Core::EventLoop loop;
+    auto temp_dir = make_temp_mcp_dir();
+    ScopeGuard cleanup([&] {
+        (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed);
+    });
+
+    FakeMCPDelegate delegate(temp_dir);
+    auto server = MUST(MCP::MCPServer::create(delegate, 0, "wave1-token"_string));
+    auto port = server->local_port();
+    EXPECT(port.has_value());
+
+    // 1. get_page_snapshot with diff: true
+    JsonObject snap_args;
+    snap_args.set("tab_id"sv, 101);
+    snap_args.set("diff"sv, true);
+    auto snap_res = parse_tool_json_payload(call_mcp_tool(*port, "wave1-token"sv, 1, "get_page_snapshot"sv, move(snap_args)));
+    EXPECT(delegate.last_snapshot_diff);
+    EXPECT_EQ(snap_res.get_bool("diff"sv), true);
+
+    // 2. capture_network_response dispatch
+    JsonObject net_args;
+    net_args.set("tab_id"sv, 101);
+    net_args.set("request_id"sv, 77);
+    net_args.set("label"sv, "api_payload.json"_string);
+    auto net_res = parse_tool_json_payload(call_mcp_tool(*port, "wave1-token"sv, 2, "capture_network_response"sv, move(net_args)));
+    EXPECT_EQ(net_res.get_string("artifact_id"sv), "art-net-77"_string);
+    EXPECT_EQ(net_res.get_u64("request_id"sv), 77u);
+    EXPECT_EQ(net_res.get_bool("sensitive_source"sv), true);
+
+    // 3. capture_network_response rejects invalid negative request_id
+    JsonObject bad_net;
+    bad_net.set("tab_id"sv, 101);
+    bad_net.set("request_id"sv, -1);
+    EXPECT(call_mcp_tool(*port, "wave1-token"sv, 3, "capture_network_response"sv, move(bad_net)).get_bool("isError"sv).value_or(false));
+
+    // 4. New FlowRunner actions accepted by build_flow_schema via save_flow
+    auto make_step = [&](StringView action, Function<void(JsonObject&)> fill) {
+        JsonObject s;
+        s.set("action"sv, String::from_utf8(action).release_value());
+        fill(s);
+        return s;
+    };
+    JsonArray steps;
+    steps.must_append(make_step("login_with_credential"sv, [](JsonObject& s) {
+        s.set("credential_id"sv, "cred-1"_string);
+    }));
+    steps.must_append(make_step("call_page_tool"sv, [](JsonObject& s) {
+        s.set("tool_name"sv, "searchOrders"_string);
+        JsonObject tool_args;
+        tool_args.set("limit"sv, 5);
+        s.set("arguments"sv, move(tool_args));
+        s.set("save_as"sv, "orders"_string);
+    }));
+    steps.must_append(make_step("capture_tab_artifact"sv, [](JsonObject& s) {
+        s.set("kind"sv, "markdown"_string);
+        s.set("label"sv, "orders.md"_string);
+        s.set("save_as"sv, "orders_art"_string);
+    }));
+    steps.must_append(make_step("open_artifact_preview"sv, [](JsonObject& s) {
+        s.set("artifact_id"sv, "{{orders_art}}"_string);
+        s.set("activate"sv, false);
+    }));
+    JsonObject flow;
+    flow.set("id"sv, "wave1-orch-flow"_string);
+    flow.set("name"sv, "Wave 1 Orchestration Flow"_string);
+    flow.set("steps"sv, move(steps));
+    JsonObject save_args;
+    save_args.set("flow"sv, move(flow));
+    auto save_res = parse_tool_json_payload(call_mcp_tool(*port, "wave1-token"sv, 4, "save_flow"sv, move(save_args)));
+    EXPECT_EQ(save_res.get_bool("saved"sv), true);
 }

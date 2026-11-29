@@ -252,6 +252,10 @@ static JsonObject build_flow_schema(StringView description)
         "upload_file"sv,
         "wait_for_download"sv,
         "capture_download_artifact"sv,
+        "call_page_tool"sv,
+        "capture_tab_artifact"sv,
+        "open_artifact_preview"sv,
+        "login_with_credential"sv,
     };
     static constexpr Array locator_kinds {
         "css"sv,
@@ -310,6 +314,27 @@ static JsonObject build_flow_schema(StringView description)
         step_props.set("download_id"sv, move(dl_id_prop));
     }
     step_props.set("container_id"sv, make_prop("string"sv, "Optional container scope for 'wait_for_download' (defaults to the flow tab's container)."sv));
+    step_props.set("tool_name"sv, make_prop("string"sv, "WebMCP page tool name for 'call_page_tool' or kind='webmcp_tool' in 'capture_tab_artifact'."sv));
+    {
+        JsonObject args_prop;
+        args_prop.set("type"sv, "object"sv);
+        args_prop.set("description"sv, "Arguments object passed to 'call_page_tool' or 'capture_tab_artifact' (string fields support {{var}} interpolation)."sv);
+        step_props.set("arguments"sv, move(args_prop));
+    }
+    step_props.set("confirm_consequential"sv, make_prop("boolean"sv, "Request user confirmation before consequential 'call_page_tool' execution."sv));
+    step_props.set("kind"sv, make_prop("string"sv, "Artifact kind for 'capture_tab_artifact' ('markdown', 'text', 'webmcp_tool', or 'screenshot')."sv));
+    step_props.set("root_selector"sv, make_prop("string"sv, "Optional CSS selector for 'capture_tab_artifact'."sv));
+    step_props.set("main_content_only"sv, make_prop("boolean"sv, "Focus on main article/content when capturing markdown artifact (default: true)."sv));
+    step_props.set("include_links"sv, make_prop("boolean"sv, "Include hyperlink URLs in markdown artifact (default: true)."sv));
+    step_props.set("max_chars"sv, make_int_prop("Max chars for 'capture_tab_artifact' text/markdown."sv, 500, 2000000));
+    step_props.set("redact_media"sv, make_prop("boolean"sv, "Mask visual media for 'capture_tab_artifact' screenshot."sv));
+    step_props.set("artifact_id"sv, make_prop("string"sv, "Optional artifact ID (or {{var}}) for 'open_artifact_preview' (defaults to flow's last captured artifact)."sv));
+    step_props.set("activate"sv, make_prop("boolean"sv, "Bring preview tab to focus for 'open_artifact_preview' (default: true)."sv));
+    step_props.set("credential_id"sv, make_prop("string"sv, "Blind Credential Vault ID for 'login_with_credential'."sv));
+    step_props.set("username_selector"sv, make_prop("string"sv, "Optional username CSS selector for 'login_with_credential'."sv));
+    step_props.set("password_selector"sv, make_prop("string"sv, "Optional password CSS selector for 'login_with_credential'."sv));
+    step_props.set("totp_selector"sv, make_prop("string"sv, "Optional TOTP CSS selector for 'login_with_credential'."sv));
+    step_props.set("submit_selector"sv, make_prop("string"sv, "Optional submit button CSS selector for 'login_with_credential'."sv));
     step_props.set("timeout_ms"sv, make_int_prop("Step timeout override in milliseconds."sv, 100, 120000));
     step_props.set("ms"sv, make_int_prop("Delay in milliseconds for 'sleep'."sv, 0, 60000));
 
@@ -571,6 +596,7 @@ static JsonArray build_tool_definitions(bool webmcp_only = false)
         props.set("max_elements"sv, make_int_prop("Maximum interactive elements to capture (default: 150)."sv, 1, 500, 150));
         props.set("include_text"sv, make_prop("boolean"sv, "Include a compact visible body text excerpt (default: true)."sv));
         props.set("root_selector"sv, make_prop("string"sv, "Optional CSS selector (traverses open shadow DOM) to scope snapshot capture to a specific container or modal."sv));
+        props.set("diff"sv, make_prop("boolean"sv, "When true, diff against the previous snapshot on this tab (same URL & root_selector) and return only added, changed, and removed interactive elements plus changed text_excerpt to save tokens."sv));
         tools.must_append(make_tool_schema(
             "get_page_snapshot"sv,
             "Return a compact, token-efficient snapshot of visible interactive elements (prioritizing active modals/dialogs when root_selector is omitted) with @e1/@e2 refs usable directly by click, type_text, press_key, hover, select_option, scroll, and wait_for."sv,
@@ -780,6 +806,21 @@ static JsonArray build_tool_definitions(bool webmcp_only = false)
         tools.must_append(make_tool_schema(
             "get_network_requests"sv,
             "Inspect buffered HTTP/network requests, status codes, sizes, and network/SSL errors for an MCP-allowed tab."sv,
+            move(props),
+            Array { "tab_id"sv }));
+    }
+
+    {
+        JsonObject props;
+        props.set("tab_id"sv, make_prop("integer"sv, "ID of an MCP-allowed tab."sv));
+        props.set("request_id"sv, make_prop("integer"sv, "Optional specific request_id from get_network_requests."sv));
+        props.set("url_contains"sv, make_prop("string"sv, "Optional case-insensitive URL substring filter (matches the most recent finished request with buffered body)."sv));
+        props.set("method"sv, make_prop("string"sv, "Optional HTTP method filter (e.g. 'GET', 'POST')."sv));
+        props.set("label"sv, make_prop("string"sv, "Optional human-readable label for the captured artifact."sv));
+        props.set("only_2xx"sv, make_prop("boolean"sv, "When true and request_id is omitted, match only finished HTTP 2xx responses (default: true)."sv));
+        tools.must_append(make_tool_schema(
+            "capture_network_response"sv,
+            "Capture a finished HTTP/XHR/Fetch response body from a tab's RequestServer buffer into the ephemeral art-* Artifact Bus (for UnkernelSandboxMCP or call_page_tool)."sv,
             move(props),
             Array { "tab_id"sv }));
     }
@@ -1638,6 +1679,9 @@ private:
             }
             auto label_hdr = find_header(request, "X-Ladybird-Artifact-Label"sv);
             auto label = label_hdr.has_value() ? sanitize_artifact_header_value(label_hdr->trim_whitespace()) : String {};
+            auto sens_hdr = find_header(request, "X-Ladybird-Artifact-Sensitive"sv);
+            bool sensitive_source = sens_hdr.has_value()
+                && (sens_hdr->trim_whitespace().equals_ignoring_ascii_case("true"sv) || sens_hdr->trim_whitespace() == "1"sv);
             auto mime = sanitize_artifact_header_value(raw_ctype.trim_whitespace());
             auto copied = ByteBuffer::copy(request.body().bytes());
             if (copied.is_error()) {
@@ -1645,7 +1689,7 @@ private:
                 return;
             }
 
-            auto res = m_server->m_delegate.publish_tab_artifact(move(kind), move(label), move(mime), copied.release_value());
+            auto res = m_server->m_delegate.publish_tab_artifact(move(kind), move(label), move(mime), copied.release_value(), sensitive_source);
             auto audited_id = res.metadata.has_value()
                 ? res.metadata->get_string("artifact_id"sv).value_or(String {})
                 : res.error;
@@ -1701,6 +1745,9 @@ private:
             extra_headers.appendff("X-Ladybird-Artifact-Kind: {}\r\n", sanitize_artifact_header_value(result.payload->kind));
             if (!result.payload->source_container.is_empty())
                 extra_headers.appendff("X-Ladybird-Artifact-Container: {}\r\n", sanitize_artifact_header_value(result.payload->source_container));
+            if (!result.payload->source_origin.is_empty())
+                extra_headers.appendff("X-Ladybird-Artifact-Origin: {}\r\n", sanitize_artifact_header_value(result.payload->source_origin));
+            extra_headers.appendff("X-Ladybird-Artifact-Sensitive: {}\r\n", result.payload->sensitive_source ? "true"sv : "false"sv);
             if (!result.payload->label.is_empty())
                 extra_headers.appendff("X-Ladybird-Artifact-Label: {}\r\n", sanitize_artifact_header_value(result.payload->label));
             auto mime = result.payload->mime_type.is_empty() ? "application/octet-stream"_string : sanitize_artifact_header_value(result.payload->mime_type);
@@ -2314,7 +2361,8 @@ private:
             auto max_elements = static_cast<size_t>(arguments.get_u64("max_elements"sv).value_or(150));
             bool include_text = arguments.get_bool("include_text"sv).value_or(true);
             auto root_selector = arguments.get_string("root_selector"sv).copy();
-            delegate.get_page_snapshot(*tab_id, max_elements, include_text, move(root_selector), move(complete));
+            bool diff = arguments.get_bool("diff"sv).value_or(false);
+            delegate.get_page_snapshot(*tab_id, max_elements, include_text, move(root_selector), diff, move(complete));
             return;
         }
 
@@ -2545,6 +2593,24 @@ private:
             bool clear = arguments.get_bool("clear"sv).value_or(false);
             bool only_errors = arguments.get_bool("only_errors"sv).value_or(false);
             delegate.get_network_requests(*tab_id, limit, clear, only_errors, move(complete));
+            return;
+        }
+
+        if (tool_name == "capture_network_response"sv) {
+            auto tab_id = require_tab_id();
+            if (!tab_id.has_value())
+                return fail_invalid_params("Missing integer parameter 'tab_id'"sv);
+            Optional<u64> request_id;
+            if (auto rid_val = arguments.get("request_id"sv); rid_val.has_value() && !rid_val->is_null()) {
+                request_id = arguments.get_u64("request_id"sv);
+                if (!request_id.has_value())
+                    return fail_invalid_params("Parameter 'request_id' must be a non-negative integer"sv);
+            }
+            auto url_contains = arguments.get_string("url_contains"sv).copy();
+            auto method = arguments.get_string("method"sv).copy();
+            auto label = arguments.get_string("label"sv).copy();
+            bool only_2xx = arguments.get_bool("only_2xx"sv).value_or(true);
+            delegate.capture_network_response(*tab_id, request_id, move(url_contains), move(method), move(label), only_2xx, move(complete));
             return;
         }
 

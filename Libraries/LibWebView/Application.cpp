@@ -6461,6 +6461,7 @@ void Application::did_revoke_mcp_access_for_view(u64 view_id)
     clear_view_mcp_secret_taint(view_id);
     m_mcp_console_logs.remove(view_id);
     m_mcp_network_requests.remove(view_id);
+    m_mcp_snapshot_baselines.remove(view_id);
     m_mcp_notifications.remove_all_matching([view_id](auto const& entry) { return entry.tab_id == view_id; });
     notify_mcp_audit_observers();
 }
@@ -6478,6 +6479,7 @@ void Application::did_close_mcp_view(u64 view_id)
     m_mcp_content_queues.remove(view_id);
     m_mcp_console_logs.remove(view_id);
     m_mcp_network_requests.remove(view_id);
+    m_mcp_snapshot_baselines.remove(view_id);
     m_mcp_notifications.remove_all_matching([view_id](auto const& entry) { return entry.tab_id == view_id; });
     Core::deferred_invoke([this] {
         if (Application::is_initialized())
@@ -6559,6 +6561,7 @@ void Application::fail_all_mcp_requests(StringView message)
     m_mcp_suppressed_notification_ids.clear();
     m_mcp_console_logs.clear();
     m_mcp_network_requests.clear();
+    m_mcp_snapshot_baselines.clear();
 
     Vector<u64> view_ids;
     for (auto const& [view_id, _] : m_mcp_content_queues)
@@ -6924,6 +6927,13 @@ bool Application::is_view_mcp_secret_tainted(u64 view_id) const
 void Application::mark_view_mcp_secret_tainted(u64 view_id, StringView secret_to_scrub)
 {
     m_mcp_secret_tainted_views.set(view_id);
+    m_mcp_snapshot_baselines.remove(view_id);
+    if (auto entries = m_mcp_network_requests.get(view_id); entries.has_value()) {
+        for (auto& entry : *entries) {
+            entry.response_body.clear();
+            entry.body_truncated = false;
+        }
+    }
     Optional<String> tainted_container;
     ViewImplementation::for_each_view([&](ViewImplementation& candidate) {
         if (candidate.view_id() == view_id) {
@@ -6961,6 +6971,7 @@ void Application::mark_view_mcp_secret_tainted(u64 view_id, StringView secret_to
 void Application::clear_view_mcp_secret_taint(u64 view_id)
 {
     m_mcp_secret_tainted_views.remove(view_id);
+    m_mcp_snapshot_baselines.remove(view_id);
 }
 
 String Application::scrub_mcp_secrets(StringView text) const
@@ -8172,7 +8183,7 @@ void Application::record_mcp_network_request_started(u64 view_id, u64 request_id
     entries.append(move(entry));
 }
 
-void Application::record_mcp_network_response_headers(u64 view_id, u64 request_id, u32 status_code, Optional<String> const& reason_phrase)
+void Application::record_mcp_network_response_headers(u64 view_id, u64 request_id, u32 status_code, Optional<String> const& reason_phrase, Optional<String> const& content_type)
 {
     auto entries = m_mcp_network_requests.get(view_id);
     if (!entries.has_value())
@@ -8182,9 +8193,67 @@ void Application::record_mcp_network_response_headers(u64 view_id, u64 request_i
         if (entry.request_id == request_id) {
             entry.status_code = status_code;
             entry.reason_phrase = reason_phrase;
+            if (content_type.has_value() && !content_type->is_empty())
+                entry.content_type = content_type;
             break;
         }
     }
+}
+
+void Application::record_mcp_network_response_body(u64 view_id, u64 request_id, ReadonlyBytes data)
+{
+    if (data.is_empty() || is_view_mcp_secret_tainted(view_id))
+        return;
+    auto entries = m_mcp_network_requests.get(view_id);
+    if (!entries.has_value())
+        return;
+
+    static constexpr size_t MAX_MCP_NETWORK_BODY_BYTES = 2 * 1024 * 1024;
+    static constexpr size_t MAX_MCP_NETWORK_TAB_BODY_BYTES = 16 * 1024 * 1024;
+
+    MCPNetworkEntry* target = nullptr;
+    for (size_t i = entries->size(); i-- > 0;) {
+        if ((*entries)[i].request_id == request_id) {
+            target = &(*entries)[i];
+            break;
+        }
+    }
+    if (!target || target->body_truncated)
+        return;
+
+    size_t remaining = MAX_MCP_NETWORK_BODY_BYTES > target->response_body.size()
+        ? MAX_MCP_NETWORK_BODY_BYTES - target->response_body.size()
+        : 0;
+    if (remaining == 0) {
+        target->body_truncated = true;
+        return;
+    }
+
+    size_t to_copy = min(remaining, data.size());
+    if (to_copy < data.size())
+        target->body_truncated = true;
+
+    auto total_tab_body_bytes = [&]() -> size_t {
+        size_t sum = 0;
+        for (auto const& entry : *entries)
+            sum += entry.response_body.size();
+        return sum;
+    };
+    while (total_tab_body_bytes() + to_copy > MAX_MCP_NETWORK_TAB_BODY_BYTES) {
+        bool evicted_any = false;
+        for (auto& entry : *entries) {
+            if (&entry != target && !entry.response_body.is_empty()) {
+                entry.response_body.clear();
+                entry.body_truncated = true;
+                evicted_any = true;
+                break;
+            }
+        }
+        if (!evicted_any)
+            break;
+    }
+
+    (void)target->response_body.try_append(data.slice(0, to_copy));
 }
 
 void Application::record_mcp_network_request_finished(u64 view_id, u64 request_id, u64 body_size, Optional<Requests::NetworkError> const& network_error)
@@ -9523,7 +9592,46 @@ return { typed: true, ref: String(cfg.ref).startsWith('@') ? String(cfg.ref) : (
     run_mcp_egress_gated_mutation(*this, tab_id, "type text"sv, "egress_type_text"_string, move(on_complete), move(proceed_type));
 }
 
-void Application::get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, MCP::OnToolCallComplete on_complete)
+static String snapshot_element_identity_key(JsonObject const& el, HashMap<String, size_t>& fallback_counts)
+{
+    auto tag = el.get_string("tag"sv).value_or(String {});
+    auto role = el.get_string("role"sv).value_or(String {});
+    auto id = el.get_string("id"sv).value_or(String {});
+    auto name = el.get_string("name"sv).value_or(String {});
+    auto type = el.get_string("type"sv).value_or(String {});
+    auto href = el.get_string("href"sv).value_or(String {});
+    if (!id.is_empty() || !name.is_empty() || !href.is_empty())
+        return MUST(String::formatted("{}|{}|{}|{}|{}|{}", tag, role, id, name, type, href));
+
+    auto text = el.get_string("text"sv).value_or(String {});
+    auto base = MUST(String::formatted("{}|{}|{}|{}", tag, role, type, text));
+    auto count = fallback_counts.get(base).value_or(0) + 1;
+    fallback_counts.set(base, count);
+    return MUST(String::formatted("{}#{}", base, count));
+}
+
+static bool snapshot_element_changed(JsonObject const& prev, JsonObject const& cur)
+{
+    if (prev.get_string("text"sv).value_or(String {}) != cur.get_string("text"sv).value_or(String {}))
+        return true;
+    if (prev.get_bool("disabled"sv).value_or(false) != cur.get_bool("disabled"sv).value_or(false))
+        return true;
+    auto pb = prev.get_object("bounds"sv);
+    auto cb = cur.get_object("bounds"sv);
+    if (pb.has_value() != cb.has_value())
+        return true;
+    if (pb.has_value() && cb.has_value()) {
+        for (auto axis : Array { "x"sv, "y"sv, "width"sv, "height"sv }) {
+            auto pv = pb->get_integer<i64>(axis).value_or(0);
+            auto cv = cb->get_integer<i64>(axis).value_or(0);
+            if (AK::abs(cv - pv) > 4)
+                return true;
+        }
+    }
+    return false;
+}
+
+void Application::get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, bool diff, MCP::OnToolCallComplete on_complete)
 {
     if (auto err = check_mcp_read_allowed(tab_id, "capture page snapshot"sv); err.has_value()) {
         on_complete(mcp_error_result(*err));
@@ -9763,7 +9871,7 @@ if (cfg.include_text && document.body) {
 return out;
 )JS"_string;
 
-    auto wrapped_complete = [this, tab_id, on_complete = move(on_complete)](MCP::ToolCallResult res) mutable {
+    auto wrapped_complete = [this, tab_id, diff, root_key = root_selector.value_or(String {}), on_complete = move(on_complete)](MCP::ToolCallResult res) mutable {
         if (!res.is_error) {
             if (auto parsed = JsonValue::from_string(res.text); !parsed.is_error() && parsed.value().is_object()) {
                 auto obj = parsed.release_value().as_object();
@@ -9784,6 +9892,99 @@ return out;
                     if (auto cred_hints = matching_credentials_json_for_view(*url, container); !cred_hints.is_empty())
                         obj.set("matching_credentials"sv, move(cred_hints));
                 }
+
+                auto cur_url = obj.get_string("url"sv).value_or(String {});
+                auto cur_title = obj.get_string("title"sv).value_or(String {});
+                auto cur_text = obj.get_string("text_excerpt"sv).value_or(String {});
+                Vector<JsonObject> cur_elements;
+                if (auto arr = obj.get_array("elements"sv); arr.has_value()) {
+                    cur_elements.ensure_capacity(arr->size());
+                    for (auto const& item : arr->values()) {
+                        if (item.is_object())
+                            cur_elements.unchecked_append(item.as_object());
+                    }
+                }
+
+                auto prev = m_mcp_snapshot_baselines.get(tab_id);
+                if (diff && prev.has_value() && prev->url == cur_url && prev->root_selector == root_key) {
+                    HashMap<String, size_t> prev_counts;
+                    HashMap<String, JsonObject const*> prev_by_key;
+                    Vector<String> prev_keys;
+                    prev_keys.ensure_capacity(prev->elements.size());
+                    for (auto const& pe : prev->elements) {
+                        auto k = snapshot_element_identity_key(pe, prev_counts);
+                        prev_by_key.set(k, &pe);
+                        prev_keys.unchecked_append(move(k));
+                    }
+
+                    HashMap<String, size_t> cur_counts;
+                    HashTable<String> seen_cur_keys;
+                    JsonArray added;
+                    JsonArray changed;
+                    size_t unchanged_count = 0;
+                    for (auto const& ce : cur_elements) {
+                        auto k = snapshot_element_identity_key(ce, cur_counts);
+                        seen_cur_keys.set(k);
+                        if (auto found = prev_by_key.get(k); found.has_value()) {
+                            if (snapshot_element_changed(*found.value(), ce))
+                                changed.must_append(JsonValue { ce });
+                            else
+                                ++unchanged_count;
+                        } else {
+                            added.must_append(JsonValue { ce });
+                        }
+                    }
+
+                    JsonArray removed;
+                    size_t removed_count = 0;
+                    for (size_t i = 0; i < prev->elements.size(); ++i) {
+                        if (!seen_cur_keys.contains(prev_keys[i])) {
+                            ++removed_count;
+                            if (removed.size() < 50) {
+                                JsonObject rem;
+                                auto const& pe = prev->elements[i];
+                                if (auto r = pe.get_string("ref"sv); r.has_value())
+                                    rem.set("ref"sv, *r);
+                                if (auto tg = pe.get_string("tag"sv); tg.has_value())
+                                    rem.set("tag"sv, *tg);
+                                if (auto rl = pe.get_string("role"sv); rl.has_value())
+                                    rem.set("role"sv, *rl);
+                                if (auto tx = pe.get_string("text"sv); tx.has_value())
+                                    rem.set("text"sv, *tx);
+                                if (auto id = pe.get_string("id"sv); id.has_value())
+                                    rem.set("id"sv, *id);
+                                removed.must_append(move(rem));
+                            }
+                        }
+                    }
+
+                    bool title_changed = cur_title != prev->title;
+                    bool text_changed = cur_text != prev->text_excerpt;
+                    obj.remove("elements"sv);
+                    if (!text_changed)
+                        obj.remove("text_excerpt"sv);
+                    obj.set("diff_mode"sv, true);
+                    obj.set("total_element_count"sv, static_cast<u64>(cur_elements.size()));
+                    obj.set("unchanged_count"sv, static_cast<u64>(unchanged_count));
+                    obj.set("removed_count"sv, static_cast<u64>(removed_count));
+                    obj.set("added_elements"sv, move(added));
+                    obj.set("changed_elements"sv, move(changed));
+                    obj.set("removed_elements"sv, move(removed));
+                    obj.set("title_changed"sv, title_changed);
+                    obj.set("text_changed"sv, text_changed);
+                } else if (diff) {
+                    obj.set("diff_mode"sv, false);
+                    obj.set("diff_baseline_reset"sv, true);
+                }
+
+                m_mcp_snapshot_baselines.set(tab_id, MCPSnapshotBaseline {
+                    .url = move(cur_url),
+                    .title = move(cur_title),
+                    .root_selector = move(root_key),
+                    .text_excerpt = move(cur_text),
+                    .elements = move(cur_elements),
+                });
+
                 obj = shield_mcp_json_object(this, "get_page_snapshot"sv, tab_id, obj);
                 res.text = JsonValue { move(obj) }.serialized();
             }
@@ -11500,7 +11701,11 @@ void Application::get_network_requests(u64 tab_id, size_t limit, bool clear, boo
                 obj.set("status_code"sv, static_cast<u64>(*e.status_code));
             if (e.reason_phrase.has_value())
                 obj.set("reason_phrase"sv, *e.reason_phrase);
+            if (e.content_type.has_value())
+                obj.set("content_type"sv, *e.content_type);
             obj.set("body_size"sv, e.body_size);
+            obj.set("has_body"sv, !e.response_body.is_empty());
+            obj.set("body_truncated"sv, e.body_truncated);
             obj.set("finished"sv, e.finished);
             obj.set("started_at_ms"sv, e.started_at_ms);
             if (e.finished_at_ms.has_value())
@@ -11519,6 +11724,218 @@ void Application::get_network_requests(u64 tab_id, size_t limit, bool clear, boo
     result.set("requests"sv, move(items));
     result = shield_mcp_json_object(this, "get_network_requests"sv, tab_id, result);
     on_complete(scrub_mcp_tool_result(mcp_ok_json(JsonValue { move(result) })));
+}
+
+static constexpr size_t MAX_MCP_TAB_ARTIFACTS = 64;
+static constexpr size_t MAX_MCP_TAB_ARTIFACT_BYTES = 2 * 1024 * 1024;
+static constexpr size_t MAX_MCP_TAB_BINARY_ARTIFACT_BYTES = 8 * 1024 * 1024;
+static constexpr size_t MAX_MCP_TAB_ARTIFACTS_TOTAL_BYTES = 32 * 1024 * 1024;
+
+static String make_mcp_artifact_preview(StringView raw_text)
+{
+    StringBuilder bounded;
+    for (auto code_point : Utf8View { raw_text }) {
+        if (bounded.length() >= 1024)
+            break;
+        bounded.append_code_point(code_point);
+    }
+    auto sanitized = sanitize_mcp_untrusted_text(bounded.string_view()).text;
+    if (sanitized.bytes().size() <= 512)
+        return sanitized;
+    StringBuilder clipped;
+    for (auto code_point : Utf8View { sanitized }) {
+        if (clipped.length() + 4 > 512)
+            break;
+        clipped.append_code_point(code_point);
+    }
+    return MUST(clipped.to_string());
+}
+
+template<typename Artifact>
+static JsonObject serialize_mcp_artifact_metadata(Artifact const& art)
+{
+    JsonObject obj;
+    obj.set("artifact_id"sv, art.id);
+    if (!art.label.is_empty())
+        obj.set("label"sv, art.label);
+    obj.set("kind"sv, art.kind);
+    obj.set("mime_type"sv, art.mime_type);
+    obj.set("source_tab_id"sv, art.source_tab_id);
+    obj.set("source_url"sv, art.source_url);
+    obj.set("source_origin"sv, art.source_origin);
+    obj.set("source_container"sv, art.source_container);
+    obj.set("byte_length"sv, static_cast<u64>(art.byte_length));
+    obj.set("sha256"sv, art.sha256);
+    obj.set("preview"sv, art.preview);
+    obj.set("created_at_ms"sv, art.created_at_ms);
+    obj.set("is_binary"sv, art.is_binary);
+    obj.set("granted_to_app_mode"sv, art.granted_to_app_mode);
+    obj.set("tainted"sv, art.tainted);
+    obj.set("sensitive_source"sv, art.sensitive_source);
+    return obj;
+}
+
+static bool mime_is_likely_text(StringView base_mime)
+{
+    return base_mime.starts_with("text/"sv)
+        || base_mime.equals_ignoring_ascii_case("application/json"sv)
+        || base_mime.equals_ignoring_ascii_case("application/ld+json"sv)
+        || base_mime.equals_ignoring_ascii_case("application/xml"sv)
+        || base_mime.equals_ignoring_ascii_case("application/xhtml+xml"sv)
+        || base_mime.equals_ignoring_ascii_case("application/javascript"sv)
+        || base_mime.equals_ignoring_ascii_case("application/x-javascript"sv)
+        || base_mime.equals_ignoring_ascii_case("image/svg+xml"sv)
+        || base_mime.ends_with("+json"sv)
+        || base_mime.ends_with("+xml"sv);
+}
+
+void Application::capture_network_response(u64 tab_id, Optional<u64> request_id, Optional<String> url_contains, Optional<String> method, Optional<String> label, bool only_2xx, MCP::OnToolCallComplete on_complete)
+{
+    if (auto err = check_mcp_read_allowed(tab_id, "capture network response"sv); err.has_value()) {
+        on_complete(mcp_error_result(*err));
+        return;
+    }
+    auto view = find_allowed_mcp_view(tab_id);
+    if (!view.has_value()) {
+        on_complete(mcp_error_result(mcp_denied_message));
+        return;
+    }
+    if (is_view_mcp_secret_tainted(tab_id)) {
+        on_complete(mcp_error_result(mcp_vault_quarantine_message));
+        return;
+    }
+    record_mcp_sensitive_read(*view);
+
+    auto entries = m_mcp_network_requests.get(tab_id);
+    if (!entries.has_value() || entries->is_empty()) {
+        on_complete(mcp_error_result("No buffered network requests found for this tab"sv));
+        return;
+    }
+
+    MCPNetworkEntry const* matched = nullptr;
+    for (size_t i = entries->size(); i-- > 0;) {
+        auto const& e = (*entries)[i];
+        if (request_id.has_value() && e.request_id != *request_id)
+            continue;
+        if (method.has_value() && !method->is_empty() && !e.method.equals_ignoring_ascii_case(*method))
+            continue;
+        if (url_contains.has_value() && !url_contains->is_empty() && !e.url.contains(*url_contains, CaseSensitivity::CaseInsensitive))
+            continue;
+        if (!request_id.has_value()) {
+            if (!e.finished || e.error.has_value())
+                continue;
+            if (only_2xx && (!e.status_code.has_value() || *e.status_code < 200 || *e.status_code >= 300))
+                continue;
+        }
+        if (e.response_body.is_empty())
+            continue;
+        matched = &e;
+        break;
+    }
+
+    if (!matched) {
+        on_complete(mcp_error_result("No matching finished network response with buffered body found"sv));
+        return;
+    }
+
+    auto raw_ctype = matched->content_type.value_or("application/octet-stream"_string);
+    auto base_mime = raw_ctype.bytes_as_string_view().find_first_split_view(';').trim_whitespace().to_ascii_lowercase_string();
+
+    bool has_nul = false;
+    for (auto b : matched->response_body.bytes()) {
+        if (b == 0) {
+            has_nul = true;
+            break;
+        }
+    }
+
+    String text_payload;
+    Optional<JsonValue> json_payload;
+    Optional<ByteBuffer> binary_payload;
+    bool is_binary = true;
+    if (!has_nul) {
+        if (auto utf8_text = String::from_utf8(StringView { matched->response_body.bytes() }); !utf8_text.is_error()) {
+            if (mime_is_likely_text(base_mime) || base_mime == "application/octet-stream"sv) {
+                is_binary = false;
+                text_payload = scrub_mcp_secrets(utf8_text.release_value());
+                if (auto parsed_json = JsonValue::from_string(text_payload); !parsed_json.is_error())
+                    json_payload = parsed_json.release_value();
+            }
+        }
+    }
+    if (is_binary) {
+        auto copied = ByteBuffer::copy(matched->response_body.bytes());
+        if (copied.is_error()) {
+            on_complete(mcp_error_result("Failed copying network response body buffer"sv));
+            return;
+        }
+        binary_payload = copied.release_value();
+    }
+
+    size_t byte_length = is_binary ? binary_payload->size() : text_payload.bytes().size();
+    auto hash_input = is_binary ? binary_payload->bytes() : text_payload.bytes();
+    auto hash_hex = MUST(String::from_byte_string(encode_hex(Crypto::Hash::digest(Crypto::Hash::HashKind::SHA256, hash_input).bytes())));
+    auto safe_label = (label.has_value() && !label->is_empty())
+        ? sanitize_mcp_untrusted_text(*label).text
+        : String {};
+    auto preview = is_binary
+        ? MUST(String::formatted("[network {}, {} bytes]", raw_ctype, byte_length))
+        : make_mcp_artifact_preview(text_payload);
+
+    auto total_artifact_bytes = [&]() -> size_t {
+        size_t total = 0;
+        for (auto const& existing : m_mcp_tab_artifacts)
+            total += existing.byte_length;
+        return total;
+    };
+    while (!m_mcp_tab_artifacts.is_empty()
+        && (m_mcp_tab_artifacts.size() >= MAX_MCP_TAB_ARTIFACTS
+            || total_artifact_bytes() + byte_length > MAX_MCP_TAB_ARTIFACTS_TOTAL_BYTES)) {
+        auto evicted = m_mcp_tab_artifacts.take_first();
+        m_mcp_preview_tokens.remove_all_matching([&](auto const&, auto const& entry) {
+            return entry.artifact_id == evicted.id;
+        });
+    }
+
+    auto parsed_url = URL::Parser::basic_parse(matched->url);
+    auto src_origin = (parsed_url.has_value() && !parsed_url->origin().is_opaque())
+        ? parsed_url->origin().serialize()
+        : (view->url().origin().is_opaque() ? String {} : view->url().origin().serialize());
+    auto src_container = view->container_id();
+    bool sensitive_source = !is_agent_isolated_container_id(src_container);
+
+    MCPTabArtifact art {
+        .id = MUST(String::formatted("art-{}", m_next_mcp_artifact_id++)),
+        .label = move(safe_label),
+        .source_tab_id = tab_id,
+        .source_url = scrub_mcp_secrets(matched->url),
+        .source_origin = move(src_origin),
+        .source_container = move(src_container),
+        .kind = "network_response"_string,
+        .mime_type = move(raw_ctype),
+        .text_payload = move(text_payload),
+        .json_payload = move(json_payload),
+        .binary_payload = move(binary_payload),
+        .byte_length = byte_length,
+        .sha256 = move(hash_hex),
+        .preview = move(preview),
+        .created_at_ms = UnixDateTime::now().milliseconds_since_epoch(),
+        .is_binary = is_binary,
+        .granted_to_app_mode = false,
+        .granted_app_origin = {},
+        .tainted = false,
+        .sensitive_source = sensitive_source,
+    };
+    auto meta = serialize_mcp_artifact_metadata(art);
+    m_mcp_tab_artifacts.append(move(art));
+
+    meta.set("request_id"sv, matched->request_id);
+    if (matched->status_code.has_value())
+        meta.set("status_code"sv, static_cast<u64>(*matched->status_code));
+    meta.set("body_truncated"sv, matched->body_truncated);
+    meta.set("artifact_count"sv, static_cast<u64>(m_mcp_tab_artifacts.size()));
+    meta = shield_mcp_json_object(this, "capture_network_response"sv, tab_id, meta);
+    on_complete(scrub_mcp_tool_result(mcp_ok_json(JsonValue { move(meta) })));
 }
 
 static bool has_full_mcp_network_rule_access(Application const& application, ViewImplementation const& view)
@@ -13214,54 +13631,6 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
     });
 }
 
-static constexpr size_t MAX_MCP_TAB_ARTIFACTS = 64;
-static constexpr size_t MAX_MCP_TAB_ARTIFACT_BYTES = 2 * 1024 * 1024;
-static constexpr size_t MAX_MCP_TAB_BINARY_ARTIFACT_BYTES = 8 * 1024 * 1024;
-static constexpr size_t MAX_MCP_TAB_ARTIFACTS_TOTAL_BYTES = 32 * 1024 * 1024;
-
-static String make_mcp_artifact_preview(StringView raw_text)
-{
-    StringBuilder bounded;
-    for (auto code_point : Utf8View { raw_text }) {
-        if (bounded.length() >= 1024)
-            break;
-        bounded.append_code_point(code_point);
-    }
-    auto sanitized = sanitize_mcp_untrusted_text(bounded.string_view()).text;
-    if (sanitized.bytes().size() <= 512)
-        return sanitized;
-    StringBuilder clipped;
-    for (auto code_point : Utf8View { sanitized }) {
-        if (clipped.length() + 4 > 512)
-            break;
-        clipped.append_code_point(code_point);
-    }
-    return MUST(clipped.to_string());
-}
-
-template<typename Artifact>
-static JsonObject serialize_mcp_artifact_metadata(Artifact const& art)
-{
-    JsonObject obj;
-    obj.set("artifact_id"sv, art.id);
-    if (!art.label.is_empty())
-        obj.set("label"sv, art.label);
-    obj.set("kind"sv, art.kind);
-    obj.set("mime_type"sv, art.mime_type);
-    obj.set("source_tab_id"sv, art.source_tab_id);
-    obj.set("source_url"sv, art.source_url);
-    obj.set("source_origin"sv, art.source_origin);
-    obj.set("source_container"sv, art.source_container);
-    obj.set("byte_length"sv, static_cast<u64>(art.byte_length));
-    obj.set("sha256"sv, art.sha256);
-    obj.set("preview"sv, art.preview);
-    obj.set("created_at_ms"sv, art.created_at_ms);
-    obj.set("is_binary"sv, art.is_binary);
-    obj.set("granted_to_app_mode"sv, art.granted_to_app_mode);
-    obj.set("tainted"sv, art.tainted);
-    return obj;
-}
-
 static constexpr StringView mcp_page_text_artifact_js = R"JS(
 const cfg = arguments[0] || {};
 let root = document.body;
@@ -13381,8 +13750,8 @@ void Application::capture_tab_artifact(u64 tab_id, String kind, Optional<String>
             .label = move(safe_label),
             .source_tab_id = tab_id,
             .source_url = move(source_url),
-            .source_origin = move(source_origin),
-            .source_container = move(source_container),
+            .source_origin = source_origin,
+            .source_container = source_container,
             .kind = move(kind_val),
             .mime_type = move(mime_type),
             .text_payload = move(text_payload),
@@ -13396,6 +13765,7 @@ void Application::capture_tab_artifact(u64 tab_id, String kind, Optional<String>
             .granted_to_app_mode = false,
             .granted_app_origin = {},
             .tainted = false,
+            .sensitive_source = !is_agent_isolated_container_id(source_container),
         };
         auto meta = serialize_mcp_artifact_metadata(art);
         m_mcp_tab_artifacts.append(move(art));
@@ -13628,6 +13998,19 @@ MCP::ArtifactReadResult Application::read_tab_artifact(StringView artifact_id)
             continue;
         if (is_mcp_artifact_quarantined(art))
             return { .http_status = 403, .error = "Tab artifact is quarantined due to Vault secret taint"_string, .payload = {} };
+        if (art.sensitive_source) {
+            bool changed = !m_mcp_egress_tainted;
+            m_mcp_egress_tainted = true;
+            if (!art.source_origin.is_empty() && m_mcp_egress_source_origins.set(art.source_origin) == HashSetResult::InsertedNewEntry)
+                changed = true;
+            if (changed) {
+                record_mcp_audit_event(
+                    "egress_guard"_string,
+                    art.source_tab_id != 0 ? Optional<u64> { art.source_tab_id } : OptionalNone {},
+                    "shield_flagged"_string,
+                    MUST(String::formatted("Read sensitive artifact {} ('{}' container) — cross-origin egress guard armed", art.id, art.source_container)));
+            }
+        }
         auto raw_bytes = (art.is_binary && art.binary_payload.has_value())
             ? art.binary_payload->bytes()
             : art.text_payload.bytes();
@@ -13644,8 +14027,10 @@ MCP::ArtifactReadResult Application::read_tab_artifact(StringView artifact_id)
                 .mime_type = art.mime_type,
                 .sha256 = art.sha256,
                 .source_container = art.source_container,
+                .source_origin = art.source_origin,
                 .bytes = copied.release_value(),
                 .is_binary = art.is_binary,
+                .sensitive_source = art.sensitive_source,
             },
         };
     }
@@ -14161,13 +14546,16 @@ void Application::capture_automation_download_artifact(u64 download_id, Optional
         (void)m_mcp_tab_artifacts.take_first();
     }
 
+    auto src_container = String::from_utf8_without_validation(normalize_download_container(dl->container_id).bytes());
+    bool sensitive_source = !is_agent_isolated_container_id(src_container);
+
     MCPTabArtifact art {
         .id = MUST(String::formatted("art-{}", m_next_mcp_artifact_id++)),
         .label = move(safe_label),
         .source_tab_id = 0,
         .source_url = scrub_mcp_secrets(dl->url.to_string()),
         .source_origin = dl->url.origin().is_opaque() ? String {} : dl->url.origin().serialize(),
-        .source_container = String::from_utf8_without_validation(normalize_download_container(dl->container_id).bytes()),
+        .source_container = move(src_container),
         .kind = "download"_string,
         .mime_type = move(mime_type),
         .text_payload = {},
@@ -14181,6 +14569,7 @@ void Application::capture_automation_download_artifact(u64 download_id, Optional
         .granted_to_app_mode = false,
         .granted_app_origin = {},
         .tainted = false,
+        .sensitive_source = sensitive_source,
     };
     auto meta = serialize_mcp_artifact_metadata(art);
     m_mcp_tab_artifacts.append(move(art));
@@ -14279,7 +14668,7 @@ static bool is_valid_preview_token(StringView token)
     return true;
 }
 
-MCP::ArtifactPublishResult Application::publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes)
+MCP::ArtifactPublishResult Application::publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source)
 {
     if (m_mcp_paused)
         return { .http_status = 403, .error = "MCP automation is currently paused by the user"_string, .metadata = {} };
@@ -14334,6 +14723,7 @@ MCP::ArtifactPublishResult Application::publish_tab_artifact(String kind, String
         .granted_to_app_mode = false,
         .granted_app_origin = {},
         .tainted = false,
+        .sensitive_source = sensitive_source,
     };
     auto meta = serialize_mcp_artifact_metadata(art);
     m_mcp_tab_artifacts.append(move(art));

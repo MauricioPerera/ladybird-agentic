@@ -57,6 +57,10 @@ struct WEBVIEW_API FlowStep {
         UploadFile,
         WaitForDownload,
         CaptureDownloadArtifact,
+        CallPageTool,
+        CaptureTabArtifact,
+        OpenArtifactPreview,
+        LoginWithCredential,
     };
 
     Action action { Action::Open };
@@ -75,6 +79,22 @@ struct WEBVIEW_API FlowStep {
     Optional<String> filename_contains;
     Optional<String> download_id;
     Optional<String> container_id;
+    Optional<String> tool_name;
+    Optional<JsonObject> arguments;
+    bool confirm_consequential { false };
+    Optional<String> kind;
+    Optional<String> root_selector;
+    bool main_content_only { true };
+    bool include_links { true };
+    Optional<size_t> max_chars;
+    bool redact_media { false };
+    Optional<String> artifact_id;
+    bool activate { true };
+    Optional<String> credential_id;
+    Optional<String> username_selector;
+    Optional<String> password_selector;
+    Optional<String> totp_selector;
+    Optional<String> submit_selector;
     Optional<u32> timeout_ms;
     Optional<u32> ms;
 };

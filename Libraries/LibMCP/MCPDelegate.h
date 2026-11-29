@@ -74,8 +74,10 @@ struct ArtifactPayload {
     String mime_type {};
     String sha256 {};
     String source_container {};
+    String source_origin {};
     ByteBuffer bytes {};
     bool is_binary { false };
+    bool sensitive_source { false };
 };
 
 struct ArtifactReadResult {
@@ -118,7 +120,7 @@ public:
     virtual void find_elements(u64 tab_id, String selector, String strategy, OnToolCallComplete) = 0;
     virtual void click_element(u64 tab_id, Optional<String> ref, Optional<String> selector, Optional<String> element_id, String strategy, Optional<i32> x, Optional<i32> y, String button, u32 click_count, Vector<String> modifiers, OnToolCallComplete) = 0;
     virtual void type_text(u64 tab_id, Optional<String> ref, Optional<String> selector, Optional<String> element_id, String text, bool clear_first, String strategy, bool use_keyboard, OnToolCallComplete) = 0;
-    virtual void get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, OnToolCallComplete) = 0;
+    virtual void get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, bool diff, OnToolCallComplete) = 0;
     virtual void get_page_markdown(u64 tab_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, OnToolCallComplete on_complete)
     {
         (void)tab_id;
@@ -142,6 +144,16 @@ public:
     virtual void wait_for_notification(Optional<u64> tab_id, Optional<String> origin, Optional<String> title_contains, Optional<String> body_contains, Optional<String> event_type, u32 timeout_ms, OnToolCallComplete) = 0;
     virtual void get_console_logs(u64 tab_id, size_t limit, bool clear, OnToolCallComplete) = 0;
     virtual void get_network_requests(u64 tab_id, size_t limit, bool clear, bool only_errors, OnToolCallComplete) = 0;
+    virtual void capture_network_response(u64 tab_id, Optional<u64> request_id, Optional<String> url_contains, Optional<String> method, Optional<String> label, bool only_2xx, OnToolCallComplete on_complete)
+    {
+        (void)tab_id;
+        (void)request_id;
+        (void)url_contains;
+        (void)method;
+        (void)label;
+        (void)only_2xx;
+        on_complete({ .is_error = true, .text = "capture_network_response not implemented"_string });
+    }
     virtual void add_network_rule(u64 tab_id, JsonObject rule_args, OnToolCallComplete on_complete)
     {
         (void)tab_id;
@@ -255,12 +267,13 @@ public:
         (void)artifact_id;
         return { .http_status = 404, .error = "Tab artifact not found"_string, .payload = {} };
     }
-    virtual ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes)
+    virtual ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source)
     {
         (void)kind;
         (void)label;
         (void)mime_type;
         (void)bytes;
+        (void)sensitive_source;
         return { .http_status = 501, .error = "publish_tab_artifact not implemented"_string, .metadata = {} };
     }
     virtual void open_artifact_preview(String artifact_id, bool activate, bool wait_for_load, OnToolCallComplete on_complete)
