@@ -1,0 +1,95 @@
+name: QA PR 32 TestMachBootstrap
+on:
+  push:
+    branches: ['qa/pr32-machbootstrap-ba0e27bec1']
+
+permissions:
+  contents: read
+
+jobs:
+  test-mach-bootstrap:
+    name: TestMachBootstrap on macOS 26 arm64
+    runs-on: macos-26
+    timeout-minutes: 355
+    env:
+      QA_SOURCE_COMMIT: '80574784425bbd68495dc79ee9958465b672fef5'
+      QA_SOURCE_TREE: '088fc4d8e6596ebeaeef1e37cad8682b188db6f0'
+      QA_BASE_COMMIT: 'ba0e27bec1100cff1ff5b24e99eb7dbd901f7f95'
+      QA_TEST_COUNT: '10'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      VCPKG_MAX_CONCURRENCY: '3'
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - name: Check out the tested source
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: '80574784425bbd68495dc79ee9958465b672fef5'
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify source and runner
+        shell: bash
+        run: |
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$QA_SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^)" = "$QA_BASE_COMMIT"
+          test "$(git rev-parse HEAD^{tree})" = "$QA_SOURCE_TREE"
+          sw_vers
+          xcodebuild -version
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Install macOS build prerequisites
+        shell: bash
+        run: |
+          brew install autoconf autoconf-archive automake bash libtool make nasm ninja pkg-config
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          rustup toolchain install
+          rustc --version
+          cargo --version
+          wasm_tools=wasm-tools-1.243.0-aarch64-macos
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/$wasm_tools.tar.gz" \
+            "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.243.0/$wasm_tools.tar.gz"
+          tar -xzf "$RUNNER_TEMP/$wasm_tools.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$wasm_tools" >> "$GITHUB_PATH"
+
+      - name: Configure Release build
+        shell: bash
+        run: |
+          set -euo pipefail
+          python_bin="$(python3 Meta/Utils/python_environment.py --print-bin)"
+          if [ -d "$python_bin" ]; then python_bin="$python_bin/python3"; fi
+          test -x "$python_bin"
+          export PATH="$(dirname "$python_bin"):$PATH"
+          export CC="$(xcrun --find clang)" CXX="$(xcrun --find clang++)"
+          vcpkg_dir="$GITHUB_WORKSPACE/Build/vcpkg-release"
+          mkdir -p "$GITHUB_WORKSPACE/Build"
+          vcpkg_pin=$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])')
+          git clone -q --no-checkout https://github.com/microsoft/vcpkg.git "$vcpkg_dir"
+          git -C "$vcpkg_dir" checkout --detach "$vcpkg_pin"
+          "$vcpkg_dir/bootstrap-vcpkg.sh" -disableMetrics
+          cmake --preset Release -B Build/qa-pr32 \
+            -DPython3_EXECUTABLE="$python_bin" \
+            -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" \
+            -DCMAKE_BUILD_TYPE=Release -DENABLE_GUI_TARGETS=OFF \
+            -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF
+
+      - name: Build TestLibIPC
+        shell: bash
+        run: cmake --build Build/qa-pr32 --target TestLibIPC --parallel 3
+
+      - name: Run TestMachBootstrap
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LADYBIRD_SOURCE_DIR="$GITHUB_WORKSPACE"
+          test_bin="$GITHUB_WORKSPACE/Build/qa-pr32/bin/TestLibIPC"
+          "$test_bin" --suite TestMachBootstrap --list 2>&1 | tee "$RUNNER_TEMP/mach-bootstrap-list.txt"
+          test "$(grep -c 'TestMachBootstrap::' "$RUNNER_TEMP/mach-bootstrap-list.txt")" = "$QA_TEST_COUNT"
+          cd "$GITHUB_WORKSPACE/Build/qa-pr32/Tests/LibIPC"
+          "$test_bin" --suite TestMachBootstrap 2>&1 | tee "$RUNNER_TEMP/mach-bootstrap-result.txt"
+          grep -F "All $QA_TEST_COUNT tests passed." "$RUNNER_TEMP/mach-bootstrap-result.txt"
+          git -C "$GITHUB_WORKSPACE" diff --quiet HEAD
+          printf 'PR32_MACOS_SUITE_PASSED tree=%s tests=%s\n' "$QA_SOURCE_TREE" "$QA_TEST_COUNT"
