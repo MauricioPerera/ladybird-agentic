@@ -636,7 +636,8 @@ private:
     ErrorOr<void> launch_devtools_server();
     ErrorOr<void> launch_mcp_server();
     void ensure_notification_observer();
-    Optional<ViewImplementation&> find_or_adopt_service_view(AppServiceConfig const&, Optional<StringView> preferred_container = {});
+    Optional<ViewImplementation&> find_mapped_service_view(AppServiceConfig const&);
+    Optional<ViewImplementation&> find_or_adopt_service_view(AppServiceConfig const&);
     void app_service_read_markdown(StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
     void app_service_list_tools(StringView service_id, bool include_declarative, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
     void app_service_call_tool(StringView service_id, String tool_name, JsonObject arguments, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
