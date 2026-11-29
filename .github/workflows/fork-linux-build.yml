@@ -32,8 +32,16 @@ jobs:
     outputs:
       packages-cache-key: ${{ steps.release-checksums.outputs.cache-key }}
       manifest-digest: ${{ steps.release-checksums.outputs.manifest-digest }}
+      source-sha: ${{ steps.source-commit.outputs.sha }}
 
     steps:
+      - name: Require branch protection for a release from the default branch
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !github.ref_protected
+        shell: bash
+        run: |
+          echo "::error::Enable branch protection or an active branch ruleset on the default branch before publishing Linux packages."
+          exit 1
+
       - name: Validate release version input
         shell: bash
         env:
@@ -52,7 +60,23 @@ jobs:
           docker image prune -af || true
           df -h /
 
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify checked-out source commit
+        id: source-commit
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.sha }}
+        run: |
+          actual_source_sha="$(git rev-parse HEAD)"
+          if [[ "$actual_source_sha" != "$EXPECTED_SOURCE_SHA" ]]; then
+            echo "Checked out $actual_source_sha instead of expected source commit $EXPECTED_SOURCE_SHA" >&2
+            exit 1
+          fi
+          echo "sha=$actual_source_sha" >> "$GITHUB_OUTPUT"
 
       - name: Test Linux release publishing
         run: python3 -B Meta/test_publish_linux_release.py
@@ -72,7 +96,7 @@ jobs:
 
       - name: Restore vcpkg binary cache
         id: vcpkg-cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/Build/caches/vcpkg-binary-cache
           key: vcpkg-linux-x64-dist-${{ hashFiles('vcpkg.json') }}
@@ -91,7 +115,7 @@ jobs:
 
       - name: Save vcpkg binary cache
         if: ${{ always() && steps.vcpkg-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/Build/caches/vcpkg-binary-cache
           key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
@@ -239,7 +263,7 @@ jobs:
 
       # Transfer only the release files through the repository cache so artifact storage limits cannot block publication.
       - name: Save Linux packages for publication
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: ${{ steps.release-checksums.outputs.cache-key }}
           path: |
@@ -250,18 +274,37 @@ jobs:
   publish-release:
     name: Publish Ubuntu 24.04 Release
     needs: build-ubuntu-2404-x86_64
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref_protected &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     permissions:
       contents: write
 
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.build-ubuntu-2404-x86_64.outputs.source-sha }}
           persist-credentials: false
+
+      - name: Verify release source commit
+        shell: bash
+        env:
+          BUILD_SOURCE_SHA: ${{ needs.build-ubuntu-2404-x86_64.outputs.source-sha }}
+          EVENT_SOURCE_SHA: ${{ github.sha }}
+        run: |
+          checked_out_sha="$(git rev-parse HEAD)"
+          if [[ ! "$BUILD_SOURCE_SHA" =~ ^[a-f0-9]{40}$ \
+                || "$BUILD_SOURCE_SHA" != "$EVENT_SOURCE_SHA" \
+                || "$checked_out_sha" != "$EVENT_SOURCE_SHA" ]]; then
+            echo "Build, event, and checked-out source commits do not match" >&2
+            exit 1
+          fi
 
       - name: Restore Linux packages for publication
         id: release-packages
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: ${{ needs.build-ubuntu-2404-x86_64.outputs.packages-cache-key }}
           path: |
