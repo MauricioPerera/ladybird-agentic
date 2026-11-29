@@ -552,6 +552,8 @@ export class Win32Sandbox {
       }
       const pngHostPath = assertInsideDir(outDir, path.join(outDir, ...pngRel.split("/")));
       fs.mkdirSync(path.dirname(pngHostPath), { recursive: true });
+      // The output directory survives runs, so start this capture with an empty path.
+      fs.rmSync(pngHostPath, { force: true });
       cliArgs.push(`--png=${pngHostPath}`);
     }
 

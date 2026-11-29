@@ -82,6 +82,9 @@ if (getArg("app") === "wait-for-reset") {
   setTimeout(() => {}, 12000);
   return;
 }
+if (getArg("app") === "exit-before-capture") {
+  process.exit(1);
+}
 const inputPath = path.join(vfsTree, "in", "by-label", "payload.txt");
 const inputText = fs.existsSync(inputPath) ? fs.readFileSync(inputPath, "utf8") : "";
 if (saveVfs) {
@@ -101,6 +104,28 @@ console.log("FAKE_WIN32_OK");
 `,
   );
 }
+
+test("a run that exits before capturing does not reuse a PNG from an earlier run", async (t) => {
+  const tmpFake = fs.mkdtempSync(path.join(os.tmpdir(), "fake-berrry-"));
+  const sandbox = new Win32Sandbox({ berrryWineDir: tmpFake });
+  t.after(async () => {
+    await sandbox.reset();
+    fs.rmSync(tmpFake, { recursive: true, force: true });
+  });
+  createFakeBerrryDir(tmpFake);
+
+  const renderPng = "frames/capture.png";
+  const first = await sandbox.run({ app: "freecell", renderPng });
+  assert.equal(first.exit_code, 0);
+  assert.equal(first.png_output, renderPng);
+  assert.ok(sandbox.readOutput(renderPng).byte_length > 0);
+
+  const second = await sandbox.run({ app: "exit-before-capture", renderPng });
+  assert.equal(second.exit_code, 1);
+  assert.equal(second.png_output, null);
+  assert.deepEqual(second.out_files.map((file) => file.path), ["summary.json"]);
+  assert.throws(() => sandbox.readOutput(renderPng), /does not exist/);
+});
 
 test("Artifact Bus mount, SHA-256 verify, sensitive taint propagation, confined execution, publish, and reset", async () => {
   const tmpFake = fs.mkdtempSync(path.join(os.tmpdir(), "fake-berrry-"));
