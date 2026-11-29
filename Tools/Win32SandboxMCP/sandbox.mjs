@@ -333,7 +333,7 @@ export class Win32Sandbox {
     fs.writeFileSync(path.join(inDir, "manifest.json"), JSON.stringify(manifest, null, 2));
   }
 
-  async mountLadybirdArtifacts(artifactIds, { ladybirdMcpUrl } = {}) {
+  async mountLadybirdArtifacts(artifactIds, { ladybirdMcpUrl, signal } = {}) {
     if (!Array.isArray(artifactIds) || artifactIds.length === 0) {
       throw new Error("artifact_ids must be a non-empty array");
     }
@@ -355,7 +355,7 @@ export class Win32Sandbox {
       const headers = { Authorization: `Bearer ${token}` };
       if (sessionId) headers["Mcp-Session-Id"] = sessionId;
 
-      const resp = await fetch(`${origin}/mcp/artifacts/${encodeURIComponent(id)}`, { headers });
+      const resp = await fetch(`${origin}/mcp/artifacts/${encodeURIComponent(id)}`, { headers, signal });
       if (!resp.ok) {
         const errBody = await resp.text().catch(() => "");
         throw new Error(`Ladybird MCP returned ${resp.status} for artifact '${id}': ${errBody}`);
@@ -479,7 +479,8 @@ export class Win32Sandbox {
     ladybirdArtifacts,
     files,
     ladybirdMcpUrl,
-  } = {}) {
+  } = {}, { signal } = {}) {
+    signal?.throwIfAborted();
     const hasExe = typeof exe === "string" && exe.trim().length > 0;
     const hasApp = typeof app === "string" && app.trim().length > 0;
     if (hasExe === hasApp) {
@@ -497,8 +498,9 @@ export class Win32Sandbox {
     const { vfsDir, inDir, overlayDir, outDir } = this.ensureJail();
 
     if (Array.isArray(ladybirdArtifacts) && ladybirdArtifacts.length > 0) {
-      await this.mountLadybirdArtifacts(ladybirdArtifacts, { ladybirdMcpUrl });
+      await this.mountLadybirdArtifacts(ladybirdArtifacts, { ladybirdMcpUrl, signal });
     }
+    signal?.throwIfAborted();
     if (files !== undefined) {
       this.stageInlineFiles(files);
     }
@@ -577,11 +579,18 @@ export class Win32Sandbox {
         windowsHide: true,
       });
       this.activeChild = child;
+      const interrupt = () => killChildTree(child);
+      signal?.addEventListener("abort", interrupt, { once: true });
 
       const timer = setTimeout(() => {
         timedOut = true;
         killChildTree(child);
       }, boundedTimeout);
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", interrupt);
+        if (this.activeChild === child) this.activeChild = null;
+      };
 
       child.stdout.on("data", (chunk) => {
         if (stdoutBytes <= boundedOutBytes * 2) {
@@ -595,22 +604,21 @@ export class Win32Sandbox {
           stderrBytes += chunk.byteLength;
         }
       });
-      child.on("error", (err) => {
-        clearTimeout(timer);
-        if (this.activeChild === child) this.activeChild = null;
+      child.once("error", (err) => {
+        cleanup();
         reject(err);
       });
-      child.on("close", (code, signal) => {
-        clearTimeout(timer);
-        if (this.activeChild === child) this.activeChild = null;
+      child.once("close", (code, exitSignal) => {
+        cleanup();
         resolve({
           exitCode: code,
-          signal,
+          signal: exitSignal,
           stdout: Buffer.concat(stdoutChunks).toString("utf8"),
           stderr: Buffer.concat(stderrChunks).toString("utf8"),
         });
       });
     });
+    signal?.throwIfAborted();
 
     for (const sentinelPath of [
       path.join(outDir, ".ladybird-win32-dir"),

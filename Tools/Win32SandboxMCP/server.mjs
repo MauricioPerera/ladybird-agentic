@@ -213,7 +213,7 @@ function toolError(err) {
   };
 }
 
-async function handleToolCall(name, args) {
+async function handleToolCall(name, args, signal) {
   const params = args && typeof args === "object" && !Array.isArray(args) ? args : {};
   switch (name) {
     case "win32_status":
@@ -239,7 +239,7 @@ async function handleToolCall(name, args) {
           ladybirdArtifacts: params.ladybird_artifacts,
           files: params.files,
           ladybirdMcpUrl: params.ladybird_mcp_url,
-        }),
+        }, { signal }),
       );
     case "win32_read_output":
       return toolOk(
@@ -264,6 +264,7 @@ async function handleToolCall(name, args) {
 }
 
 let queue = Promise.resolve();
+const pendingRuns = new Set();
 
 function handleLine(line) {
   const trimmed = line.trim();
@@ -282,6 +283,13 @@ function handleLine(line) {
   }
 
   const hasId = Object.prototype.hasOwnProperty.call(req, "id") && req.id !== undefined;
+  const toolName = hasId && req.method === "tools/call" ? req.params?.name : undefined;
+  const runController = toolName === "win32_run" ? new AbortController() : null;
+  if (runController) pendingRuns.add(runController);
+  if (toolName === "win32_reset") {
+    // Interrupt runs already in the queue, then let reset clean up in queue order.
+    for (const run of pendingRuns) run.abort(new Error("Win32 run interrupted by reset"));
+  }
 
   queue = queue.then(async () => {
     try {
@@ -314,16 +322,15 @@ function handleLine(line) {
       }
 
       if (req.method === "tools/call") {
-        const toolName = req.params?.name;
         if (typeof toolName !== "string" || !toolName) {
           sendError(req.id, -32602, "Invalid params: missing tool name");
           return;
         }
         try {
-          const result = await handleToolCall(toolName, req.params?.arguments);
+          const result = await handleToolCall(toolName, req.params?.arguments, runController?.signal);
           sendResult(req.id, result);
         } catch (err) {
-          sendResult(req.id, toolError(err));
+          sendResult(req.id, toolError(runController?.signal.reason ?? err));
         }
         return;
       }
@@ -333,6 +340,8 @@ function handleLine(line) {
       if (hasId) {
         sendError(req.id, -32603, err instanceof Error ? err.message : String(err));
       }
+    } finally {
+      if (runController) pendingRuns.delete(runController);
     }
   });
 }

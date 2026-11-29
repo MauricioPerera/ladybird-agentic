@@ -6,7 +6,7 @@ const MAX_SAVED_RUNS = 30;
 const MAX_LOG_CHARS = 32_768;
 
 const memoryKv = new Map();
-let currentObjectUrl = null;
+let currentPreview = null;
 let selectedRunId = null;
 
 function escapeHtml(text) {
@@ -95,28 +95,33 @@ async function readArtifactHandleBytes(handleObj, label) {
   };
 }
 
-function displayPngBytes(bytes, caption) {
+function displayPngBytes(runId, bytes, caption) {
   const img = document.getElementById("preview-img");
   const empty = document.getElementById("preview-empty");
   const meta = document.getElementById("preview-meta");
 
-  if (currentObjectUrl) {
-    URL.revokeObjectURL(currentObjectUrl);
-    currentObjectUrl = null;
-  }
-
   const blob = new Blob([bytes], { type: "image/png" });
-  const nextUrl = URL.createObjectURL(blob);
-  currentObjectUrl = nextUrl;
+  const preview = { runId, url: URL.createObjectURL(blob) };
+  currentPreview = preview;
 
   meta.textContent = caption;
   empty.style.display = "none";
 
   return new Promise((resolve) => {
     let settled = false;
-    const finish = async () => {
+    const finish = async (loaded) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      if (currentPreview !== preview) {
+        resolve(false);
+        return;
+      }
+      if (!loaded) {
+        clearPreview("Could not display the PNG screenshot.");
+        resolve(false);
+        return;
+      }
       img.classList.add("visible");
       if (typeof img.decode === "function") {
         try {
@@ -125,17 +130,13 @@ function displayPngBytes(bytes, caption) {
           // Ignore decode fallback errors once loaded.
         }
       }
-      resolve(true);
+      resolve(currentPreview === preview);
     };
 
-    img.onload = () => { void finish(); };
-    img.onerror = () => {
-      if (settled) return;
-      settled = true;
-      resolve(false);
-    };
-    setTimeout(() => { void finish(); }, 1500);
-    img.src = nextUrl;
+    img.onload = () => { void finish(true); };
+    img.onerror = () => { void finish(false); };
+    const timer = setTimeout(() => { void finish(true); }, 1500);
+    img.src = preview.url;
   });
 }
 
@@ -143,10 +144,12 @@ function clearPreview(message = "No PNG artifact attached.") {
   const img = document.getElementById("preview-img");
   const empty = document.getElementById("preview-empty");
   const meta = document.getElementById("preview-meta");
-  if (currentObjectUrl) {
-    URL.revokeObjectURL(currentObjectUrl);
-    currentObjectUrl = null;
+  if (currentPreview) {
+    URL.revokeObjectURL(currentPreview.url);
+    currentPreview = null;
   }
+  img.onload = null;
+  img.onerror = null;
   img.removeAttribute("src");
   img.classList.remove("visible");
   empty.style.display = "block";
@@ -232,6 +235,22 @@ function renderRunOutput(run) {
   consoleEl.textContent = combined.length > 0 ? combined.join("\n\n") : "(no stdout/stderr output)";
 }
 
+function selectRun(run) {
+  if (currentPreview?.runId !== run.run_id) {
+    const shot = run.screenshot;
+    if (shot) {
+      const summary = `${shot.width}x${shot.height} PNG (${shot.byte_length} bytes) | sha256=${shot.sha256?.slice(0, 16) || "?"}...`;
+      clearPreview(`${summary} (re-run record_win32_run to stream frame bytes)`);
+    } else {
+      clearPreview("No PNG screenshot attached to this triage record.");
+    }
+  }
+  selectedRunId = run.run_id;
+  updateTaintBadge(Boolean(run.sensitive_tainted));
+  renderPeSummary(run.pe_summary || null, run.pe_sha256 || null, run.pe_artifact_id || null);
+  renderRunOutput(run);
+}
+
 async function loadAllRuns() {
   const kv = getKvBackend();
   const rawIdx = await kv.get(RUNS_INDEX_KEY);
@@ -268,18 +287,7 @@ function renderRunsList(runs) {
       <div class="run-item-sub">${escapeHtml(formatLabel)} | exit=${escapeHtml(String(run.exit_code ?? "?"))} | ${escapeHtml(run.recorded_at)}</div>
     `;
     btn.addEventListener("click", () => {
-      selectedRunId = run.run_id;
-      updateTaintBadge(Boolean(run.sensitive_tainted));
-      renderPeSummary(run.pe_summary || null, run.pe_sha256 || null, run.pe_artifact_id || null);
-      renderRunOutput(run);
-      if (run.screenshot) {
-        const msg = `${run.screenshot.width}x${run.screenshot.height} PNG (${run.screenshot.byte_length} bytes) | sha256=${run.screenshot.sha256?.slice(0, 16) || "?"}...`;
-        if (!document.getElementById("preview-img").classList.contains("visible")) {
-          clearPreview(`${msg} (re-run record_win32_run to stream frame bytes)`);
-        }
-      } else {
-        clearPreview("No PNG screenshot attached to this triage record.");
-      }
+      selectRun(run);
       renderRunsList(runs);
     });
     list.appendChild(btn);
@@ -401,6 +409,7 @@ function registerWebMcpTools() {
       }
 
       let screenshotInfo = null;
+      let screenshotBytes = null;
       if (args?.screenshot_handle !== undefined && args?.screenshot_handle !== null) {
         const pngData = await readArtifactHandleBytes(args.screenshot_handle, "screenshot_handle");
         const pngMeta = parsePngHeader(pngData.bytes);
@@ -413,12 +422,7 @@ function registerWebMcpTools() {
           ...pngMeta,
           sha256: pngSha256,
         };
-        await displayPngBytes(
-          pngData.bytes,
-          `PNG ${pngMeta.width}x${pngMeta.height} (${pngMeta.byte_length} bytes) | artifact=${pngData.artifactId} | sha256=${pngSha256.slice(0, 16)}...`,
-        );
-      } else {
-        clearPreview("No PNG screenshot provided for this triage run.");
+        screenshotBytes = pngData.bytes;
       }
 
       const sensitiveTainted = Boolean(args?.sensitive_tainted);
@@ -450,12 +454,17 @@ function registerWebMcpTools() {
       await kv.set(`${RUN_KEY_PREFIX}${runId}`, record);
       await kv.set(RUNS_INDEX_KEY, nextIds);
 
-      selectedRunId = runId;
-      updateTaintBadge(sensitiveTainted);
-      renderPeSummary(peSummary, peSha256, peArtifactId);
-      renderRunOutput(record);
       const allRuns = await loadAllRuns();
+      selectRun(record);
       renderRunsList(allRuns);
+      if (screenshotInfo) {
+        const { width, height, byte_length, artifact_id, sha256 } = screenshotInfo;
+        await displayPngBytes(
+          runId,
+          screenshotBytes,
+          `PNG ${width}x${height} (${byte_length} bytes) | artifact=${artifact_id} | sha256=${sha256.slice(0, 16)}...`,
+        );
+      }
 
       return {
         ok: true,
@@ -519,10 +528,7 @@ registerWebMcpTools();
 void (async () => {
   const runs = await loadAllRuns();
   if (runs.length > 0) {
-    selectedRunId = runs[0].run_id;
-    updateTaintBadge(Boolean(runs[0].sensitive_tainted));
-    renderPeSummary(runs[0].pe_summary || null, runs[0].pe_sha256 || null, runs[0].pe_artifact_id || null);
-    renderRunOutput(runs[0]);
+    selectRun(runs[0]);
   }
   renderRunsList(runs);
 })();

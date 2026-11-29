@@ -152,3 +152,88 @@ test("parsePngHeader and sha256Hex validate binary payloads accurately", async (
   const expectedSha = crypto.createHash("sha256").update(sample).digest("hex");
   assert.equal(await sha256Hex(sample), expectedSha);
 });
+
+test("switching triage runs clears the previous PNG, even if its load is still pending", async (t) => {
+  const makeElement = () => {
+    const classes = new Set();
+    return {
+      children: [],
+      style: {},
+      classList: {
+        add(name) { classes.add(name); },
+        remove(name) { classes.delete(name); },
+        contains(name) { return classes.has(name); },
+        toggle(name, force) { if (force) classes.add(name); else classes.delete(name); },
+      },
+      set innerHTML(value) { this.markup = value; this.children.length = 0; },
+      appendChild(child) { this.children.push(child); },
+      addEventListener(type, callback) { this[type] = callback; },
+      removeAttribute(name) { delete this[name]; },
+    };
+  };
+  const elements = new Map();
+  const getElementById = (id) => {
+    if (!elements.has(id)) elements.set(id, makeElement());
+    return elements.get(id);
+  };
+  const tools = new Map();
+  const globals = {
+    document: { getElementById, createElement: makeElement },
+    navigator: { modelContext: { registerTool(tool) { tools.set(tool.name, tool.execute); } } },
+    window: { ladybirdApp: { artifacts: { async readBytes(id) { return buildSyntheticPng(Number(id), 480); } } } },
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else delete globalThis[name];
+    });
+  }
+
+  const preview = getElementById("preview-img");
+  const revocations = t.mock.method(URL, "revokeObjectURL");
+  let notifyImageAssigned = (callback) => queueMicrotask(callback);
+  let assignedUrl;
+  Object.defineProperty(preview, "src", {
+    get: () => assignedUrl,
+    set(url) {
+      assignedUrl = url;
+      notifyImageAssigned(preview.onload);
+    },
+  });
+  preview.removeAttribute = (name) => {
+    assert.equal(name, "src");
+    assignedUrl = undefined;
+  };
+  await import("../app.js");
+  const record = tools.get("record_win32_run");
+  const runs = getElementById("runs-list");
+  const select = (title) => runs.children.find((button) => button.markup.includes(`>${title}</span>`)).click();
+
+  await record({ run_title: "Older clean run", screenshot_handle: { artifact_id: "320" } });
+  await record({ run_title: "Newer tainted run", screenshot_handle: { artifact_id: "640" }, sensitive_tainted: true });
+  const newerUrl = preview.src;
+  assert.ok(newerUrl);
+  select("Newer tainted run");
+  assert.equal(preview.src, newerUrl);
+  assert.equal(preview.classList.contains("visible"), true);
+
+  select("Older clean run");
+  assert.equal(getElementById("badge-taint").textContent, "PROVENANCE: CLEAN");
+  assert.equal(preview.src, undefined);
+  assert.equal(preview.classList.contains("visible"), false);
+  assert.match(getElementById("preview-meta").textContent, /320x480/);
+  assert.ok(revocations.mock.calls.some((call) => call.arguments[0] === newerUrl));
+
+  const imageAssigned = new Promise((resolve) => { notifyImageAssigned = resolve; });
+  const recording = record({ run_title: "Pending tainted run", screenshot_handle: { artifact_id: "800" }, sensitive_tainted: true });
+  const finishLoading = await imageAssigned;
+  select("Older clean run");
+  await finishLoading();
+  await recording;
+  assert.equal(getElementById("badge-taint").textContent, "PROVENANCE: CLEAN");
+  assert.equal(preview.src, undefined);
+  assert.equal(preview.classList.contains("visible"), false);
+  assert.match(getElementById("preview-meta").textContent, /320x480/);
+});

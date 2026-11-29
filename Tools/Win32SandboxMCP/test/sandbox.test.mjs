@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -72,6 +75,13 @@ const vfsTree = getArg("vfs-tree");
 const exe = getArg("exe");
 const saveVfs = getArg("save-vfs");
 const pngOut = getArg("png");
+if (getArg("app") === "wait-for-reset") {
+  const marker = path.join(__dirname, "started");
+  fs.writeFileSync(marker + ".tmp", path.dirname(vfsTree));
+  fs.renameSync(marker + ".tmp", marker);
+  setTimeout(() => {}, 12000);
+  return;
+}
 const inputPath = path.join(vfsTree, "in", "by-label", "payload.txt");
 const inputText = fs.existsSync(inputPath) ? fs.readFileSync(inputPath, "utf8") : "";
 if (saveVfs) {
@@ -256,4 +266,64 @@ test("stdio JSON-RPC server exposes 6 win32 tools and handles win32_status / win
   assert.equal(statusPayload.host_fs_enabled, false);
   const resetPayload = JSON.parse(lines[3].result.content[0].text);
   assert.equal(resetPayload.reset, true);
+});
+
+test("stdio reset interrupts active and queued runs before cleaning the jail", async (t) => {
+  const tmpFake = fs.mkdtempSync(path.join(os.tmpdir(), "fake-berrry-"));
+  createFakeBerrryDir(tmpFake);
+  const child = spawn(process.execPath, [path.join(ROOT, "server.mjs")], {
+    cwd: ROOT,
+    env: { ...process.env, BERRRY_WINE_DIR: tmpFake },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const closed = once(child, "close");
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  t.after(async () => {
+    child.stdin.end();
+    await closed;
+    lines.close();
+    fs.rmSync(tmpFake, { recursive: true, force: true });
+  });
+
+  const send = (id, name, args = {}) => child.stdin.write(`${JSON.stringify({
+    jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args },
+  })}\n`);
+  const responses = lines[Symbol.asyncIterator]();
+
+  send(1, "win32_run", { app: "wait-for-reset", files: { "discard.txt": "workspace state" } });
+  const marker = path.join(tmpFake, "test", "started");
+  const startup = AbortSignal.timeout(8000);
+  while (!fs.existsSync(marker)) {
+    await delay(20, undefined, { signal: startup });
+  }
+  const jailDir = fs.readFileSync(marker, "utf8");
+  assert.ok(fs.existsSync(jailDir));
+
+  send(2, "win32_run", { app: "wait-for-reset" });
+  send(3, "win32_reset");
+  send(4, "win32_status");
+  send(5, "win32_run", { app: "freecell" });
+
+  const deadline = delay(8000, null, { ref: false });
+  const readResult = async (id) => {
+    const response = await Promise.race([responses.next(), deadline]);
+    assert.ok(response && !response.done, `Expected response ${id} before the fake runner exited normally`);
+    const message = JSON.parse(response.value);
+    assert.equal(message.id, id);
+    return message.result;
+  };
+  for (const id of [1, 2]) {
+    const run = await readResult(id);
+    assert.equal(run.isError, true);
+    assert.match(JSON.parse(run.content[0].text).error, /interrupted by reset/);
+  }
+  const reset = await readResult(3);
+  const state = await readResult(4);
+  assert.equal(JSON.parse(reset.content[0].text).reset, true);
+  assert.deepEqual(JSON.parse(state.content[0].text).inline_files, []);
+  assert.equal(fs.existsSync(jailDir), false);
+
+  const nextRun = await readResult(5);
+  assert.equal(nextRun.isError, false);
+  assert.equal(JSON.parse(nextRun.content[0].text).exit_code, 0);
 });
