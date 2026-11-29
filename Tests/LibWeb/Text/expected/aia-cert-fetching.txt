@@ -1,5 +1,6 @@
-DER intermediate via AIA: loaded
-PKCS#7 intermediate via AIA: loaded
+server-provided intermediate: loaded
+DER intermediate at a loopback AIA URL: failed
+PKCS#7 intermediate at a loopback AIA URL: failed
 dead AIA URL: failed
 untrusted intermediate (must not validate): failed
-both hosts sharing an intermediate: loaded, loaded
+both hosts sharing a loopback AIA URL: failed, failed

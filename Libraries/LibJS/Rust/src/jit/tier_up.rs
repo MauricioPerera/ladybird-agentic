@@ -297,6 +297,12 @@ pub fn on_budget_exhausted(vm: &Vm, pc: u32, is_loop: bool) {
             return;
         }
     }
+    // In synchronous mode the compiler also uses this thread's native stack. Leave room for the interpreter
+    // to unwind deep calls, and let the executable try to tier up again on a later invocation.
+    if options.sync && !vm.has_jit_native_stack_headroom() {
+        executable.head.tier_up_budget.set(compile_wait_budget(options));
+        return;
+    }
     let Some(code) = code_to_compile(vm) else {
         refuse_jit_compile(vm, &executable);
         return;
