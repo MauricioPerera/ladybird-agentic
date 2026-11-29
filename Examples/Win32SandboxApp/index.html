@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Win32 Sandbox Inspector</title>
+  <script src="/__ladybird_bridge.js"></script>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div>
+        <h1>Win32 Sandbox Inspector</h1>
+        <div class="subtitle">Air-gapped PE/NE header inspection &amp; rendered Wasm desktop triage</div>
+      </div>
+    </div>
+    <div class="badges">
+      <span class="badge" id="badge-network">network: checking...</span>
+      <span class="badge" id="badge-coi">crossOriginIsolated: checking...</span>
+      <span class="badge" id="badge-sab">SharedArrayBuffer: checking...</span>
+      <span class="badge clean" id="badge-taint">PROVENANCE: CLEAN</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="column">
+      <article class="card">
+        <div class="card-header">
+          <h2>Win32 Desktop Frame</h2>
+          <button type="button" class="btn" id="btn-zoom">Toggle 1:1 Zoom</button>
+        </div>
+        <div class="preview-stage" id="preview-stage">
+          <img id="preview-img" alt="Rendered Win32 sandbox frame" />
+          <div class="empty-state" id="preview-empty">
+            No Win32 frame loaded yet. Waiting for WebMCP tool <code>record_win32_run</code>.
+          </div>
+        </div>
+        <div class="meta-line" id="preview-meta">No PNG artifact attached.</div>
+      </article>
+
+      <article class="card">
+        <div class="card-header">
+          <h2>Saved Triage Runs (AppStore.db)</h2>
+          <button type="button" class="btn" id="btn-clear">Clear History</button>
+        </div>
+        <div class="runs-list" id="runs-list">
+          <div class="empty-state">No triage runs recorded yet.</div>
+        </div>
+      </article>
+    </section>
+
+    <section class="column">
+      <article class="card">
+        <div class="card-header">
+          <h2>PE / NE Binary Summary</h2>
+        </div>
+        <div id="pe-summary" class="empty-state">
+          Call <code>inspect_pe_artifact</code> or <code>record_win32_run</code> with <code>$artifact_handle:&lt;id&gt;</code>.
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-header">
+          <h2>Section Table &amp; Entropy</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>VirtAddr</th>
+                <th>VirtSize</th>
+                <th>RawSize</th>
+                <th>Chars</th>
+                <th>Entropy</th>
+              </tr>
+            </thead>
+            <tbody id="sections-body">
+              <tr>
+                <td colspan="6" class="empty-state">No sections parsed yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-header">
+          <h2>Win32 Sandbox Output</h2>
+        </div>
+        <div class="meta-line" id="run-meta">No sandbox execution log loaded.</div>
+        <pre class="console" id="run-stdout">(waiting for run output)</pre>
+      </article>
+    </section>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

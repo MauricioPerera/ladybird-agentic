@@ -1,0 +1,24 @@
+{
+  "id": "win32-sandbox-inspector",
+  "name": "Win32 Sandbox Inspector",
+  "version": "1.0.0",
+  "entry": "index.html",
+  "icon": "icon.svg",
+  "window": {
+    "width": 1160,
+    "height": 760,
+    "minWidth": 760,
+    "minHeight": 500,
+    "resizable": true
+  },
+  "mcp": {
+    "enabled": true,
+    "access": "full",
+    "allowWebMCP": true
+  },
+  "permissions": {
+    "network": "offline",
+    "crossOriginIsolated": true,
+    "storage": true
+  }
+}

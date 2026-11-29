@@ -224,7 +224,7 @@ sequenceDiagram
 ## 5.6 Ladybird App Mode (`AppMode` & Reference Examples)
 
 - **Runtime (`Libraries/LibWebView/AppMode/`)**: Turns `ladybird-app.json` manifests (`--app-manifest`, `--account`) into isolated desktop applications with deterministic loopback ports, per-account browser profiles and SQLite KV (`AppStore.db`), text & `Range`-capable binary jailed FS (`/__ladybird_fs/`), zero-copy cross-tab artifact delivery (`/__ladybird_artifacts/<id>` + `window.ladybirdApp.artifacts.*`), airgapped offline WASM support (`permissions.network: "offline"` + `crossOriginIsolated`), `--mcp-webmcp-only` / `mcp.access = "webmcp-only"`, isolated service tabs (`services` + `FlowRunner` origin pinning) with native UI consent (`permissions.dynamicServices`), real-time `EventSource` SSE push (`GET /__ladybird_events`), inbound webhooks (`POST /__ladybird_webhook/<triggerId>`), native 5-field Cron triggers (`cronExpr`), and `async/await` `tabs.eval`. See [App Mode Documentation](AppMode.md) and [Meta/ladybird-app.py](../Meta/ladybird-app.py).
-- **Reference Apps (`Examples/`)**: `AgenticNotesApp`, `BashWorkbenchApp`, `AudioStudioApp`, `SalesCRMApp`, `OfflineWasmAnalyzerApp`, and [FlowStudioApp](../Examples/FlowStudioApp/README.md) (visual workflow studio v1.0 with Worker sandbox, secrets vault, recorder, auto-heal, FlowPacks, and 9 WebMCP tools).
+- **Reference Apps (`Examples/`)**: `AgenticNotesApp`, `BashWorkbenchApp`, `AudioStudioApp`, `SalesCRMApp`, `OfflineWasmAnalyzerApp`, `Win32SandboxApp`, and [FlowStudioApp](../Examples/FlowStudioApp/README.md) (visual workflow studio v1.0 with Worker sandbox, secrets vault, recorder, auto-heal, FlowPacks, and 9 WebMCP tools).
 
 ---
 
@@ -235,13 +235,14 @@ sequenceDiagram
 
 ---
 
-## 5.8 Closed-Loop Downloads, Artifact Bus & `UnkernelSandboxMCP`
+## 5.8 Closed-Loop Downloads, Artifact Bus & Air-Gapped Sandboxes (`UnkernelSandboxMCP` & `Win32SandboxMCP`)
 
 - **End-to-End Air-Gapped Data Analysis Pipeline (`DownloadStore` -> HTTP Artifact Bus -> `Tools/UnkernelSandboxMCP/server.mjs` -> `open_artifact_preview`)**:
   1. **Capture (`LibMCP` + `DownloadStore`)**: Agents wait on native downloads via `wait_for_download`, `ladybird://downloads*` SSE subscriptions, or FlowRunner `wait_for_download` / `capture_download_artifact`, capturing downloads (up to `8 MiB`), tab artifacts (`capture_tab_artifact`), or buffered HTTP response payloads (`capture_network_response`, bounded to `2 MiB/req` and `16 MiB/tab`, purged on Vault taint) into memory-held `art-*` entries without exposing arbitrary host filesystem paths.
   2. **HTTP Artifact Bus (`GET/POST /mcp/artifacts`)**: Exposes Bearer-authenticated artifact fetch (`GET /mcp/artifacts/<id>`) and publish (`POST /mcp/artifacts`, up to `3 MiB`) over the loopback MCP server, emitting `X-Ladybird-Artifact-Origin` and `X-Ladybird-Artifact-Sensitive` provenance headers and arming the Cross-Tab / Egress Guard in `read_tab_artifact` when reading sensitive artifacts.
   3. **Air-Gapped Linux Wasm Sandbox (`Tools/UnkernelSandboxMCP/server.mjs`, `6` Tools)**: Exposes `sandbox_status`, `sandbox_mount_ladybird_artifacts`, `sandbox_exec`, `sandbox_read_output`, `sandbox_publish_output`, and `sandbox_reset`. Runs inside an offline Linux `aarch64` Wasm kernel (`0` `eth0`, `0` host filesystem mounts) with read-only artifact mounts under `/mnt/artifacts/by-label/<name>` and an Alpine Copy-on-Write image packing `python3`, `sqlite3`, `jq`, `pdftotext`, `Pillow`, `openpyxl`, `pandas`, and `numpy`, while propagating sticky `sensitiveTainted` provenance (`sensitive_tainted` in `status()`/`readOutput()`, `X-Ladybird-Artifact-Sensitive: true` on `publishOutput()`, cleared in `reset()`).
-  4. **Isolated Offline Preview (`open_artifact_preview`)**: Publishes sandbox-generated HTML/SVG/PNG/JSON reports back into the Artifact Bus and opens them at loopback `/preview/<token>` in a sandboxed view with strict `connect-src 'none'` CSP (`airgapped_csp: true`), exempt from SSRF blocking.
+  4. **Air-Gapped Win32/Win16 x86→Wasm Sandbox (`Tools/Win32SandboxMCP/server.mjs`, `6` Tools) + `Examples/Win32SandboxApp/`**: Exposes `win32_status`, `win32_mount_ladybird_artifacts`, `win32_run`, `win32_read_output`, `win32_publish_output`, and `win32_reset`. Executes untrusted PE/NE binaries inside MIT-licensed `vgrichina/berrry-wine` compiled to WebAssembly (`0` network access, `0` arbitrary host FS mounts, `LADYBIRD_MCP_TOKEN` stripped from the guest child environment) under a confined VFS (`C:\in` / `C:\out`) while preserving sticky `sensitive_tainted` provenance and rendering Win32 desktop PNG frames that can be inspected zero-copy inside offline App Mode (`Examples/Win32SandboxApp`, `$artifact_handle:<id>`).
+  5. **Isolated Offline Preview (`open_artifact_preview`)**: Publishes sandbox-generated HTML/SVG/PNG/JSON reports back into the Artifact Bus and opens them at loopback `/preview/<token>` in a sandboxed view with strict `connect-src 'none'` CSP (`airgapped_csp: true`), exempt from SSRF blocking.
 
 ---
 
