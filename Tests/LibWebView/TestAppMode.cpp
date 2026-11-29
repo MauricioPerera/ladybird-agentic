@@ -979,16 +979,6 @@ TEST_CASE(app_mode_automation_engine_flows_network_and_triggers)
             .data_directory = data_dir,
             .disable_sql_database = true,
             .enable_webmcp_shim = false,
-            .on_flows_list = [&]() { return flow_store.list_flows(); },
-            .on_flows_get = [&](StringView id) { return flow_store.get_flow(id); },
-            .on_flows_save = [&](WebView::FlowDefinition flow) {
-                flow.source = "user"_string;
-                return flow_store.save_flow(move(flow));
-            },
-            .on_flows_delete = [&](StringView id) { return flow_store.delete_flow(id); },
-            .on_flows_get_run = [&](StringView id) { return flow_store.get_run(id); },
-            .on_flows_list_runs = [&](Optional<StringView> id, size_t limit) { return flow_store.list_runs(id, limit); },
-            .on_flows_cancel_run = [&](StringView) { return false; },
             .on_service_list = []() -> Vector<WebView::AppServiceTabState> {
                 return { WebView::AppServiceTabState {
                     .service_id = "mail"_string,
@@ -1000,6 +990,16 @@ TEST_CASE(app_mode_automation_engine_flows_network_and_triggers)
                     .origin_allowed = true,
                 } };
             },
+            .on_flows_list = [&]() { return flow_store.list_flows(); },
+            .on_flows_get = [&](StringView id) { return flow_store.get_flow(id); },
+            .on_flows_save = [&](WebView::FlowDefinition flow) {
+                flow.source = "user"_string;
+                return flow_store.save_flow(move(flow));
+            },
+            .on_flows_delete = [&](StringView id) { return flow_store.delete_flow(id); },
+            .on_flows_get_run = [&](StringView id) { return flow_store.get_run(id); },
+            .on_flows_list_runs = [&](Optional<StringView> id, size_t limit) { return flow_store.list_runs(id, limit); },
+            .on_flows_cancel_run = [&](StringView) { return false; },
             .on_service_run_flow = [&](StringView service_id, Optional<String> flow_id, Optional<WebView::FlowDefinition>, HashMap<String, String> variables, HashTable<String> tainted_variables, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
                 flow_invocations++;
                 last_run_service = String::from_utf8_without_validation(service_id.bytes());
