@@ -1961,13 +1961,13 @@ void RTCPeerConnection::on_encoded_video_frame_received(u64 receiver_id, u32 ssr
             return;
 
         if (Core::EventLoop::is_running()) {
-            created_decoder->set_decode_completed_callback([weak_loop = Core::EventLoop::current_weak(), weak_self = GC::Weak { *this }, receiver_id](Media::DecodeCompletion) {
+            created_decoder->set_decode_completed_callback([weak_loop = Core::EventLoop::current_weak(), pc_id = m_pc_id, receiver_id](Media::DecodeCompletion) {
                 auto loop = weak_loop->take();
                 if (!loop.is_alive())
                     return;
-                loop->deferred_invoke([weak_self, receiver_id] {
-                    if (weak_self)
-                        weak_self->drain_decoded_video_frames(receiver_id);
+                loop->deferred_invoke([pc_id, receiver_id] {
+                    if (auto self = WebRTCAgent::the().find_peer_connection(pc_id))
+                        self->drain_decoded_video_frames(receiver_id);
                 });
             });
         }
