@@ -90,6 +90,8 @@ struct HostedNavigableState {
     ReplicatedContainerState container;
     bool delays_the_load_event_of_its_container { false };
     Optional<Web::CompositorContextId> compositor_context_id;
+    // Origins computed at document creation, with its referrer policy already applied.
+    Vector<URL::Origin> active_document_ancestor_origins {};
 };
 
 struct ReplicatedNavigableState {
@@ -119,6 +121,8 @@ struct ReplicatedNavigableState {
     bool has_session_history_entry_and_ready_for_navigation { false };
 
     Optional<Web::CompositorContextId> compositor_context_id;
+    // Origins computed at document creation, with its referrer policy already applied.
+    Vector<URL::Origin> active_document_ancestor_origins {};
 };
 
 struct RemoteNavigableDescriptor {

@@ -28,7 +28,8 @@
 
             const [receivedLabel, length, origin] = (await message).data.split("|");
             const expectedOrigin = expectedToBeMasked ? "null" : new URL(parentURL).origin;
-            println(`${label}: ${receivedLabel === label && Number(length) >= 1 && origin === expectedOrigin ? "PASS" : "FAIL"}`);
+            const passed = receivedLabel === label && Number(length) === 2 && origin === expectedOrigin;
+            println(label + (passed ? ": PASS" : ": FAIL (length " + length + ", first origin " + origin + ", expected " + expectedOrigin + ")"));
             iframe.remove();
         }
 

@@ -81,6 +81,7 @@ ErrorOr<void> encode(Encoder& encoder, Web::HTML::HostedNavigableState const& st
     TRY(encoder.encode(state.container));
     TRY(encoder.encode(state.delays_the_load_event_of_its_container));
     TRY(encoder.encode(state.compositor_context_id));
+    TRY(encoder.encode(state.active_document_ancestor_origins));
     return {};
 }
 
@@ -93,6 +94,7 @@ ErrorOr<Web::HTML::HostedNavigableState> decode(Decoder& decoder)
         .container = TRY(decoder.decode<Web::HTML::ReplicatedContainerState>()),
         .delays_the_load_event_of_its_container = TRY(decoder.decode<bool>()),
         .compositor_context_id = TRY(decoder.decode<Optional<Web::CompositorContextId>>()),
+        .active_document_ancestor_origins = TRY(decoder.decode<Vector<URL::Origin>>()),
     };
 }
 
@@ -120,6 +122,7 @@ ErrorOr<void> encode(Encoder& encoder, Web::HTML::ReplicatedNavigableState const
     TRY(encoder.encode(state.delays_the_load_event_of_its_container));
     TRY(encoder.encode(state.has_session_history_entry_and_ready_for_navigation));
     TRY(encoder.encode(state.compositor_context_id));
+    TRY(encoder.encode(state.active_document_ancestor_origins));
     return {};
 }
 
@@ -148,6 +151,7 @@ ErrorOr<Web::HTML::ReplicatedNavigableState> decode(Decoder& decoder)
         .delays_the_load_event_of_its_container = TRY(decoder.decode<bool>()),
         .has_session_history_entry_and_ready_for_navigation = TRY(decoder.decode<bool>()),
         .compositor_context_id = TRY(decoder.decode<Optional<Web::CompositorContextId>>()),
+        .active_document_ancestor_origins = TRY(decoder.decode<Vector<URL::Origin>>()),
     };
 }
 

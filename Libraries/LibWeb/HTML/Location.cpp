@@ -73,7 +73,7 @@ void Location::visit_edges(GC::Cell::Visitor& visitor)
 {
     Base::visit_edges(visitor);
     m_window.visit([&](auto const& window) { visitor.visit(window); });
-    visitor.visit(m_ancestor_origins);
+    visitor.visit(m_empty_ancestor_origins);
 }
 
 }
@@ -820,16 +820,15 @@ WebIDL::ExceptionOr<GC::Ref<DOMStringList>> Location::ancestor_origins()
     if (relevant_document && !relevant_document->origin().is_same_origin_domain(entry_settings_object().origin()))
         return WebIDL::SecurityError::create("Location's relevant document is not same origin-domain with the entry settings object's origin"_utf16);
 
-    if (!m_ancestor_origins) {
-        // The document's list has already applied any iframe referrer policy masking.
-        if (relevant_document)
-            m_ancestor_origins = relevant_document->ancestor_origins_list();
-        else
-            m_ancestor_origins = DOMStringList::create({});
+    if (relevant_document) {
+        auto ancestor_origins = relevant_document->ancestor_origins_list();
+        VERIFY(ancestor_origins);
+        return GC::Ref<DOMStringList> { *ancestor_origins };
     }
 
-    VERIFY(m_ancestor_origins);
-    return GC::Ref<DOMStringList> { *m_ancestor_origins };
+    if (!m_empty_ancestor_origins)
+        m_empty_ancestor_origins = DOMStringList::create({});
+    return GC::Ref<DOMStringList> { *m_empty_ancestor_origins };
 }
 
 }
