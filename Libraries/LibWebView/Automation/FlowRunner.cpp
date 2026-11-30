@@ -357,6 +357,21 @@ void FlowRunner::run_next_step(String const& run_id)
             }
         }
         auto execute_open = [this, run_id, idx, tab_id = run.tab_id, require_mcp = run.require_mcp_permission, wait_for_load = step.wait_for_load, timeout_ms](ViewImplementation& target_view, ActiveRun& target_run, URL::URL const& target_url) {
+            auto load_target = [&] {
+                if (!require_mcp) {
+                    target_view.load_from_browser_ui(target_url);
+                    return;
+                }
+                auto navigation_policy = m_application.mcp_navigation_url_policy_for(target_view, target_url);
+                if (target_run.allowed_origins.has_value()) {
+                    navigation_policy.require_redirect_origin_approval = true;
+                    for (auto const& origin : *target_run.allowed_origins) {
+                        if (!navigation_policy.approved_redirect_origins.contains_slow(origin))
+                            navigation_policy.approved_redirect_origins.append(origin);
+                    }
+                }
+                target_view.load_from_browser_ui(target_url, move(navigation_policy));
+            };
             if (wait_for_load && target_url != URL::about_blank()) {
                 target_run.nav_wait_id = m_application.start_automation_navigation_wait(tab_id, timeout_ms, require_mcp, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id, require_mcp](ErrorOr<void> result) {
                     if (!weak_self)
@@ -381,10 +396,10 @@ void FlowRunner::run_next_step(String const& run_id)
                     }
                     weak_self->complete_current_step(run_id, idx);
                 });
-                target_view.load_from_browser_ui(target_url);
+                load_target();
                 return;
             }
-            target_view.load_from_browser_ui(target_url);
+            load_target();
             complete_current_step(run_id, idx);
         };
         if (run.require_mcp_permission && m_application.mcp_egress_requires_approval(url, view->url())) {

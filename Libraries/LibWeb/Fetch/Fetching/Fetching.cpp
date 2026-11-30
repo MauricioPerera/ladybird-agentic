@@ -2035,6 +2035,28 @@ GC::Ptr<PendingResponse> http_redirect_fetch(JS::Realm& realm, Infrastructure::F
     if (!Infrastructure::is_http_or_https_scheme(location_url.scheme()))
         return PendingResponse::create(fetch_params, Infrastructure::Response::network_error("Request redirect URL must have HTTP or HTTPS scheme"_string));
 
+    // Browser-initiated automation can attach a URL policy to the navigation request. Validate the server-supplied
+    // Location before promoting it to the request's current URL and recursively issuing the next network request.
+    if (auto const& policy = request->navigation_url_policy(); policy.has_value()) {
+        if (auto error = HTML::validate_redirect_against_navigation_url_policy(request->current_url(), location_url, *policy); error.has_value()) {
+            switch (*error) {
+            case HTML::NavigationURLPolicyError::SchemeBlocked:
+                return PendingResponse::create(fetch_params, Infrastructure::Response::network_error("Navigation redirect scheme blocked by browser policy"_string));
+            case HTML::NavigationURLPolicyError::EmptyHost:
+                return PendingResponse::create(fetch_params, Infrastructure::Response::network_error("Navigation redirect has an empty host"_string));
+            case HTML::NavigationURLPolicyError::BlockedDomain:
+                return PendingResponse::create(fetch_params, Infrastructure::Response::network_error("Navigation redirect blocked by browser domain denylist"_string));
+            case HTML::NavigationURLPolicyError::DomainNotAllowed:
+                return PendingResponse::create(fetch_params, Infrastructure::Response::network_error("Navigation redirect blocked by browser domain allowlist"_string));
+            case HTML::NavigationURLPolicyError::PrivateNetwork:
+                return PendingResponse::create(fetch_params, Infrastructure::Response::network_error("Navigation redirect to private or local network blocked by browser policy"_string));
+            case HTML::NavigationURLPolicyError::RedirectOriginNotApproved:
+                return PendingResponse::create(fetch_params, Infrastructure::Response::network_error("Cross-origin navigation redirect requires browser approval"_string));
+            }
+            VERIFY_NOT_REACHED();
+        }
+    }
+
     // 7. If request’s redirect count is 20, then return a network error.
     if (request->redirect_count() == 20)
         return PendingResponse::create(fetch_params, Infrastructure::Response::network_error("Request has reached maximum redirect count of 20"_string));

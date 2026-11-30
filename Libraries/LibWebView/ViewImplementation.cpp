@@ -949,6 +949,13 @@ void ViewImplementation::load_from_browser_ui(URL::URL const& url, Web::Bindings
     load(traversable().prepare_navigation(url, {}, history_handling), UserSelectedLocalFile {});
 }
 
+void ViewImplementation::load_from_browser_ui(URL::URL const& url, Web::HTML::NavigationURLPolicy navigation_url_policy, Web::Bindings::NavigationHistoryBehavior history_handling)
+{
+    auto navigation = traversable().prepare_navigation(url, {}, history_handling);
+    navigation.navigation_url_policy = move(navigation_url_policy);
+    load(move(navigation), UserSelectedLocalFile {});
+}
+
 // A navigation a page asked the browser's UI to start for it — a link opened with a middle-click, e.g. — whose
 // source is still that page.
 void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation, LocalFileAccess local_file_access)
