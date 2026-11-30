@@ -821,19 +821,14 @@ WebIDL::ExceptionOr<GC::Ref<DOMStringList>> Location::ancestor_origins()
         return WebIDL::SecurityError::create("Location's relevant document is not same origin-domain with the entry settings object's origin"_utf16);
 
     if (!m_ancestor_origins) {
-        Vector<Utf16String> origins;
-        GC::Ptr<Navigable> navigable = relevant_document ? GC::Ptr<Navigable> { relevant_document->navigable() } : nullptr;
-        if (navigable) {
-            for (auto parent = navigable->parent(); parent; parent = parent->parent()) {
-                if (auto origin = parent->active_document_origin(); origin.has_value()) {
-                    auto serialized = origin->serialize();
-                    origins.append(Utf16String::from_utf8(serialized));
-                }
-            }
-        }
-        m_ancestor_origins = DOMStringList::create(move(origins));
+        // The document's list has already applied any iframe referrer policy masking.
+        if (relevant_document)
+            m_ancestor_origins = relevant_document->ancestor_origins_list();
+        else
+            m_ancestor_origins = DOMStringList::create({});
     }
 
+    VERIFY(m_ancestor_origins);
     return GC::Ref<DOMStringList> { *m_ancestor_origins };
 }
 
