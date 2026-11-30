@@ -33,6 +33,7 @@ struct WEBVIEW_API FlowRunRequest {
     Optional<Vector<String>> allowed_origins;
     bool allow_eval { true };
     bool require_mcp_permission { false };
+    bool bind_downloads_to_tab_container { false };
     bool open_new_tab { true };
     bool close_tab_on_finish { false };
 };
@@ -63,6 +64,7 @@ private:
         FlowRunRecord record;
         u64 tab_id { 0 };
         Optional<Vector<String>> allowed_origins;
+        Optional<String> download_container_scope;
         bool allow_eval { true };
         bool require_mcp_permission { false };
         bool opened_tab { false };

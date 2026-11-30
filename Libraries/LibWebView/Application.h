@@ -519,7 +519,7 @@ public:
     void cancel_automation_navigation_wait(u64 wait_id);
     u64 start_automation_download_wait(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete);
     void cancel_automation_download_wait(u64 wait_id);
-    void capture_automation_download_artifact(u64 download_id, Optional<String> label, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete);
+    void capture_automation_download_artifact(u64 download_id, Optional<String> label, Optional<String> container_scope, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete);
     bool is_mcp_artifact_preview_url(URL::URL const&) const;
     ByteString effective_upload_directory() const;
     bool upload_directory_overridden_by_cli() const;
@@ -1198,8 +1198,10 @@ private:
         String granted_app_origin;
         bool tainted { false };
         bool sensitive_source { false };
+        bool enforce_source_container_policy { false };
     };
     bool is_mcp_artifact_quarantined(MCPTabArtifact const&) const;
+    Optional<StringView> check_mcp_artifact_source_container_allowed(MCPTabArtifact const&) const;
     void call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, bool confirm_consequential, bool require_read_only, MCP::OnToolCallComplete);
     String const& webmcp_shim_token() const;
     String build_mcp_webmcp_shim_js() const;

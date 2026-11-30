@@ -41,6 +41,11 @@ static bool is_url_allowed_by_origins(URL::URL const& url, Vector<String> const&
     return allowed_origins.contains_slow(url.origin().serialize());
 }
 
+static String normalized_download_container(StringView container_id)
+{
+    return container_id.is_empty() ? "personal"_string : String::from_utf8_without_validation(container_id.bytes());
+}
+
 static bool uses_tainted_var(StringView tmpl, HashTable<String> const& tainted)
 {
     if (tainted.is_empty() || tmpl.is_empty())
@@ -161,6 +166,7 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
 
     u64 resolved_tab_id = 0;
     bool opened_tab = false;
+    Optional<String> download_container_scope;
     if (request.tab_id.has_value()) {
         auto view = m_application.find_automation_view(*request.tab_id, request.require_mcp_permission);
         if (!view.has_value())
@@ -170,12 +176,16 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
         if (request.allowed_origins.has_value() && view->url() != URL::about_blank() && !is_url_allowed_by_origins(view->url(), *request.allowed_origins))
             return Error::from_string_literal("Target tab is outside allowed service origins");
         resolved_tab_id = view->view_id();
+        if (request.bind_downloads_to_tab_container)
+            download_container_scope = normalized_download_container(view->container_id());
     } else if (request.open_new_tab) {
         auto view = m_application.open_automation_tab(Web::HTML::ActivateTab::Yes, request.require_mcp_permission);
         if (!view.has_value())
             return Error::from_string_literal("UI unavailable, tab limit reached, or policy denied opening a new automation tab");
         resolved_tab_id = view->view_id();
         opened_tab = true;
+        if (request.bind_downloads_to_tab_container)
+            download_container_scope = normalized_download_container(view->container_id());
     } else {
         return Error::from_string_literal("No target tab specified and open_new_tab is false");
     }
@@ -186,6 +196,7 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
     active->flow = flow.release_value();
     active->tab_id = resolved_tab_id;
     active->allowed_origins = move(request.allowed_origins);
+    active->download_container_scope = move(download_container_scope);
     active->allow_eval = request.allow_eval;
     active->require_mcp_permission = request.require_mcp_permission;
     active->opened_tab = opened_tab;
@@ -294,6 +305,11 @@ void FlowRunner::run_next_step(String const& run_id)
     auto view = m_application.find_automation_view(run.tab_id, run.require_mcp_permission);
     if (!view.has_value()) {
         fail_run(run_id, "Target tab disappeared or permission was revoked"_string);
+        return;
+    }
+    if (run.download_container_scope.has_value()
+        && normalized_download_container(view->container_id()) != *run.download_container_scope) {
+        fail_run(run_id, "Service tab container changed during flow execution"_string);
         return;
     }
 
@@ -834,7 +850,18 @@ void FlowRunner::run_next_step(String const& run_id)
                 fail_run(run_id, "Refusing to interpolate untrusted page-extracted variable into wait_for_download container_id"_string);
                 return;
             }
-            resolved_container = interpolate_flow_variables(*step.container_id, run.runtime_vars);
+            auto requested_container = interpolate_flow_variables(*step.container_id, run.runtime_vars);
+            if (run.download_container_scope.has_value()
+                && normalized_download_container(requested_container) != *run.download_container_scope) {
+                fail_run(run_id, "Service flow download container must match the service tab container"_string);
+                return;
+            }
+            if (run.download_container_scope.has_value())
+                resolved_container = *run.download_container_scope;
+            else
+                resolved_container = move(requested_container);
+        } else if (run.download_container_scope.has_value()) {
+            resolved_container = *run.download_container_scope;
         } else {
             resolved_container = String::from_utf8_without_validation(view->container_id().bytes());
         }
@@ -916,7 +943,7 @@ void FlowRunner::run_next_step(String const& run_id)
         if (step.label.has_value())
             label = interpolate_flow_variables(*step.label, run.runtime_vars);
 
-        m_application.capture_automation_download_artifact(*target_download_id, move(label), run.require_mcp_permission, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx](MCP::ToolCallResult result) {
+        m_application.capture_automation_download_artifact(*target_download_id, move(label), run.download_container_scope, run.require_mcp_permission, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx](MCP::ToolCallResult result) {
             if (!weak_self)
                 return;
             auto active = weak_self->m_active_runs.get(run_id);
