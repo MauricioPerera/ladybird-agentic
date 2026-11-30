@@ -170,8 +170,13 @@
 
       updateStatusBadges();
 
-      if (navigator.modelContext && typeof navigator.modelContext.registerTool === 'function') {
-        navigator.modelContext.registerTool({
+      function registerWebMCPTools() {
+        const context = navigator.modelContext;
+        if (typeof context?.registerTool !== 'function')
+          return;
+        window.removeEventListener('ladybird:webmcp-ready', registerWebMCPTools);
+
+        context.registerTool({
           name: 'get_runtime_status',
           description: 'Return isolation flags, WASM readiness, and granted artifact handles for this offline App Mode tab.',
           annotations: { readOnlyHint: true },
@@ -204,7 +209,7 @@
           }
         });
 
-        navigator.modelContext.registerTool({
+        context.registerTool({
           name: 'analyze_artifact_bundle',
           description: 'Analyze cross-tab text ($artifact:<id>) and binary ($artifact_handle:<id>) artifacts inside airgapped WebAssembly memory.',
           annotations: { readOnlyHint: true },
@@ -274,6 +279,9 @@
           }
         });
       }
+
+      window.addEventListener('ladybird:webmcp-ready', registerWebMCPTools);
+      registerWebMCPTools();
     })();
   </script>
 </body>

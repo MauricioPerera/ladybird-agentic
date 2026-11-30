@@ -121,7 +121,6 @@ struct WEBVIEW_API AppModeServerConfig {
     Optional<ByteString> accounts_registry_path {};
     bool disable_sql_database { false };
     bool enable_webmcp_shim { true };
-    String webmcp_shim_token {};
     Function<Optional<u16>()> mcp_port_provider {};
     Function<void()> on_quit_requested {};
     Function<ErrorOr<void>(StringView account_id)> on_launch_account {};
@@ -254,7 +253,6 @@ private:
     NonnullRefPtr<Core::TCPServer> m_server;
     bool m_using_stable_port { false };
     bool m_enable_webmcp_shim { true };
-    String m_webmcp_shim_token;
     String m_session_token;
     Function<Optional<u16>()> m_mcp_port_provider;
     Function<void()> m_on_quit_requested;

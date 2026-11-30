@@ -177,10 +177,13 @@ test("switching triage runs clears the previous PNG, even if its load is still p
     return elements.get(id);
   };
   const tools = new Map();
+  let registrations = 0;
   const globals = {
     document: { getElementById, createElement: makeElement },
-    navigator: { modelContext: { registerTool(tool) { tools.set(tool.name, tool.execute); } } },
-    window: { ladybirdApp: { artifacts: { async readBytes(id) { return buildSyntheticPng(Number(id), 480); } } } },
+    navigator: {},
+    window: Object.assign(new EventTarget(), {
+      ladybirdApp: { artifacts: { async readBytes(id) { return buildSyntheticPng(Number(id), 480); } } },
+    }),
   };
   for (const [name, value] of Object.entries(globals)) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -207,6 +210,17 @@ test("switching triage runs clears the previous PNG, even if its load is still p
     assignedUrl = undefined;
   };
   await import("../app.js");
+  assert.equal(tools.size, 0);
+  globals.navigator.modelContext = {
+    registerTool(tool) {
+      ++registrations;
+      tools.set(tool.name, tool.execute);
+    },
+  };
+  window.dispatchEvent(new Event("ladybird:webmcp-ready"));
+  assert.ok(tools.has("record_win32_run"));
+  window.dispatchEvent(new Event("ladybird:webmcp-ready"));
+  assert.equal(registrations, tools.size);
   const record = tools.get("record_win32_run");
   const runs = getElementById("runs-list");
   const select = (title) => runs.children.find((button) => button.markup.includes(`>${title}</span>`)).click();
