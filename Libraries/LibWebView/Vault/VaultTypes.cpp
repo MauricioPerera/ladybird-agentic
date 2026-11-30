@@ -490,10 +490,9 @@ ErrorOr<void> mcp_validate_url_against_policy(URL::URL const& url, MCPSecurityPo
     return {};
 }
 
-bool mcp_network_response_body_may_be_buffered(URL::URL const& request_url, Optional<URL::Origin> const& initiator_origin, Optional<URL::Origin> const& source_origin, bool body_is_web_readable, bool is_navigation_request)
+bool mcp_network_response_body_may_be_buffered(URL::URL const& request_url, Optional<URL::Origin> const& initiator_origin, Optional<URL::Origin> const& source_origin, bool is_navigation_request)
 {
-    if (!body_is_web_readable
-        || !initiator_origin.has_value()
+    if (!initiator_origin.has_value()
         || initiator_origin->is_opaque()
         || !source_origin.has_value()
         || source_origin->is_opaque()

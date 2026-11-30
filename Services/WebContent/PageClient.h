@@ -442,10 +442,11 @@ private:
     virtual void page_did_take_screenshot(Gfx::ShareableBitmap const& screenshot) override;
     virtual void received_message_from_web_ui(Utf16String const& name, JS::Value data) override;
     virtual void page_did_block_resource(URL::URL const&, StringView kind) override;
-    virtual void page_did_start_network_request(u64 request_id, URL::URL const&, ByteString const&, Vector<HTTP::Header> const&, ReadonlyBytes, Optional<String>, Optional<URL::Origin>, String const& referrer_policy, bool is_navigation_request, Web::Fetch::Infrastructure::Request::Priority) override;
-    virtual void page_did_receive_network_response_headers(u64 request_id, u32 status_code, Optional<String>, Vector<HTTP::Header> const&, Requests::CacheState, bool body_is_web_readable) override;
-    virtual void page_did_receive_network_response_body(u64 request_id, ReadonlyBytes) override;
-    virtual void page_did_finish_network_request(u64 request_id, u64 body_size, Requests::RequestTimingInfo const&, Optional<Requests::NetworkError> const&) override;
+    virtual void page_did_start_network_request(u64 request_id, u64 transport_epoch, URL::URL const&, ByteString const&, Vector<HTTP::Header> const&, ReadonlyBytes, Optional<String>, Optional<URL::Origin>, Optional<Web::HTML::EnvironmentId>, Optional<Web::HTML::CrossProcessId>, String const& referrer_policy, bool is_navigation_request, Web::Fetch::Infrastructure::Request::Priority) override;
+    virtual void page_did_receive_network_response_headers(u64 request_id, u64 transport_epoch, u32 status_code, Optional<String>, Vector<HTTP::Header> const&, Requests::CacheState) override;
+    virtual void page_did_receive_network_response_body(u64 request_id, u64 transport_epoch, ReadonlyBytes) override;
+    virtual void page_did_complete_network_response_body(u64 request_id, u64 transport_epoch) override;
+    virtual void page_did_finish_network_request(u64 request_id, u64 transport_epoch, u64 body_size, Requests::RequestTimingInfo const&, Optional<Requests::NetworkError> const&) override;
     virtual void page_did_register_javascript_source(Web::DOM::Document&, Web::HTML::ScriptRegistry::Description const&) override;
     virtual void page_did_post_broadcast_channel_message(Web::HTML::PostedBroadcastChannelMessage const&) override;
     virtual void page_did_report_navigation_violation_of_remote_client(Web::HTML::RemoteClientNavigation const&, u64 policy_index, Web::ContentSecurityPolicy::RemoteViolationDirective, bool url_is_https) override;

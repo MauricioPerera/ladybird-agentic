@@ -2988,11 +2988,10 @@ TEST_CASE(mcp_network_response_capture_origin_guards)
     Optional<URL::Origin> page_origin = page_url.origin();
     Optional<URL::Origin> cross_origin = cross_origin_response.origin();
 
-    EXPECT(WebView::mcp_network_response_body_may_be_buffered(page_url, page_origin, page_origin, true, false));
-    EXPECT(WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, page_origin, page_origin, true, false));
-    EXPECT(!WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, page_origin, page_origin, false, false));
-    EXPECT(!WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, cross_origin, page_origin, true, false));
-    EXPECT(!WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, page_origin, page_origin, true, true));
+    EXPECT(WebView::mcp_network_response_body_may_be_buffered(page_url, page_origin, page_origin, false));
+    EXPECT(WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, page_origin, page_origin, false));
+    EXPECT(!WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, cross_origin, page_origin, false));
+    EXPECT(!WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, page_origin, page_origin, true));
     EXPECT(WebView::mcp_network_response_may_be_captured(page_origin, page_url));
     EXPECT(!WebView::mcp_network_response_may_be_captured(page_origin, cross_origin_response));
 }

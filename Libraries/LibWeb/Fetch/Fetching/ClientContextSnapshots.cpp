@@ -128,8 +128,18 @@ NonnullRefPtr<Infrastructure::ClientContextSnapshot const> snapshot_client_conte
     else if (worker)
         site_for_cookies = worker->site_for_cookies();
 
+    Optional<HTML::CrossProcessId> top_level_document_id;
+    if (document) {
+        if (auto navigable = document->navigable()) {
+            if (auto top_level_document = navigable->top_level_traversable()->active_document())
+                top_level_document_id = top_level_document->id();
+        }
+    }
+
     return make_ref_counted<Infrastructure::ClientContextSnapshot>(Context {
         .origin = client.origin(),
+        .environment_id = client.id,
+        .top_level_document_id = top_level_document_id,
         .site_for_cookies = move(site_for_cookies),
         .creation_url = client.creation_url,
         .top_level_creation_url = client.top_level_creation_url,
@@ -162,6 +172,8 @@ NonnullRefPtr<Infrastructure::ClientContextSnapshot const> snapshot_client_conte
     // NB: A client another process hosts is never treated as loading with the cache mode of its navigation.
     return make_ref_counted<Infrastructure::ClientContextSnapshot>(Context {
         .origin = settings.origin,
+        .environment_id = settings.id,
+        .top_level_document_id = {},
         .site_for_cookies = window ? window->associated_document.site_for_cookies : settings.global.get<HTML::SerializedWorkerGlobalScope>().site_for_cookies,
         .creation_url = settings.creation_url,
         .top_level_creation_url = settings.top_level_creation_url,
