@@ -14561,6 +14561,37 @@ Optional<StringView> Application::check_mcp_download_container_allowed(StringVie
     return {};
 }
 
+Optional<String> Application::check_mcp_download_allowed(FileDownloader::Download const& download, bool require_mutation) const
+{
+    if (auto err = check_mcp_download_container_allowed(download.container_id, require_mutation); err.has_value())
+        return String::from_utf8_without_validation(err->bytes());
+
+    auto const& provenance = download.mcp_authorization_provenance;
+    if (!provenance.has_value() || provenance->source_tab_id == 0)
+        return "Download has no trustworthy source-tab authorization provenance"_string;
+
+    auto tab_error = require_mutation
+        ? check_mcp_mutation_allowed(provenance->source_tab_id, "manage its download"sv)
+        : check_mcp_read_allowed(provenance->source_tab_id, "access its download"sv);
+    if (tab_error.has_value())
+        return tab_error.release_value();
+
+    auto source_view = find_allowed_mcp_view(provenance->source_tab_id);
+    if (!source_view.has_value())
+        return "Download source tab is no longer available for MCP authorization"_string;
+    if (normalize_download_container(source_view->container_id()) != normalize_download_container(download.container_id))
+        return "Download source tab no longer belongs to the download's originating container"_string;
+
+    auto caps = effective_tab_capabilities(*source_view);
+    if (caps.pin_origin) {
+        auto const& pinned_origin = source_view->mcp_pinned_origin();
+        if (!pinned_origin.has_value() || provenance->source_origin.is_opaque() || !provenance->source_origin.is_same_origin(*pinned_origin))
+            return "Download source origin is outside the tab's Same-Origin MCP boundary"_string;
+    }
+
+    return {};
+}
+
 static JsonObject serialize_mcp_download(Application const&, FileDownloader::Download const& dl)
 {
     auto basename = dl.destination.basename();
@@ -14615,11 +14646,12 @@ void Application::finish_mcp_download_wait(u64 wait_id, MCP::ToolCallResult resu
 
 void Application::handle_mcp_download_removed(u64 download_id, IsPrivate is_private)
 {
+    bool was_mcp_visible = m_mcp_download_sse_last_notified.contains(download_id);
     m_mcp_download_sse_last_notified.remove(download_id);
     if (is_private == IsPrivate::Yes)
         return;
 
-    if (m_mcp && !m_mcp_paused && !m_browser_options.mcp_webmcp_only) {
+    if (m_mcp && was_mcp_visible && !m_mcp_paused && !m_browser_options.mcp_webmcp_only) {
         m_mcp->notify_resource_updated("ladybird://downloads"sv);
         m_mcp->notify_resource_updated(MUST(String::formatted("ladybird://downloads/{}", download_id)));
     }
@@ -14641,7 +14673,7 @@ void Application::handle_mcp_download_event(FileDownloader::Download const& dl)
         return;
 
     auto effective_container = normalize_download_container(dl.container_id);
-    bool mcp_policy_ok = !check_mcp_download_container_allowed(dl.container_id, false).has_value();
+    bool mcp_policy_ok = !check_mcp_download_allowed(dl, false).has_value();
 
     if (m_mcp && !m_mcp_paused && !m_browser_options.mcp_webmcp_only && mcp_policy_ok) {
         auto now = MonotonicTime::now();
@@ -14718,7 +14750,7 @@ void Application::list_downloads(Optional<String> status, Optional<String> conta
     auto all_non_private = m_file_downloader.downloads_of_session(IsPrivate::No);
     Vector<FileDownloader::Download const*> filtered;
     for (auto const& dl : all_non_private) {
-        if (check_mcp_download_container_allowed(dl.container_id, false).has_value())
+        if (check_mcp_download_allowed(dl, false).has_value())
             continue;
         if (container_id.has_value() && !container_id->is_empty()
             && normalize_download_container(dl.container_id) != normalize_download_container(*container_id))
@@ -14775,7 +14807,7 @@ u64 Application::start_automation_download_wait(Optional<u64> download_id, Optio
             return 0;
         }
         if (enforce_mcp_policy) {
-            if (auto err = check_mcp_download_container_allowed(dl->container_id, false); err.has_value()) {
+            if (auto err = check_mcp_download_allowed(*dl, false); err.has_value()) {
                 on_complete(mcp_error_result(*err));
                 return 0;
             }
@@ -14795,7 +14827,7 @@ u64 Application::start_automation_download_wait(Optional<u64> download_id, Optio
         for (auto const& dl : all_non_private) {
             if (!download_status_is_terminal(dl.status))
                 continue;
-            if (enforce_mcp_policy && check_mcp_download_container_allowed(dl.container_id, false).has_value())
+            if (enforce_mcp_policy && check_mcp_download_allowed(dl, false).has_value())
                 continue;
             if (dl.created_time.milliseconds_since_epoch() < *since_ms)
                 continue;
@@ -14877,7 +14909,7 @@ void Application::capture_automation_download_artifact(u64 download_id, Optional
         return;
     }
     if (enforce_mcp_policy) {
-        if (auto err = check_mcp_download_container_allowed(dl->container_id, false); err.has_value()) {
+        if (auto err = check_mcp_download_allowed(*dl, false); err.has_value()) {
             on_complete(mcp_error_result(*err));
             return;
         }
@@ -14966,7 +14998,7 @@ void Application::capture_automation_download_artifact(u64 download_id, Optional
     MCPTabArtifact art {
         .id = MUST(String::formatted("art-{}", m_next_mcp_artifact_id++)),
         .label = move(safe_label),
-        .source_tab_id = 0,
+        .source_tab_id = dl->mcp_authorization_provenance.has_value() ? dl->mcp_authorization_provenance->source_tab_id : 0,
         .source_url = scrub_mcp_secrets(dl->url.to_string()),
         .source_origin = dl->url.origin().is_opaque() ? String {} : dl->url.origin().serialize(),
         .source_container = move(src_container),
@@ -15011,7 +15043,7 @@ void Application::manage_download(u64 download_id, String action, MCP::OnToolCal
         on_complete(mcp_error_result("Download not found or not accessible"sv));
         return;
     }
-    if (auto err = check_mcp_download_container_allowed(dl->container_id, true); err.has_value()) {
+    if (auto err = check_mcp_download_allowed(*dl, true); err.has_value()) {
         on_complete(mcp_error_result(*err));
         return;
     }
@@ -15706,7 +15738,7 @@ void Application::resources_read(String uri, MCP::OnProtocolCallComplete on_comp
                 on_complete(mcp_proto_error(-32602, "Download not found or not accessible"sv));
                 return;
             }
-            if (auto err = check_mcp_download_container_allowed(dl->container_id, false); err.has_value()) {
+            if (auto err = check_mcp_download_allowed(*dl, false); err.has_value()) {
                 on_complete(mcp_proto_error(-32602, *err));
                 return;
             }
@@ -15721,7 +15753,7 @@ void Application::resources_read(String uri, MCP::OnProtocolCallComplete on_comp
             auto all_non_private = m_file_downloader.downloads_of_session(IsPrivate::No);
             Vector<FileDownloader::Download const*> filtered;
             for (auto const& dl : all_non_private) {
-                if (check_mcp_download_container_allowed(dl.container_id, false).has_value())
+                if (check_mcp_download_allowed(dl, false).has_value())
                     continue;
                 if (container_filter.has_value()
                     && normalize_download_container(dl.container_id) != *container_filter)

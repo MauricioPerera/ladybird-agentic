@@ -213,9 +213,9 @@ static String status_to_error_string(Optional<Requests::NetworkError> const& net
     return MUST(String::formatted("Received error response code {} while downloading file", *response_code));
 }
 
-u64 FileDownloader::download_file(IsPrivate is_private, URL::URL const& url, LexicalPath destination, MayReplaceDestination may_replace_destination, String container_id)
+u64 FileDownloader::download_file(IsPrivate is_private, URL::URL const& url, LexicalPath destination, MayReplaceDestination may_replace_destination, String container_id, Optional<MCPAuthorizationProvenance> mcp_authorization_provenance)
 {
-    auto download_id = start_download(is_private, url, move(destination), {}, may_replace_destination, move(container_id));
+    auto download_id = start_download(is_private, url, move(destination), {}, may_replace_destination, move(container_id), move(mcp_authorization_provenance));
     auto* active = active_download(download_id);
     if (!active)
         return download_id;
@@ -287,14 +287,14 @@ void FileDownloader::follow_download_redirect(u64 download_id, HTTP::HeaderList 
 }
 
 u64 FileDownloader::adopt_download(IsPrivate is_private, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, HTTP::Cookie::SameSiteContext same_site_context, int request_server_client_id, u64 request_server_request_id, int owner_client_id, ReadonlyBytes initial_data,
-    ResponseFinished on_response_finished, String container_id)
+    ResponseFinished on_response_finished, String container_id, Optional<MCPAuthorizationProvenance> mcp_authorization_provenance)
 {
     ScopeGuard report_failure = [&] {
         if (on_response_finished)
             on_response_finished(0, nullptr,
                 "Unable to adopt the download response"sv);
     };
-    auto download_id = start_download(is_private, url, move(destination), total_size, MayReplaceDestination::No, move(container_id));
+    auto download_id = start_download(is_private, url, move(destination), total_size, MayReplaceDestination::No, move(container_id), move(mcp_authorization_provenance));
     auto* active = active_download(download_id);
     if (!active)
         return download_id;
@@ -948,7 +948,7 @@ void FileDownloader::restart_download_from_zero(u64 download_id, String reason_i
     start_download_request(download_id, active->effective_url);
 }
 
-u64 FileDownloader::start_download(IsPrivate is_private, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, MayReplaceDestination may_replace_destination, String container_id)
+u64 FileDownloader::start_download(IsPrivate is_private, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, MayReplaceDestination may_replace_destination, String container_id, Optional<MCPAuthorizationProvenance> mcp_authorization_provenance)
 {
     auto download_id = m_next_download_id++;
 
@@ -956,6 +956,7 @@ u64 FileDownloader::start_download(IsPrivate is_private, URL::URL const& url, Le
         .id = download_id,
         .is_private = is_private,
         .container_id = move(container_id),
+        .mcp_authorization_provenance = move(mcp_authorization_provenance),
         .url = url,
         .destination = move(destination),
         .total_size = total_size,
