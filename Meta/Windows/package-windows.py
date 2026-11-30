@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import shlex
 import shutil
 import struct
 import subprocess
@@ -86,9 +87,12 @@ def write_readme(readme_path: Path, version: str) -> None:
    No installer commands, environment variables, or external runtime scripts are required.
 
 2. Windows SmartScreen Note (Unsigned Open-Source Build)
-   This open-source build is not yet Authenticode-signed. On first launch, Windows
-   Defender SmartScreen may display "Windows protected your PC".
-   Click "More info" -> "Run anyway" to proceed.
+   Unless packaged with `--sign-cmd`, binaries are not Authenticode-signed.
+   When downloading the `.zip` from a browser, unblock the archive before extracting:
+     PowerShell: `Unblock-File .\\ladybird-{version}-Windows-x86_64-portable.zip`
+     Or right-click the `.zip` -> Properties -> check "Unblock" -> Apply.
+   If SmartScreen still prompts on first launch ("Windows protected your PC"),
+   click "More info" -> "Run anyway" to proceed.
 
 3. Optional Headless / MCP Server Mode (CLI)
    Example:
@@ -105,6 +109,23 @@ def write_readme(readme_path: Path, version: str) -> None:
     readme_path.write_text(content, encoding="utf-8")
 
 
+def sign_file(file_path: Path, sign_cmd_template: str) -> None:
+    """Invoke a caller-supplied signing command template substituting {file}."""
+    tokens = shlex.split(sign_cmd_template, posix=False)
+    argv: list[str] = []
+    replaced = False
+    for token in tokens:
+        stripped = token[1:-1] if len(token) >= 2 and token[0] == '"' and token[-1] == '"' else token
+        if "{file}" in stripped:
+            argv.append(stripped.replace("{file}", str(file_path)))
+            replaced = True
+        else:
+            argv.append(stripped)
+    if not replaced:
+        argv.append(str(file_path))
+    subprocess.run(argv, check=True)
+
+
 def stage_package(
     build_dir: Path,
     source_dir: Path,
@@ -112,6 +133,8 @@ def stage_package(
     version: str,
     editbin_path: Path,
     crt_dir: Path,
+    sign_cmd: str | None = None,
+    sign_dlls: bool = False,
 ) -> tuple[Path, Path]:
     """Copy runtime binaries, DLLs, Qt plugins, CRT redistributables, and resources into staging."""
     bin_src = build_dir / "bin"
@@ -180,18 +203,31 @@ def stage_package(
     shutil.copy2(icon_path, stage_dir / "ladybird.ico")
     write_readme(stage_dir / "README-Windows.txt", version)
 
-    # Switch ONLY the staged Ladybird.exe to WINDOWS_GUI subsystem so double-click opens no console.
-    staged_ladybird = stage_bin / "Ladybird.exe"
-    subprocess.run(
-        [str(editbin_path), "/NOLOGO", "/SUBSYSTEM:WINDOWS", str(staged_ladybird)],
-        check=True,
-    )
-    subsystem = read_pe_subsystem(staged_ladybird)
-    if subsystem != 2:
-        raise RuntimeError(f"Expected staged Ladybird.exe PE Subsystem=2 (WINDOWS_GUI), got {subsystem}")
+    # Switch ALL staged runtime executables to WINDOWS_GUI subsystem so neither
+    # Ladybird.exe nor spawned helper processes open visible console windows.
+    for exe_name in RUNTIME_EXES:
+        staged_exe = stage_bin / exe_name
+        if read_pe_subsystem(staged_exe) != 2:
+            subprocess.run(
+                [str(editbin_path), "/NOLOGO", "/SUBSYSTEM:WINDOWS", str(staged_exe)],
+                check=True,
+            )
+        subsystem = read_pe_subsystem(staged_exe)
+        if subsystem != 2:
+            raise RuntimeError(f"Expected staged {exe_name} PE Subsystem=2 (WINDOWS_GUI), got {subsystem}")
+
+    signed_count = 0
+    if sign_cmd:
+        for exe_name in RUNTIME_EXES:
+            sign_file(stage_bin / exe_name, sign_cmd)
+            signed_count += 1
+        if sign_dlls:
+            for dll_path in sorted(stage_bin.glob("*.dll")):
+                sign_file(dll_path, sign_cmd)
+                signed_count += 1
 
     print(
-        f"STAGED_OK: exes={len(RUNTIME_EXES)} dlls={len(dlls)} crt_dlls={len(crt_dlls)} SUBSYSTEM={subsystem}"
+        f"STAGED_OK: exes={len(RUNTIME_EXES)} dlls={len(dlls)} crt_dlls={len(crt_dlls)} SUBSYSTEM=2 signed={signed_count}"
     )
     return stage_dir, icon_path
 
@@ -232,6 +268,8 @@ def main() -> int:
     parser.add_argument("--version", default="0.1.0-agentic")
     parser.add_argument("--editbin", type=Path, default=DEFAULT_EDITBIN)
     parser.add_argument("--crt-dir", type=Path, default=DEFAULT_CRT_DIR)
+    parser.add_argument("--sign-cmd", default=None, help='Optional Authenticode command template with {file}, e.g. signtool sign /fd SHA256 "{file}"')
+    parser.add_argument("--sign-dlls", action="store_true", help="Also sign staged DLLs when --sign-cmd is set")
     parser.add_argument("--skip-installer", action="store_true", help="Reserved flag; portable zip is built")
     args = parser.parse_args()
 
@@ -242,6 +280,8 @@ def main() -> int:
         version=args.version,
         editbin_path=args.editbin,
         crt_dir=args.crt_dir,
+        sign_cmd=args.sign_cmd,
+        sign_dlls=args.sign_dlls,
     )
     create_portable_zip(stage_dir=stage_dir, out_dir=args.out_dir, version=args.version)
     return 0
