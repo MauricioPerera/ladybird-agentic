@@ -1475,6 +1475,13 @@ Optional<URL::Origin> LocalNavigable::active_document_origin() const
     return m_active_document->origin();
 }
 
+ReadonlySpan<URL::Origin> LocalNavigable::active_document_ancestor_origins() const
+{
+    if (!m_active_document)
+        return {};
+    return m_active_document->internal_ancestor_origin_objects_list().span();
+}
+
 SandboxingFlagSet LocalNavigable::active_document_sandboxing_flag_set() const
 {
     if (!m_active_document)
@@ -1579,6 +1586,7 @@ ReplicatedNavigableState LocalNavigable::replicated_state() const
         .delays_the_load_event_of_its_container = delays_the_load_event_of_its_container(),
         .has_session_history_entry_and_ready_for_navigation = m_has_session_history_entry_and_ready_for_navigation,
         .compositor_context_id = has_compositor_context() ? Optional<Web::CompositorContextId> { compositor_context().id() } : Optional<Web::CompositorContextId> {},
+        .active_document_ancestor_origins = m_active_document->internal_ancestor_origin_objects_list(),
     };
 }
 
@@ -1650,6 +1658,7 @@ HostedNavigableState LocalNavigable::hosted_state() const
         .container = container_state(),
         .delays_the_load_event_of_its_container = delays_the_load_event_of_its_container(),
         .compositor_context_id = has_compositor_context() ? Optional<Web::CompositorContextId> { compositor_context().id() } : Optional<Web::CompositorContextId> {},
+        .active_document_ancestor_origins = m_active_document->internal_ancestor_origin_objects_list(),
     };
 }
 
@@ -2949,8 +2958,8 @@ static void create_navigation_params_by_fetching(
         //     navigation timing type: navTimingType
         //     about base URL: entry's document state's about base URL
         //     user involvement: userInvolvement
-        // FIXME: Value for iframe element referrer policy is missing in the spec. https://github.com/whatwg/html/issues/12567
-        //        So, we default to the empty string.
+        // AD-HOC: Preserve the captured iframe element referrer policy for document creation.
+        //         The fetched-navigation steps omit this field: https://github.com/whatwg/html/issues/12567
         result->navigation_params = GC::Heap::the().allocate<NavigationParams>(
             state_holder->navigation_id,
             state_holder->navigable,
@@ -2963,7 +2972,7 @@ static void create_navigation_params_by_fetching(
             *state_holder->response_origin,
             result_policy_container,
             state_holder->final_sandbox_flags,
-            ReferrerPolicy::ReferrerPolicy::EmptyString,
+            state_holder->target_snapshot_params.iframe_element_referrer_policy,
             state_holder->response_coop,
             state_holder->navigation_timing_type,
             state_holder->about_base_url,

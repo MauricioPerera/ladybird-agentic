@@ -19,6 +19,7 @@
 #include <AK/Optional.h>
 #include <AK/OwnPtr.h>
 #include <AK/RefPtr.h>
+#include <AK/Span.h>
 #include <AK/Utf16FlyString.h>
 #include <AK/Utf16String.h>
 #include <AK/Utf16View.h>
@@ -1886,13 +1887,9 @@ public:
 
     void upgrade_particular_elements(GC::Ref<HTML::CustomElementRegistry>, GC::Ref<HTML::CustomElementDefinition>, Utf16FlyString local_name, Optional<Utf16FlyString> name = {});
 
-    Vector<URL::Origin> internal_ancestor_origin_objects_list_creation_steps(ReferrerPolicy::ReferrerPolicy) const;
-    Optional<Vector<URL::Origin>>& internal_ancestor_origin_objects_list() { return m_internal_ancestor_origin_objects_list; }
-    void set_internal_ancestor_origin_objects_list(Optional<Vector<URL::Origin>>&& list) { m_internal_ancestor_origin_objects_list = move(list); }
-
-    GC::Ref<HTML::DOMStringList> ancestor_origins_list_creation_steps() const;
-    GC::Ptr<HTML::DOMStringList> ancestor_origins_list() { return m_ancestor_origins_list; }
-    void set_ancestor_origins_list(GC::Ptr<HTML::DOMStringList> list) { m_ancestor_origins_list = move(list); }
+    void initialize_ancestor_origins(ReferrerPolicy::ReferrerPolicy, Optional<URL::Origin> const& parent_origin, ReadonlySpan<URL::Origin> parent_ancestor_origins);
+    Vector<URL::Origin> const& internal_ancestor_origin_objects_list() const { return m_internal_ancestor_origin_objects_list; }
+    GC::Ptr<HTML::DOMStringList> ancestor_origins_list() const { return m_ancestor_origins_list; }
 
 protected:
     virtual void visit_edges(Cell::Visitor&) override;
@@ -2687,7 +2684,7 @@ private:
     GC::Ptr<HTML::CustomElementRegistry> m_custom_element_registry;
 
     // https://html.spec.whatwg.org/multipage/dom.html#concept-document-internal-ancestor-origin-objects-list
-    Optional<Vector<URL::Origin>> m_internal_ancestor_origin_objects_list;
+    Vector<URL::Origin> m_internal_ancestor_origin_objects_list;
 
     // https://html.spec.whatwg.org/multipage/dom.html#concept-document-ancestor-origins-list
     GC::Ptr<HTML::DOMStringList> m_ancestor_origins_list;
