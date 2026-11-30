@@ -7052,6 +7052,11 @@ void Application::mark_view_mcp_secret_tainted(u64 view_id, StringView secret_to
 
 void Application::clear_view_mcp_secret_taint(u64 view_id)
 {
+    if (is_view_mcp_secret_tainted(view_id)) {
+        // Quarantined observability must be discarded before the MCP read gate is reopened.
+        m_mcp_console_logs.remove(view_id);
+        m_mcp_network_requests.remove(view_id);
+    }
     m_mcp_secret_tainted_views.remove(view_id);
     m_mcp_snapshot_baselines.remove(view_id);
 }
@@ -8352,6 +8357,9 @@ static StringView mcp_console_level_name(JS::ConsoleLogLevel level)
 
 void Application::record_mcp_console_output(u64 view_id, ConsoleOutput const& output)
 {
+    if (is_view_mcp_secret_tainted(view_id))
+        return;
+
     auto& entries = m_mcp_console_logs.ensure(view_id, [] { return Vector<MCPConsoleEntry> {}; });
 
     MCPConsoleEntry entry;
@@ -8432,6 +8440,9 @@ void Application::record_mcp_console_output(u64 view_id, ConsoleOutput const& ou
 
 void Application::record_mcp_network_request_started(u64 view_id, u64 request_id, URL::URL const& url, ByteString const& method, Optional<String> const& initiator_type)
 {
+    if (is_view_mcp_secret_tainted(view_id))
+        return;
+
     auto& entries = m_mcp_network_requests.ensure(view_id, [] { return Vector<MCPNetworkEntry> {}; });
     while (entries.size() >= max_mcp_buffered_events)
         entries.take_first();
@@ -8447,6 +8458,9 @@ void Application::record_mcp_network_request_started(u64 view_id, u64 request_id
 
 void Application::record_mcp_network_response_headers(u64 view_id, u64 request_id, u32 status_code, Optional<String> const& reason_phrase, Optional<String> const& content_type)
 {
+    if (is_view_mcp_secret_tainted(view_id))
+        return;
+
     auto entries = m_mcp_network_requests.get(view_id);
     if (!entries.has_value())
         return;
@@ -8520,6 +8534,9 @@ void Application::record_mcp_network_response_body(u64 view_id, u64 request_id, 
 
 void Application::record_mcp_network_request_finished(u64 view_id, u64 request_id, u64 body_size, Optional<Requests::NetworkError> const& network_error)
 {
+    if (is_view_mcp_secret_tainted(view_id))
+        return;
+
     auto entries = m_mcp_network_requests.get(view_id);
     if (!entries.has_value())
         return;
