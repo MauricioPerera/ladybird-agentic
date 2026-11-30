@@ -86,6 +86,17 @@ Optional<ViewImplementation&> ViewImplementation::find_view_by_id(u64 id)
     return {};
 }
 
+bool ViewImplementation::mcp_artifact_preview_url_matches(URL::URL const& preview_url, URL::URL const& target_url)
+{
+    return target_url.equals(preview_url, URL::ExcludeFragment::Yes);
+}
+
+bool ViewImplementation::mcp_artifact_preview_allows(URL::URL const& url) const
+{
+    return m_mcp_artifact_preview_url.has_value()
+        && mcp_artifact_preview_url_matches(*m_mcp_artifact_preview_url, url);
+}
+
 Optional<ViewImplementation&> ViewImplementation::tab_view()
 {
     if (!m_owner_view_id.has_value())
@@ -966,6 +977,9 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
 
 void ViewImplementation::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab)
 {
+    if (m_mcp_artifact_preview_url.has_value())
+        return;
+
     if (Application::is_initialized() && Application::the().is_offline_app_mode_navigation_blocked(this->url(), this->url().origin(), url))
         return;
 
@@ -979,6 +993,9 @@ void ViewImplementation::open_url_in_new_tab(URL::URL const& url, Web::HTML::Act
 
 void ViewImplementation::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab)
 {
+    if (m_mcp_artifact_preview_url.has_value())
+        return;
+
     if (!is_url_handled_internally(navigation.url)) {
         handle_external_url_from_user_input(navigation.url);
         return;
@@ -994,6 +1011,9 @@ void ViewImplementation::open_navigation_in_new_tab(Web::HTML::PreparedNavigatio
 
 void ViewImplementation::open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, IsPrivate is_private)
 {
+    if (m_mcp_artifact_preview_url.has_value())
+        return;
+
     if (!is_url_handled_internally(navigation.url)) {
         handle_external_url_from_user_input(navigation.url);
         return;
@@ -1009,6 +1029,9 @@ void ViewImplementation::open_navigation_in_new_window(Web::HTML::PreparedNaviga
 
 void ViewImplementation::open_url_in_new_window(URL::URL const& url, IsPrivate is_private)
 {
+    if (m_mcp_artifact_preview_url.has_value())
+        return;
+
     if (auto* view = create_view_for_new_tab_or_window(is_private)) {
         view->load_from_browser_ui(url);
         return;
@@ -1611,6 +1634,9 @@ void ViewImplementation::complete_external_url_request()
 
 void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator_origin, bool has_transient_activation)
 {
+    if (m_mcp_artifact_preview_url.has_value())
+        return;
+
     if (m_external_url_confirmation_pending)
         return;
 
