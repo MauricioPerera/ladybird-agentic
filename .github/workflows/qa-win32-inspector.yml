@@ -1,0 +1,88 @@
+name: QA Win32 inspector smoke
+on:
+  push:
+    branches: ['qa/win32-inspector-ce4e2660257']
+
+permissions:
+  contents: read
+
+jobs:
+  win32-inspector:
+    name: Win32 inspector E2E on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TEST_SOURCE: 'ce4e2660257430a479cc5df12d629b19471b4cdf'
+      RELEASE_SOURCE: '1e32ae9cd17ccea567a8b082eb36b6e5ca5b5b60'
+      RELEASE_TAG: 'linux-ubuntu-2404-v0.1.0-agentic-1e32ae9cd17ccea567a8b082eb36b6e5ca5b5b60-appimage-and-deb'
+    steps:
+      - name: Check out the PR commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'ce4e2660257430a479cc5df12d629b19471b4cdf'
+          persist-credentials: false
+
+      - name: Verify the source and install the published Ladybird DEB
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TEST_SOURCE"
+          git log -1 --format='%H %s'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$RELEASE_SOURCE"
+          work="$RUNNER_TEMP/win32-smoke"
+          mkdir -p "$work/evidence"
+          cd "$work"
+          download="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+          deb=ladybird_0.1.0-agentic-1.ubuntu24.04_amd64.deb
+          manifest=SHA256SUMS-linux-ubuntu-2404.txt
+          for asset in "$manifest" "$deb"; do
+            curl --fail --silent --show-error --location --retry 4 --max-time 240 --output "$asset" "$download/$asset"
+          done
+          awk -v deb="$deb" '$2==deb' "$manifest" > deb.sha256
+          test "$(wc -l < deb.sha256)" = 1
+          sha256sum -c --strict deb.sha256 | tee "$work/evidence/deb-check.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-i686 "./$deb"
+          test "$(dpkg-query -W -f='${Status}' ladybird)" = 'install ok installed'
+          dpkg-query -S /opt/ladybird/bin/Ladybird
+          printf '%s\n' "$TEST_SOURCE" > "$work/evidence/test-source.txt"
+          printf '%s\n' "$RELEASE_SOURCE" > "$work/evidence/release-source.txt"
+
+      - name: Provision the pinned Berrry Wine runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          npm --prefix Tools/Win32SandboxMCP run setup
+
+      - name: Run the Win32 suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test Tools/Win32SandboxMCP/test/sandbox.test.mjs \
+            Examples/Win32SandboxApp/tests/win32_app.test.mjs | tee "$RUNNER_TEMP/win32-smoke/evidence/unit-tests.txt"
+
+      - name: Verify the real PE32 fixture and inspector rendering
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/win32-smoke"
+          i686-w64-mingw32-gcc -O2 -ffreestanding -fno-stack-protector -nostdlib -mwindows \
+            -Wl,-e,_WinMainCRTStartup@0 Tools/Win32SandboxMCP/test/win32-smoke.c \
+            -o "$work/fixture.exe" -lkernel32 -luser32
+          file "$work/fixture.exe"
+          python3 -u Tools/Win32SandboxMCP/test/smoke_win32_inspector.py \
+            --ladybird /opt/ladybird/bin/Ladybird --wine Tools/Win32SandboxMCP/vendor/berrry-wine \
+            --fixture "$work/fixture.exe" --output "$work/evidence" 2>&1 | tee "$work/evidence/acceptance.txt"
+          grep -Fx WIN32_INSPECTOR_E2E_PASSED "$work/evidence/acceptance.txt"
+
+      - name: Keep test logs, hashes and captures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: win32-inspector-smoke-ce4e2660257
+          path: ${{ runner.temp }}/win32-smoke/evidence
+          if-no-files-found: ignore
+          retention-days: 10
