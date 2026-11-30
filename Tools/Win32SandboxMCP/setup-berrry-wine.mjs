@@ -10,13 +10,14 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const VENDOR_ROOT = path.join(HERE, "vendor");
 const TARGET_DIR = path.join(VENDOR_ROOT, "berrry-wine");
 const REPO_URL = "https://github.com/vgrichina/berrry-wine.git";
+const BERRRY_WINE_COMMIT = "d7115d7b8b5b5cf248f6a32d9266e4c712d6ca81";
 
 function run(cmd, args, cwd) {
   const res = spawnSync(cmd, args, {
@@ -32,6 +33,34 @@ function run(cmd, args, cwd) {
   }
 }
 
+function verifyRevision(checkout) {
+  const revision = execFileSync("git", ["rev-parse", "--verify", "HEAD"], {
+    cwd: checkout,
+    encoding: "utf8",
+  }).trim();
+  if (revision !== BERRRY_WINE_COMMIT) {
+    throw new Error(
+      `Berrry Wine checkout at ${checkout} is at ${revision}; expected ${BERRRY_WINE_COMMIT}. `
+        + "Run npm run setup -- --force to replace it.",
+    );
+  }
+}
+
+function fetchPinnedRevision() {
+  const staging = fs.mkdtempSync(path.join(VENDOR_ROOT, "berrry-wine-"));
+  try {
+    run("git", ["init", "--quiet"], staging);
+    run("git", ["config", "core.autocrlf", "false"], staging);
+    run("git", ["remote", "add", "origin", REPO_URL], staging);
+    run("git", ["fetch", "--depth", "1", "--no-tags", "origin", BERRRY_WINE_COMMIT], staging);
+    run("git", ["checkout", "--detach", "--quiet", BERRRY_WINE_COMMIT], staging);
+    verifyRevision(staging);
+    fs.renameSync(staging, TARGET_DIR);
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
 function main() {
   const args = new Set(process.argv.slice(2));
   const force = args.has("--force");
@@ -43,9 +72,10 @@ function main() {
   }
 
   if (!fs.existsSync(TARGET_DIR)) {
-    console.log(`[setup] Cloning ${REPO_URL} into ${TARGET_DIR}...`);
-    run("git", ["clone", "-c", "core.autocrlf=false", "--depth", "1", REPO_URL, TARGET_DIR], VENDOR_ROOT);
+    console.log(`[setup] Fetching Berrry Wine at ${BERRRY_WINE_COMMIT} from ${REPO_URL}...`);
+    fetchPinnedRevision();
   } else {
+    verifyRevision(TARGET_DIR);
     console.log(`[setup] Using existing checkout at ${TARGET_DIR}`);
     const cacheWatPath = path.join(TARGET_DIR, "src", "04-cache.wat");
     const needsLfReset = force || (fs.existsSync(cacheWatPath) && fs.readFileSync(cacheWatPath).includes("\r\n"));
