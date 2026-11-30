@@ -2887,12 +2887,19 @@ static Engine::Event::NetworkActivity::RequestStarted network_request_started(Lo
     if (load_request.initiator_type().has_value())
         initiator_type = MUST(Infrastructure::initiator_type_to_string(*load_request.initiator_type()).view().to_utf8());
 
+    Optional<URL::Origin> initiator_origin;
+    if (auto const& client = request.client_snapshot())
+        initiator_origin = client->origin;
+    else if (auto const* origin = request.origin().get_pointer<URL::Origin>())
+        initiator_origin = *origin;
+
     return {
         .url = load_request.url().value(),
         .method = load_request.method(),
         .headers = load_request.headers().headers(),
         .body = move(body),
         .initiator_type = move(initiator_type),
+        .initiator_origin = move(initiator_origin),
         .referrer_policy = load_request.referrer_policy(),
         .is_navigation_request = load_request.is_navigation_request(),
         .priority = load_request.priority(),
@@ -2983,12 +2990,27 @@ GC::Ref<PendingResponse> nonstandard_resource_loader_file_or_http_network_fetch(
         if (network_transport && !fetch_params->control_block().is_ongoing())
             return;
 
+        auto response = Infrastructure::Response::create();
+        response->set_status(status_code.value_or(200));
+
+        if (reason_phrase.has_value())
+            response->set_status_message(reason_phrase->to_byte_string());
+
+        for (auto const& [name, value] : response_headers.headers())
+            response->header_list()->append({ name, value });
+
         if (network_transport) {
+            // Preflight and redirect response bodies are internal to Fetch, even when their headers pass CORS.
+            bool body_is_web_readable = !fetch_params->is_cors_preflight()
+                && !Infrastructure::is_redirect_status(response->status())
+                && (request->response_tainting() == Infrastructure::Request::ResponseTainting::Basic
+                    || (request->response_tainting() == Infrastructure::Request::ResponseTainting::CORS && cors_check(*request, *response)));
             Engine::Event::NetworkActivity::ResponseHeaders headers {
                 .status_code = status_code.value_or(0),
                 .reason_phrase = reason_phrase,
                 .headers = response_headers.headers(),
                 .cache_state = cache_state,
+                .body_is_web_readable = body_is_web_readable,
             };
             engine_record->report_network_activity(network_transport->request_id(), move(headers));
         }
@@ -3002,12 +3024,6 @@ GC::Ref<PendingResponse> nonstandard_resource_loader_file_or_http_network_fetch(
         // AD-HOC: Record that the response has arrived, which consume_a_preloaded_resource() checks before
         //         re-targeting this fetch.
         fetch_params->control_block().set_response_arrived();
-
-        auto response = Infrastructure::Response::create();
-        response->set_status(status_code.value_or(200));
-
-        if (reason_phrase.has_value())
-            response->set_status_message(reason_phrase->to_byte_string());
 
         // AD-HOC: RequestServer selects responses from the HTTP cache on WebContent's behalf, so it reports whether
         //         this response was served from a stored response ("local") or from a stored response that the
@@ -3036,7 +3052,6 @@ GC::Ref<PendingResponse> nonstandard_resource_loader_file_or_http_network_fetch(
             whole_body_transport->attach_to(*body_pump->delivery_gate());
         }
 
-        (void)request;
         if constexpr (WEB_FETCH_DEBUG) {
             dbgln("Fetch: ResourceLoader load for '{}' {}: (status {})",
                 request->url(),
@@ -3044,9 +3059,6 @@ GC::Ref<PendingResponse> nonstandard_resource_loader_file_or_http_network_fetch(
                 response->status());
             log_response(status_code, response_headers, ReadonlyBytes {});
         }
-
-        for (auto const& [name, value] : response_headers.headers())
-            response->header_list()->append({ name, value });
 
         body_pump->set_response(response);
 

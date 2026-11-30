@@ -1372,11 +1372,11 @@ void WebContentPage::did_block_resource(URL::URL url, String kind)
     view().did_block_resource({}, url, kind);
 }
 
-void WebContentPage::did_start_network_request(u64 request_id, URL::URL url, ByteString method, Vector<HTTP::Header> request_headers, ByteBuffer request_body, Optional<String> initiator_type, String referrer_policy, bool is_navigation_request, Web::Fetch::Infrastructure::RequestPriority priority)
+void WebContentPage::did_start_network_request(u64 request_id, URL::URL url, ByteString method, Vector<HTTP::Header> request_headers, ByteBuffer request_body, Optional<String> initiator_type, Optional<URL::Origin> initiator_origin, String referrer_policy, bool is_navigation_request, Web::Fetch::Infrastructure::RequestPriority priority)
 {
     if (displays_tab()) {
         if (Application::is_initialized() && view().is_mcp_access_allowed())
-            Application::the().record_mcp_network_request_started(view().view_id(), request_id, url, method, initiator_type);
+            Application::the().record_mcp_network_request_started(view().view_id(), request_id, url, method, initiator_type, initiator_origin, view().url(), is_navigation_request);
         if (Application::is_initialized() && view().is_private() == IsPrivate::No && Application::the().has_app_mode_server())
             Application::the().record_app_service_network_started(view().view_id(), request_id, url, method, initiator_type);
         if (view().on_network_request_started)
@@ -2598,7 +2598,7 @@ void WebContentPage::did_complete_js_console_input(u64 request_id, Optional<Vect
     }
 }
 
-void WebContentPage::did_receive_network_response_headers(u64 request_id, u32 status_code, Optional<String> reason_phrase, Vector<HTTP::Header> response_headers, Requests::CacheState cache_state)
+void WebContentPage::did_receive_network_response_headers(u64 request_id, u32 status_code, Optional<String> reason_phrase, Vector<HTTP::Header> response_headers, Requests::CacheState cache_state, bool body_is_web_readable)
 {
     if (displays_tab()) {
         if (Application::is_initialized() && view().is_mcp_access_allowed()) {
@@ -2609,7 +2609,7 @@ void WebContentPage::did_receive_network_response_headers(u64 request_id, u32 st
                     break;
                 }
             }
-            Application::the().record_mcp_network_response_headers(view().view_id(), request_id, status_code, reason_phrase, content_type);
+            Application::the().record_mcp_network_response_headers(view().view_id(), request_id, status_code, reason_phrase, content_type, body_is_web_readable);
         }
         if (Application::is_initialized() && view().is_private() == IsPrivate::No && Application::the().has_app_mode_server())
             Application::the().record_app_service_network_headers(view().view_id(), request_id, status_code);

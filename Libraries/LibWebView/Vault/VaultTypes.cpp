@@ -490,6 +490,30 @@ ErrorOr<void> mcp_validate_url_against_policy(URL::URL const& url, MCPSecurityPo
     return {};
 }
 
+bool mcp_network_response_body_may_be_buffered(URL::URL const& request_url, Optional<URL::Origin> const& initiator_origin, Optional<URL::Origin> const& source_origin, bool body_is_web_readable, bool is_navigation_request)
+{
+    if (!body_is_web_readable
+        || !initiator_origin.has_value()
+        || initiator_origin->is_opaque()
+        || !source_origin.has_value()
+        || source_origin->is_opaque()
+        || !initiator_origin->is_same_origin(*source_origin))
+        return false;
+
+    auto request_origin = request_url.origin();
+    return !is_navigation_request
+        || (!request_origin.is_opaque() && request_origin.is_same_origin(*source_origin));
+}
+
+bool mcp_network_response_may_be_captured(Optional<URL::Origin> const& source_origin, URL::URL const& current_url)
+{
+    auto current_origin = current_url.origin();
+    return source_origin.has_value()
+        && !source_origin->is_opaque()
+        && !current_origin.is_opaque()
+        && source_origin->is_same_origin(current_origin);
+}
+
 static Optional<StringView> normalize_mcp_container_policy_mode(StringView mode)
 {
     auto trimmed = mode.trim_whitespace();

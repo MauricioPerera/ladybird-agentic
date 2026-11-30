@@ -1310,10 +1310,10 @@ void Page::did_receive_network_activity(Fetch::Engine::Event::NetworkActivity co
     network_activity.activity.visit(
         [&](Fetch::Engine::Event::NetworkActivity::RequestStarted const& started) {
             auto referrer_policy = MUST(String::from_utf8(ReferrerPolicy::to_string(started.referrer_policy)));
-            client().page_did_start_network_request(request_id, started.url, started.method, started.headers, started.body.bytes(), started.initiator_type, referrer_policy, started.is_navigation_request, started.priority);
+            client().page_did_start_network_request(request_id, started.url, started.method, started.headers, started.body.bytes(), started.initiator_type, started.initiator_origin, referrer_policy, started.is_navigation_request, started.priority);
         },
         [&](Fetch::Engine::Event::NetworkActivity::ResponseHeaders const& headers) {
-            client().page_did_receive_network_response_headers(request_id, headers.status_code, headers.reason_phrase, headers.headers, headers.cache_state);
+            client().page_did_receive_network_response_headers(request_id, headers.status_code, headers.reason_phrase, headers.headers, headers.cache_state, headers.body_is_web_readable);
         },
         [&](Fetch::Engine::Event::NetworkActivity::ResponseBodyBytes const& body_bytes) {
             client().page_did_receive_network_response_body(request_id, body_bytes.bytes.bytes());

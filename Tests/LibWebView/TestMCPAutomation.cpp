@@ -2981,6 +2981,22 @@ TEST_CASE(mcp_security_policy_guards)
     EXPECT_EQ(MUST(WebView::mcp_resolve_container_against_policy(OptionalNone {}, empty_policy)), "agent"sv);
 }
 
+TEST_CASE(mcp_network_response_capture_origin_guards)
+{
+    auto page_url = URL::Parser::basic_parse("https://attacker.example/page"sv).value();
+    auto cross_origin_response = URL::Parser::basic_parse("https://account.example/private"sv).value();
+    Optional<URL::Origin> page_origin = page_url.origin();
+    Optional<URL::Origin> cross_origin = cross_origin_response.origin();
+
+    EXPECT(WebView::mcp_network_response_body_may_be_buffered(page_url, page_origin, page_origin, true, false));
+    EXPECT(WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, page_origin, page_origin, true, false));
+    EXPECT(!WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, page_origin, page_origin, false, false));
+    EXPECT(!WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, cross_origin, page_origin, true, false));
+    EXPECT(!WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, page_origin, page_origin, true, true));
+    EXPECT(WebView::mcp_network_response_may_be_captured(page_origin, page_url));
+    EXPECT(!WebView::mcp_network_response_may_be_captured(page_origin, cross_origin_response));
+}
+
 TEST_CASE(mcp_ssrf_private_network_policy)
 {
     EXPECT(WebView::mcp_host_is_private_or_internal("127.0.0.1"sv));

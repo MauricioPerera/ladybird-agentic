@@ -476,8 +476,8 @@ public:
     void did_revoke_mcp_access_for_view(u64 view_id);
     void did_close_mcp_view(u64 view_id);
     void record_mcp_console_output(u64 view_id, ConsoleOutput const&);
-    void record_mcp_network_request_started(u64 view_id, u64 request_id, URL::URL const&, ByteString const& method, Optional<String> const& initiator_type);
-    void record_mcp_network_response_headers(u64 view_id, u64 request_id, u32 status_code, Optional<String> const& reason_phrase, Optional<String> const& content_type = {});
+    void record_mcp_network_request_started(u64 view_id, u64 request_id, URL::URL const&, ByteString const& method, Optional<String> const& initiator_type, Optional<URL::Origin> const& initiator_origin, URL::URL const& source_url, bool is_navigation_request);
+    void record_mcp_network_response_headers(u64 view_id, u64 request_id, u32 status_code, Optional<String> const& reason_phrase, Optional<String> const& content_type, bool body_is_web_readable);
     void record_mcp_network_response_body(u64 view_id, u64 request_id, ReadonlyBytes data);
     void record_mcp_network_request_finished(u64 view_id, u64 request_id, u64 body_size, Optional<Requests::NetworkError> const&);
     bool has_app_mode_server() const { return m_app_mode_server != nullptr; }
@@ -1078,6 +1078,10 @@ private:
         String url;
         String method;
         Optional<String> initiator_type;
+        Optional<URL::Origin> initiator_origin;
+        Optional<URL::Origin> source_origin;
+        bool response_body_source_allowed { false };
+        bool response_body_is_web_readable { false };
         Optional<u32> status_code;
         Optional<String> reason_phrase;
         Optional<String> content_type;

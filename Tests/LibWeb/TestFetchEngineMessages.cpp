@@ -150,6 +150,7 @@ TEST_CASE(events_round_trip_their_payloads)
             .headers = { { "Accept"sv, "*/*"sv } },
             .body = Core::ImmutableBytes::adopt(MUST(ByteBuffer::copy("request"sv.bytes()))),
             .initiator_type = "fetch"_string,
+            .initiator_origin = URL::Parser::basic_parse("https://example.com/"sv).value().origin(),
             .referrer_policy = Web::ReferrerPolicy::ReferrerPolicy::NoReferrer,
             .is_navigation_request = true,
             .priority = Web::Fetch::Infrastructure::RequestPriority::High,
@@ -162,6 +163,7 @@ TEST_CASE(events_round_trip_their_payloads)
             .reason_phrase = "Non-Authoritative"_string,
             .headers = { { "Content-Type"sv, "text/plain"sv } },
             .cache_state = Requests::CacheState::Validated,
+            .body_is_web_readable = true,
         },
     });
     events.append(Event::NetworkActivity {
@@ -234,6 +236,7 @@ TEST_CASE(events_round_trip_their_payloads)
                         EXPECT_EQ(started.headers[0].value, "*/*"sv);
                         EXPECT_EQ(started.body.bytes(), "request"sv.bytes());
                         EXPECT_EQ(started.initiator_type, "fetch"sv);
+                        EXPECT_EQ(started.initiator_origin->serialize(), "https://example.com"sv);
                         EXPECT_EQ(started.referrer_policy, Web::ReferrerPolicy::ReferrerPolicy::NoReferrer);
                         EXPECT(started.is_navigation_request);
                         EXPECT_EQ(started.priority, Web::Fetch::Infrastructure::RequestPriority::High);
@@ -244,6 +247,7 @@ TEST_CASE(events_round_trip_their_payloads)
                         VERIFY(headers.headers.size() == 1);
                         EXPECT_EQ(headers.headers[0].value, "text/plain"sv);
                         EXPECT_EQ(headers.cache_state, Requests::CacheState::Validated);
+                        EXPECT(headers.body_is_web_readable);
                     },
                     [&](Event::NetworkActivity::ResponseBodyBytes const& body_bytes) {
                         EXPECT_EQ(body_bytes.bytes.bytes(), "response"sv.bytes());

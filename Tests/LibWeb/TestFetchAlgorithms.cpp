@@ -1383,16 +1383,16 @@ public:
         request.on_file_request_finish(file.value()->leak_fd());
     }
 
-    virtual void page_did_start_network_request(u64 request_id, URL::URL const& url, ByteString const& method, Vector<HTTP::Header> const& request_headers, ReadonlyBytes request_body, Optional<String> initiator_type, String const& referrer_policy, bool is_navigation_request, Web::Fetch::Infrastructure::Request::Priority priority) override
+    virtual void page_did_start_network_request(u64 request_id, URL::URL const& url, ByteString const& method, Vector<HTTP::Header> const& request_headers, ReadonlyBytes request_body, Optional<String> initiator_type, Optional<URL::Origin> initiator_origin, String const& referrer_policy, bool is_navigation_request, Web::Fetch::Infrastructure::Request::Priority priority) override
     {
         VERIFY(request_headers.size() == 1);
-        calls.append(ByteString::formatted("start {} {} {} {}: {} body {} initiator {} referrer policy {} navigation {} priority {}", request_id, method, url, request_headers[0].name, request_headers[0].value, StringView { request_body }, initiator_type.value_or("none"_string), referrer_policy, is_navigation_request, to_underlying(priority)));
+        calls.append(ByteString::formatted("start {} {} {} {}: {} body {} initiator {} origin {} referrer policy {} navigation {} priority {}", request_id, method, url, request_headers[0].name, request_headers[0].value, StringView { request_body }, initiator_type.value_or("none"_string), initiator_origin.has_value() ? initiator_origin->serialize() : "none"_string, referrer_policy, is_navigation_request, to_underlying(priority)));
     }
 
-    virtual void page_did_receive_network_response_headers(u64 request_id, u32 status_code, Optional<String> reason_phrase, Vector<HTTP::Header> const& response_headers, Requests::CacheState cache_state) override
+    virtual void page_did_receive_network_response_headers(u64 request_id, u32 status_code, Optional<String> reason_phrase, Vector<HTTP::Header> const& response_headers, Requests::CacheState cache_state, bool body_is_web_readable) override
     {
         VERIFY(response_headers.size() == 1);
-        calls.append(ByteString::formatted("headers {} {} {} {}: {} cache state {}", request_id, status_code, reason_phrase.value_or("none"_string), response_headers[0].name, response_headers[0].value, to_underlying(cache_state)));
+        calls.append(ByteString::formatted("headers {} {} {} {}: {} cache state {} body readable {}", request_id, status_code, reason_phrase.value_or("none"_string), response_headers[0].name, response_headers[0].value, to_underlying(cache_state), body_is_web_readable));
     }
 
     virtual void page_did_receive_network_response_body(u64 request_id, ReadonlyBytes data) override
@@ -1449,6 +1449,7 @@ static Vector<NetworkActivity> each_network_activity(u64 request_id)
             .headers = { { "Accept"sv, "*/*"sv } },
             .body = Core::ImmutableBytes::adopt(MUST(ByteBuffer::copy("hello"sv.bytes()))),
             .initiator_type = "fetch"_string,
+            .initiator_origin = URL::Parser::basic_parse("https://example.com/"sv).value().origin(),
             .referrer_policy = Web::ReferrerPolicy::ReferrerPolicy::NoReferrer,
             .is_navigation_request = false,
             .priority = Web::Fetch::Infrastructure::RequestPriority::High,
@@ -1461,6 +1462,7 @@ static Vector<NetworkActivity> each_network_activity(u64 request_id)
             .reason_phrase = "OK"_string,
             .headers = { { "Content-Type"sv, "text/plain"sv } },
             .cache_state = Requests::CacheState::Local,
+            .body_is_web_readable = true,
         },
     });
     activities.append({
@@ -1501,12 +1503,12 @@ TEST_CASE(network_activity_is_reported_to_the_page_of_the_realm_that_started_the
     FetchEventSink { second_controller }.handle_event(each_network_activity(8).take_first());
 
     EXPECT_EQ(first_page_client->calls, (Vector<ByteString> {
-                                            "start 7 POST https://example.com/upload Accept: */* body hello initiator fetch referrer policy no-referrer navigation false priority 0",
-                                            "headers 7 200 OK Content-Type: text/plain cache state 1",
+                                            "start 7 POST https://example.com/upload Accept: */* body hello initiator fetch origin https://example.com referrer policy no-referrer navigation false priority 0",
+                                            "headers 7 200 OK Content-Type: text/plain cache state 1 body readable true",
                                             "body 7 world",
                                             "finish 7 5 encoded 5 error Connection was closed before entire response was received",
                                         }));
-    EXPECT_EQ(second_page_client->calls, (Vector<ByteString> { "start 8 POST https://example.com/upload Accept: */* body hello initiator fetch referrer policy no-referrer navigation false priority 0" }));
+    EXPECT_EQ(second_page_client->calls, (Vector<ByteString> { "start 8 POST https://example.com/upload Accept: */* body hello initiator fetch origin https://example.com referrer policy no-referrer navigation false priority 0" }));
 
     harness.run_tasks_until(GC::create_function(heap, GC::captures(first_request, second_request), [](auto& first_request, auto& second_request) {
         return first_request->done() && second_request->done();

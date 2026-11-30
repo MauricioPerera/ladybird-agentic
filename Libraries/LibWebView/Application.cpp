@@ -8168,7 +8168,7 @@ void Application::record_mcp_console_output(u64 view_id, ConsoleOutput const& ou
         entries.append(move(entry));
 }
 
-void Application::record_mcp_network_request_started(u64 view_id, u64 request_id, URL::URL const& url, ByteString const& method, Optional<String> const& initiator_type)
+void Application::record_mcp_network_request_started(u64 view_id, u64 request_id, URL::URL const& url, ByteString const& method, Optional<String> const& initiator_type, Optional<URL::Origin> const& initiator_origin, URL::URL const& source_url, bool is_navigation_request)
 {
     auto& entries = m_mcp_network_requests.ensure(view_id, [] { return Vector<MCPNetworkEntry> {}; });
     while (entries.size() >= max_mcp_buffered_events)
@@ -8179,11 +8179,17 @@ void Application::record_mcp_network_request_started(u64 view_id, u64 request_id
     entry.url = url.to_string();
     entry.method = MUST(String::from_byte_string(method));
     entry.initiator_type = initiator_type;
+    entry.initiator_origin = initiator_origin;
+    auto source_origin = source_url.origin();
+    if (!source_origin.is_opaque())
+        entry.source_origin = move(source_origin);
+    entry.response_body_source_allowed = (is_mcp_artifact_preview_url(url) || !mcp_validate_url_against_policy(url, mcp_security_policy()).is_error())
+        && mcp_network_response_body_may_be_buffered(url, entry.initiator_origin, entry.source_origin, true, is_navigation_request);
     entry.started_at_ms = UnixDateTime::now().milliseconds_since_epoch();
     entries.append(move(entry));
 }
 
-void Application::record_mcp_network_response_headers(u64 view_id, u64 request_id, u32 status_code, Optional<String> const& reason_phrase, Optional<String> const& content_type)
+void Application::record_mcp_network_response_headers(u64 view_id, u64 request_id, u32 status_code, Optional<String> const& reason_phrase, Optional<String> const& content_type, bool body_is_web_readable)
 {
     auto entries = m_mcp_network_requests.get(view_id);
     if (!entries.has_value())
@@ -8195,6 +8201,7 @@ void Application::record_mcp_network_response_headers(u64 view_id, u64 request_i
             entry.reason_phrase = reason_phrase;
             if (content_type.has_value() && !content_type->is_empty())
                 entry.content_type = content_type;
+            entry.response_body_is_web_readable |= body_is_web_readable;
             break;
         }
     }
@@ -8218,7 +8225,7 @@ void Application::record_mcp_network_response_body(u64 view_id, u64 request_id, 
             break;
         }
     }
-    if (!target || target->body_truncated)
+    if (!target || target->body_truncated || !target->response_body_source_allowed || !target->response_body_is_web_readable)
         return;
 
     size_t remaining = MAX_MCP_NETWORK_BODY_BYTES > target->response_body.size()
@@ -11828,6 +11835,13 @@ void Application::capture_network_response(u64 tab_id, Optional<u64> request_id,
                 continue;
         }
         if (e.response_body.is_empty())
+            continue;
+        auto response_url = URL::Parser::basic_parse(e.url);
+        if (!response_url.has_value()
+            || (!is_mcp_artifact_preview_url(*response_url) && mcp_validate_url_against_policy(*response_url, mcp_security_policy()).is_error())
+            || !e.response_body_source_allowed
+            || !e.response_body_is_web_readable
+            || !mcp_network_response_may_be_captured(e.source_origin, view->url()))
             continue;
         matched = &e;
         break;

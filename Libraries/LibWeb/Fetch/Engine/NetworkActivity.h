@@ -31,6 +31,7 @@ struct NetworkActivity {
         Vector<HTTP::Header> headers;
         Core::ImmutableBytes body;
         Optional<String> initiator_type;
+        Optional<URL::Origin> initiator_origin;
         ReferrerPolicy::ReferrerPolicy referrer_policy { ReferrerPolicy::ReferrerPolicy::EmptyString };
         bool is_navigation_request { false };
         Infrastructure::RequestPriority priority { Infrastructure::RequestPriority::Auto };
@@ -40,6 +41,7 @@ struct NetworkActivity {
         Optional<String> reason_phrase;
         Vector<HTTP::Header> headers;
         Requests::CacheState cache_state { Requests::CacheState::NotCached };
+        bool body_is_web_readable { false };
     };
     struct ResponseBodyBytes {
         Core::ImmutableBytes bytes;
