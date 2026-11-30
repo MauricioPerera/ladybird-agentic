@@ -284,10 +284,11 @@ size_t ExtensionManager::inject_extension_into_view(InstalledExtension const& ex
 
         auto script = build_extension_injection_script(ext.manifest.id, ext.manifest.name, css_contents, js_contents, storage_snapshot);
         JsonObject payload;
+        payload.set("extension_id"sv, ext.manifest.id);
         payload.set("script"sv, move(script));
         payload.set("args"sv, JsonArray {});
 
-        m_application.enqueue_automation_webdriver_command(view.view_id(), "execute_script"_string, move(payload), {}, false, [weak_self = make_weak_ptr<ExtensionManager>(), ext_id = ext.manifest.id](Web::WebDriver::Response response) {
+        m_application.enqueue_automation_webdriver_command(view.view_id(), "execute_extension_script"_string, move(payload), {}, false, [weak_self = make_weak_ptr<ExtensionManager>(), ext_id = ext.manifest.id](Web::WebDriver::Response response) {
             if (!weak_self)
                 return;
             if (response.is_error()) {

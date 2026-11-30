@@ -38,7 +38,7 @@ static GC::Ref<WebIDL::Promise> promise_call(JS::Realm& realm, JS::ThrowCompleti
 }
 
 // https://w3c.github.io/webdriver/#dfn-execute-a-function-body
-static JS::ThrowCompletionOr<JS::Value> execute_a_function_body(HTML::BrowsingContext const& browsing_context, StringView body, ReadonlySpan<JS::Value> parameters)
+static JS::ThrowCompletionOr<JS::Value> execute_a_function_body(HTML::BrowsingContext const& browsing_context, JS::Realm& realm, StringView body, ReadonlySpan<JS::Value> parameters)
 {
     // 1. Let window be the associated window of the current browsing context’s active document.
     auto window = browsing_context.active_document()->window();
@@ -46,8 +46,8 @@ static JS::ThrowCompletionOr<JS::Value> execute_a_function_body(HTML::BrowsingCo
     // 2. Let environment settings be the environment settings object for window.
     auto& environment_settings = Web::HTML::relevant_settings_object(*window);
 
-    // 3. Let global scope be environment settings realm’s global environment.
-    auto& realm = environment_settings.realm();
+    // 3. Let global scope be the selected realm's global environment. WebDriver selects the page realm; internal
+    // extension injection selects a capability-bound extension realm for the same Window and Document.
     auto& global_scope = realm.global_environment();
 
     // FIXME: This does not handle scripts which contain `await` statements. It is not as as simple as declaring this
@@ -113,7 +113,11 @@ GC::Ref<GC::Timer> execute_script(HTML::BrowsingContext const& browsing_context,
 {
     auto const* document = browsing_context.active_document();
     auto& realm = document->relevant_settings_object().realm();
+    return execute_script(browsing_context, realm, {}, move(body), move(arguments), timeout_ms, on_complete);
+}
 
+GC::Ref<GC::Timer> execute_script(HTML::BrowsingContext const& browsing_context, JS::Realm& realm, GC::Ptr<HTML::Window> expected_window, String body, GC::RootVector<JS::Value> arguments, Optional<u64> const& timeout_ms, GC::Ref<OnScriptComplete> on_complete)
+{
     // 5. Let timer be a new timer.
     auto timer = GC::Heap::the().allocate<GC::Timer>();
 
@@ -132,11 +136,16 @@ GC::Ref<GC::Timer> execute_script(HTML::BrowsingContext const& browsing_context,
     auto promise = WebIDL::create_promise(realm);
 
     // 8. Run the following substeps in parallel:
-    Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(GC::Heap::the(), GC::captures(realm, browsing_context, promise, move(body), move(arguments)), [](auto& realm, auto& browsing_context, auto& promise, auto& body, auto& arguments) {
+    Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(GC::Heap::the(), GC::captures(realm, browsing_context, promise, expected_window, move(body), move(arguments)), [](auto& realm, auto& browsing_context, auto& promise, auto& expected_window, auto& body, auto& arguments) {
         HTML::TemporaryExecutionContext execution_context { realm, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
 
+        if (expected_window && (browsing_context.active_window() != expected_window.ptr() || Bindings::host_defined_wrapper_world(realm).is_detached())) {
+            WebIDL::reject_promise(realm, promise, JS::PrimitiveString::create(realm.vm(), "Extension target document changed before script execution"_utf16));
+            return;
+        }
+
         // 1. Let scriptPromise be the result of promise-calling execute a function body, with arguments body and arguments.
-        auto script_promise = promise_call(realm, execute_a_function_body(browsing_context, body, arguments));
+        auto script_promise = promise_call(realm, execute_a_function_body(browsing_context, realm, body, arguments));
 
         WebIDL::react_to_promise(script_promise,
             // 2. Upon fulfillment of scriptPromise with value v, resolve promise with value v.

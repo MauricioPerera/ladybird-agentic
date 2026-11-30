@@ -63,6 +63,7 @@
 #include <LibWeb/HTML/NavigationObserver.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
+#include <LibWeb/HTML/Window.h>
 #include <LibWeb/HTML/WindowProxy.h>
 #include <LibWeb/HTML/XMLSerializer.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
@@ -379,6 +380,8 @@ void WebDriverConnection::run_command(u64 command_id, Optional<Web::HTML::CrossP
             return asynchronous(get_source());
         if (name == "execute_script"sv)
             return asynchronous(execute_script(move(payload)));
+        if (name == "execute_extension_script"sv)
+            return asynchronous(execute_extension_script(move(payload)));
         if (name == "execute_async_script"sv)
             return asynchronous(execute_async_script(move(payload)));
         if (name == "get_all_cookies"sv)
@@ -2115,10 +2118,41 @@ Web::WebDriver::Response WebDriverConnection::execute_script(JsonValue payload)
     // 2. If the current browsing context is no longer open, return error with error code no such window.
     TRY(ensure_current_browsing_context_is_open());
 
+    return execute_script_in_realm(move(body), move(arguments), {});
+}
+
+Web::WebDriver::Response WebDriverConnection::execute_extension_script(JsonValue payload)
+{
+    auto extension_id = TRY(Web::WebDriver::get_property(payload, "extension_id"sv));
+    if (extension_id.is_empty())
+        return Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Extension ID must not be empty"sv);
+
+    auto body = TRY(Web::WebDriver::get_property(payload, "script"sv));
+    auto const& args = *TRY(Web::WebDriver::get_property<JsonArray const*>(payload, "args"sv));
+    if (!args.is_empty())
+        return Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Extension scripts do not accept page-realm arguments"sv);
+
+    TRY(ensure_current_browsing_context_is_open());
+
+    auto* window = current_browsing_context().active_window();
+    VERIFY(window);
+    auto realm = window->extension_realm(extension_id);
+    return execute_script_in_realm(move(body), {}, realm, *window);
+}
+
+Web::WebDriver::Response WebDriverConnection::execute_script_in_realm(String body, GC::RootVector<JS::Value> arguments, GC::Ptr<JS::Realm> realm, GC::Ptr<Web::HTML::Window> expected_window)
+{
     // 3. Handle any user prompts, and return its value if it is an error.
-    handle_any_user_prompts(GC::create_function(GC::Heap::the(), GC::captures(make_weak_ptr(), move(body), move(arguments)), [](auto& connection, auto& body, auto& arguments) {
+    handle_any_user_prompts(GC::create_function(GC::Heap::the(), GC::captures(make_weak_ptr(), move(body), move(arguments), realm, expected_window), [](auto& connection, auto& body, auto& arguments, auto& realm, auto& expected_window) {
         if (!connection)
             return;
+
+        if (expected_window && (connection->current_browsing_context().active_window() != expected_window.ptr() || Web::Bindings::host_defined_wrapper_world(*realm).is_detached())) {
+            connection->driver_execution_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Extension target document changed before script execution"sv));
+            return;
+        }
+
+        auto selected_realm = realm ? GC::Ref { *realm } : GC::Ref { connection->current_browsing_context().active_document()->relevant_settings_object().realm() };
         auto script_execution_id = connection->m_script_execution_id_counter++;
         connection->m_current_script_execution_id = script_execution_id;
 
@@ -2126,7 +2160,7 @@ Web::WebDriver::Response WebDriverConnection::execute_script(JsonValue payload)
         auto timeout_ms = connection->m_timeouts_configuration.script_timeout;
 
         // This handles steps 5 to 9 and produces the appropriate result type for the following steps.
-        connection->m_script_timer = Web::WebDriver::execute_script(connection->current_browsing_context(), move(body), move(arguments), timeout_ms, GC::create_function(GC::Heap::the(), GC::captures(connection, script_execution_id), [](auto& connection, auto& script_execution_id, Web::WebDriver::ExecutionResult result) {
+        connection->m_script_timer = Web::WebDriver::execute_script(connection->current_browsing_context(), *selected_realm, expected_window, move(body), move(arguments), timeout_ms, GC::create_function(GC::Heap::the(), GC::captures(connection, script_execution_id), [](auto& connection, auto& script_execution_id, Web::WebDriver::ExecutionResult result) {
             if (!connection)
                 return;
             dbgln_if(WEBDRIVER_DEBUG, "Executing script returned: {}", result.value);

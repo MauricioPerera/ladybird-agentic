@@ -234,5 +234,28 @@ TEST_CASE(per_world_windowproxy_and_window_wrapper)
     EXPECT(extension_proxy->window().ptr() == replacement_window.ptr());
     EXPECT(extension_proxy->object().shape().prototype() == nullptr);
 
+    run_script(window->principal_realm(), R"JS(
+        globalThis.__originalPromiseResolve = Promise.resolve;
+        globalThis.__interceptedExtensionValue = null;
+        Promise.resolve = function(value) {
+            globalThis.__interceptedExtensionValue = value;
+            return value;
+        };
+    )JS"_utf16);
+
+    auto extension_realm = window->extension_realm("storage-reader"sv);
+    EXPECT(extension_realm.ptr() == window->extension_realm("storage-reader"sv).ptr());
+    EXPECT(extension_realm.ptr() != window->extension_realm("other-extension"sv).ptr());
+
+    run_script(*extension_realm, "Promise.resolve({ secret: 'extension-only' }); document.body.setAttribute('data-extension-ran', 'yes');"_utf16);
+    auto intercepted_value = run_script(window->principal_realm(), "globalThis.__interceptedExtensionValue;"_utf16);
+    EXPECT(intercepted_value.is_null());
+    auto dom_value = run_script(window->principal_realm(), "document.body.getAttribute('data-extension-ran');"_utf16);
+    EXPECT(dom_value.is_string());
+    EXPECT_EQ(dom_value.as_string().utf16_string_view(), u"yes"sv);
+
+    run_script(window->principal_realm(), "Promise.resolve = globalThis.__originalPromiseResolve; delete globalThis.__originalPromiseResolve; delete globalThis.__interceptedExtensionValue;"_utf16);
+    extension_world->detach();
+    document->destroy();
     vm.pop_execution_context();
 }

@@ -190,6 +190,8 @@ TEST_CASE(extension_injection_script_generation)
     EXPECT(script.contains("data-ladybird-ext-id"sv));
     EXPECT(script.contains("\"demo-ext\""sv));
     EXPECT(script.contains("console.log(ladybirdExt.id);"sv));
+    EXPECT(script.contains("\"flag\":true"sv));
+    EXPECT(script.contains("return Promise.resolve(out);"sv));
 }
 
 TEST_CASE(extension_dnr_translation_and_filter_lists)
