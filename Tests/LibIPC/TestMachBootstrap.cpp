@@ -24,6 +24,19 @@ static ByteString server_name()
     return ByteString::formatted("org.ladybird.TestMachBootstrap.{}", generate_random_uuid());
 }
 
+static audit_token_t audit_token_for_pid(pid_t pid)
+{
+    audit_token_t audit_token {};
+    audit_token.val[1] = geteuid();
+    audit_token.val[5] = pid;
+    return audit_token;
+}
+
+static IPC::TransportBootstrapMachServer::OnDemandClientAuthenticator authorize_all_on_demand_clients()
+{
+    return [](audit_token_t const&) -> ErrorOr<void> { return {}; };
+}
+
 TEST_CASE(idle_listener_can_be_stopped_repeatedly)
 {
     IPC::MachBootstrapListener listener { server_name() };
@@ -34,12 +47,18 @@ TEST_CASE(idle_listener_can_be_stopped_repeatedly)
 
 TEST_CASE(bootstrap_round_trip)
 {
-    IPC::TransportBootstrapMachServer server;
+    size_t authentication_count = 0;
+    IPC::TransportBootstrapMachServer server { [&](audit_token_t const& audit_token) -> ErrorOr<void> {
+        ++authentication_count;
+        if (audit_token.val[5] != static_cast<u32>(getpid()))
+            return Error::from_string_literal("Unexpected bootstrap client");
+        return {};
+    } };
     Optional<IPC::TransportBootstrapMachPorts> server_ports;
     IPC::MachBootstrapListener listener { server_name() };
     EXPECT(listener.is_initialized());
     listener.on_bootstrap_request = [&](auto request) {
-        auto result = MUST(server.handle_bootstrap_request(request.pid, move(request.reply_port)));
+        auto result = MUST(server.handle_bootstrap_request(request.pid, request.audit_token, move(request.reply_port)));
         VERIFY(result.template has<IPC::TransportBootstrapMachServer::OnDemandTransport>());
         server_ports = move(result.template get<IPC::TransportBootstrapMachServer::OnDemandTransport>().ports);
     };
@@ -49,17 +68,88 @@ TEST_CASE(bootstrap_round_trip)
     EXPECT(MACH_PORT_VALID(ports.send_right.port()));
     listener.stop();
     EXPECT(server_ports.has_value());
+    EXPECT_EQ(authentication_count, 1u);
+}
+
+TEST_CASE(on_demand_transport_requires_an_authenticator)
+{
+    IPC::TransportBootstrapMachServer server { IPC::TransportBootstrapMachServer::OnDemandClientAuthenticator {} };
+    IPC::MachBootstrapListener listener { server_name() };
+    EXPECT(listener.is_initialized());
+    listener.on_bootstrap_request = [&](auto request) {
+        EXPECT(server.handle_bootstrap_request(request.pid, request.audit_token, move(request.reply_port)).is_error());
+    };
+
+    EXPECT(IPC::bootstrap_transport_from_mach_server(listener.server_port_name()).is_error());
+    listener.stop();
+}
+
+TEST_CASE(on_demand_transport_rejects_an_identity_mismatch)
+{
+    size_t authentication_count = 0;
+    IPC::TransportBootstrapMachServer server { [&](audit_token_t const&) -> ErrorOr<void> {
+        ++authentication_count;
+        return Error::from_string_literal("Mismatched browser identity");
+    } };
+    IPC::MachBootstrapListener listener { server_name() };
+    EXPECT(listener.is_initialized());
+    listener.on_bootstrap_request = [&](auto request) {
+        EXPECT(server.handle_bootstrap_request(request.pid, request.audit_token, move(request.reply_port)).is_error());
+    };
+
+    EXPECT(IPC::bootstrap_transport_from_mach_server(listener.server_port_name()).is_error());
+    listener.stop();
+    EXPECT_EQ(authentication_count, 1u);
+}
+
+TEST_CASE(registered_child_cannot_request_an_on_demand_transport)
+{
+    auto browser_receive_right = TRY_OR_FAIL(Core::MachPort::create_with_right(Core::MachPort::PortRight::Receive));
+    auto child_send_right = TRY_OR_FAIL(browser_receive_right.insert_right(Core::MachPort::MessageRight::MakeSend));
+    auto child_receive_right = TRY_OR_FAIL(Core::MachPort::create_with_right(Core::MachPort::PortRight::Receive));
+    auto browser_send_right = TRY_OR_FAIL(child_receive_right.insert_right(Core::MachPort::MessageRight::MakeSend));
+
+    size_t authentication_count = 0;
+    IPC::TransportBootstrapMachServer server { [&](audit_token_t const&) -> ErrorOr<void> {
+        ++authentication_count;
+        return {};
+    } };
+    {
+        MutexLocker locker(server.child_registration_lock());
+        server.register_child_transport(getpid(), { move(child_receive_right), move(child_send_right) });
+    }
+
+    size_t request_count = 0;
+    IPC::MachBootstrapListener listener { server_name() };
+    EXPECT(listener.is_initialized());
+    listener.on_bootstrap_request = [&](auto request) {
+        auto result = server.handle_bootstrap_request(request.pid, request.audit_token, move(request.reply_port));
+        if (request_count++ == 0) {
+            VERIFY(!result.is_error());
+            EXPECT(result.value().template has<IPC::TransportBootstrapMachServer::ChildTransportHandled>());
+            return;
+        }
+        EXPECT(result.is_error());
+    };
+
+    auto startup_ports = TRY_OR_FAIL(IPC::bootstrap_transport_from_mach_server(listener.server_port_name()));
+    EXPECT(MACH_PORT_VALID(startup_ports.receive_right.port()));
+    EXPECT(MACH_PORT_VALID(startup_ports.send_right.port()));
+    EXPECT(IPC::bootstrap_transport_from_mach_server(listener.server_port_name()).is_error());
+    listener.stop();
+    EXPECT_EQ(request_count, 2u);
+    EXPECT_EQ(authentication_count, 0u);
 }
 
 TEST_CASE(bootstrap_sends_only_the_task_name_port)
 {
-    IPC::TransportBootstrapMachServer server;
+    IPC::TransportBootstrapMachServer server { authorize_all_on_demand_clients() };
     Optional<Core::MachPort> received_task_name_port;
     IPC::MachBootstrapListener listener { server_name() };
     EXPECT(listener.is_initialized());
     listener.on_bootstrap_request = [&](auto request) {
         received_task_name_port = move(request.task_name_port);
-        (void)server.handle_bootstrap_request(request.pid, move(request.reply_port));
+        (void)server.handle_bootstrap_request(request.pid, request.audit_token, move(request.reply_port));
     };
 
     (void)TRY_OR_FAIL(IPC::bootstrap_transport_from_mach_server(listener.server_port_name()));
@@ -86,13 +176,13 @@ static void send_raw_message(Core::MachPort const& server_port, mach_msg_header_
 
 TEST_CASE(listener_ignores_malformed_messages)
 {
-    IPC::TransportBootstrapMachServer server;
+    IPC::TransportBootstrapMachServer server { authorize_all_on_demand_clients() };
     size_t request_count = 0;
     IPC::MachBootstrapListener listener { server_name() };
     EXPECT(listener.is_initialized());
     listener.on_bootstrap_request = [&](auto request) {
         ++request_count;
-        (void)server.handle_bootstrap_request(request.pid, move(request.reply_port));
+        (void)server.handle_bootstrap_request(request.pid, request.audit_token, move(request.reply_port));
     };
     auto server_port = TRY_OR_FAIL(Core::MachPort::look_up_from_bootstrap_server(listener.server_port_name()));
 
@@ -171,13 +261,13 @@ TEST_CASE(bootstrap_reply_to_a_closed_peer_releases_the_transport_ports)
     auto receive_port = receive_right.port();
     auto send_port = send_right.port();
 
-    IPC::TransportBootstrapMachServer server;
+    IPC::TransportBootstrapMachServer server { authorize_all_on_demand_clients() };
     {
         MutexLocker locker(server.child_registration_lock());
         server.register_child_transport(getpid(), { move(receive_right), move(send_right) });
     }
     // NB: Mach can silently consume a send-once message whose destination died. Either outcome must release its rights.
-    (void)server.handle_bootstrap_request(getpid(), move(reply_send_once_right));
+    (void)server.handle_bootstrap_request(getpid(), audit_token_for_pid(getpid()), move(reply_send_once_right));
 
     mach_port_type_t type = 0;
     EXPECT_EQ(mach_port_type(mach_task_self(), reply_port, &type), KERN_INVALID_NAME);
@@ -194,17 +284,76 @@ TEST_CASE(bootstrap_reports_a_missing_reply_port)
     auto receive_port = receive_right.port();
     auto send_port = send_right.port();
 
-    IPC::TransportBootstrapMachServer server;
+    IPC::TransportBootstrapMachServer server { authorize_all_on_demand_clients() };
     {
         MutexLocker locker(server.child_registration_lock());
         server.register_child_transport(getpid(), { move(receive_right), move(send_right) });
     }
-    EXPECT(server.handle_bootstrap_request(getpid(), {}).is_error());
+    EXPECT(server.handle_bootstrap_request(getpid(), audit_token_for_pid(getpid()), {}).is_error());
 
     mach_port_type_t type = 0;
     EXPECT_EQ(mach_port_type(mach_task_self(), receive_port, &type), KERN_INVALID_NAME);
     EXPECT_EQ(mach_port_type(mach_task_self(), send_port, &type), KERN_SUCCESS);
     EXPECT_EQ(type, static_cast<mach_port_type_t>(MACH_PORT_TYPE_RECEIVE));
+}
+
+TEST_CASE(consumed_child_registration_is_removed_only_after_confirmed_exit)
+{
+    size_t authentication_count = 0;
+    IPC::TransportBootstrapMachServer server { [&](audit_token_t const&) -> ErrorOr<void> {
+        ++authentication_count;
+        return Error::from_string_literal("Not an on-demand client");
+    } };
+
+    int input[2] = {};
+    VERIFY(pipe(input) == 0);
+    pid_t pid = -1;
+    {
+        MutexLocker locker(server.child_registration_lock());
+        posix_spawn_file_actions_t file_actions;
+        VERIFY(posix_spawn_file_actions_init(&file_actions) == 0);
+        VERIFY(posix_spawn_file_actions_adddup2(&file_actions, input[0], STDIN_FILENO) == 0);
+        VERIFY(posix_spawn_file_actions_addclose(&file_actions, input[1]) == 0);
+        char const* arguments[] = { "/bin/cat", nullptr };
+        VERIFY(posix_spawn(&pid, arguments[0], &file_actions, nullptr, const_cast<char**>(arguments), nullptr) == 0);
+        VERIFY(posix_spawn_file_actions_destroy(&file_actions) == 0);
+
+        auto local_receive_right = TRY_OR_FAIL(Core::MachPort::create_with_right(Core::MachPort::PortRight::Receive));
+        auto child_send_right = TRY_OR_FAIL(local_receive_right.insert_right(Core::MachPort::MessageRight::MakeSend));
+        auto child_receive_right = TRY_OR_FAIL(Core::MachPort::create_with_right(Core::MachPort::PortRight::Receive));
+        server.register_child_transport(pid, { move(child_receive_right), move(child_send_right) });
+    }
+    VERIFY(close(input[0]) == 0);
+
+    auto reply_receive_right = TRY_OR_FAIL(Core::MachPort::create_with_right(Core::MachPort::PortRight::Receive));
+    mach_port_t reply_port = MACH_PORT_NULL;
+    mach_msg_type_name_t right_type = 0;
+    VERIFY(mach_port_extract_right(mach_task_self(), reply_receive_right.port(), MACH_MSG_TYPE_MAKE_SEND_ONCE, &reply_port, &right_type) == KERN_SUCCESS);
+    auto reply_send_once_right = Core::MachPort::adopt_right(reply_port, Core::MachPort::PortRight::SendOnce);
+    auto audit_token = audit_token_for_pid(pid);
+    auto startup_result = MUST(server.handle_bootstrap_request(pid, audit_token, move(reply_send_once_right)));
+    EXPECT(startup_result.template has<IPC::TransportBootstrapMachServer::ChildTransportHandled>());
+
+    // Consuming the one-shot ports does not remove the helper identity or consult browser authentication.
+    EXPECT(server.handle_bootstrap_request(pid, audit_token, {}).is_error());
+    EXPECT_EQ(authentication_count, 0u);
+
+    VERIFY(close(input[1]) == 0);
+    siginfo_t info {};
+    while (waitid(P_PID, pid, &info, WEXITED | WNOWAIT) < 0)
+        VERIFY(errno == EINTR);
+
+    // The serial-matched kqueue event removes the registration on its watcher thread after the OS reports exit.
+    auto deadline = MonotonicTime::now() + AK::Duration::from_seconds(60);
+    while (authentication_count == 0 && MonotonicTime::now() < deadline) {
+        (void)server.handle_bootstrap_request(pid, audit_token, {});
+        usleep(1'000);
+    }
+    EXPECT_EQ(authentication_count, 1u);
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0)
+        VERIFY(errno == EINTR);
 }
 
 enum class RegisterChild {
@@ -225,7 +374,7 @@ static void expect_ports_of_exited_child_to_be_released(RegisterChild register_c
     mach_port_t previous = MACH_PORT_NULL;
     VERIFY(mach_port_request_notification(mach_task_self(), local_receive_right.port(), MACH_NOTIFY_NO_SENDERS, 1, notification_receive_right.port(), MACH_MSG_TYPE_MAKE_SEND_ONCE, &previous) == KERN_SUCCESS);
 
-    IPC::TransportBootstrapMachServer server;
+    IPC::TransportBootstrapMachServer server { authorize_all_on_demand_clients() };
     pid_t pid = -1;
     {
         MutexLocker locker(server.child_registration_lock());

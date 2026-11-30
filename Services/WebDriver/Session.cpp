@@ -242,6 +242,9 @@ Session::Session(NonnullRefPtr<Client> client, JsonObject const& capabilities, S
     , m_session_id(move(session_id))
     , m_session_flags(flags)
     , m_event_loop(Core::EventLoop::current())
+#if defined(AK_OS_MACOS)
+    , m_transport_bootstrap_server(IPC::authenticate_on_demand_clients_as(m_client->browser_executable_paths()))
+#endif
 {
 }
 
@@ -698,7 +701,7 @@ ErrorOr<void> Session::create_server()
         return Error::from_string_literal("Failed to initialize Mach port server for WebDriver");
 
     m_browser_mach_port_server->on_bootstrap_request = [this, weak_session = make_weak_ref()](auto request) {
-        auto result = m_transport_bootstrap_server.handle_bootstrap_request(request.pid, move(request.reply_port));
+        auto result = m_transport_bootstrap_server.handle_bootstrap_request(request.pid, request.audit_token, move(request.reply_port));
         if (result.is_error()) {
             m_event_loop.deferred_invoke([weak_session, error = result.release_error()]() mutable {
                 if (auto session = weak_session.strong_ref())

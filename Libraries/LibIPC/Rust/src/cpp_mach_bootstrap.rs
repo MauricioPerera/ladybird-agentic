@@ -13,7 +13,9 @@ use core::ffi::c_void;
 use core::mem::ManuallyDrop;
 
 use crate::mach::{self, BootstrapError, BootstrapRequest, MACH_PORT_NULL, MachPort, PortRight};
-use crate::mach_bootstrap::{self as bootstrap, MachBootstrapListener, TransportBootstrapServer};
+use crate::mach_bootstrap::{
+    self as bootstrap, ChildTransportLookup, MachBootstrapListener, TransportBootstrapServer,
+};
 use crate::transport::MachPortPair;
 
 /// What became of a request for the ports of this process's transport.
@@ -68,7 +70,7 @@ pub struct BootstrapListener(MachBootstrapListener);
 
 struct CppBootstrapRequestHandler {
     context: *mut c_void,
-    handle: unsafe extern "C" fn(*mut c_void, i32, u32, u32),
+    handle: unsafe extern "C" fn(*mut c_void, i32, ak::Span<'_, u32>, u32, u32),
 }
 
 // SAFETY: The C++ handler is made to run on the listener's thread.
@@ -79,7 +81,13 @@ impl CppBootstrapRequestHandler {
         let reply_port = request.reply_port.map_or(MACH_PORT_NULL, release);
         // SAFETY: The handler takes over both rights, and the caller keeps the context valid while the listener lives.
         unsafe {
-            (self.handle)(self.context, request.pid, release(request.task_name_port), reply_port);
+            (self.handle)(
+                self.context,
+                request.pid,
+                ak::Span::new(&request.audit_token),
+                release(request.task_name_port),
+                reply_port,
+            );
         }
     }
 }
@@ -90,12 +98,12 @@ impl CppBootstrapRequestHandler {
 /// # Safety
 ///
 /// `context` must stay valid for `handle_request` until the listener is stopped, and the handler must take over both
-/// rights.
+/// rights. The audit token span is borrowed only for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ipc_mach_bootstrap_listener_create(
     server_port_name: ak::Span<'_, u8>,
     context: *mut c_void,
-    handle_request: unsafe extern "C" fn(*mut c_void, i32, u32, u32),
+    handle_request: unsafe extern "C" fn(*mut c_void, i32, ak::Span<'_, u32>, u32, u32),
 ) -> *mut BootstrapListener {
     let Ok(server_port_name) = core::str::from_utf8(server_port_name.as_slice()) else {
         return core::ptr::null_mut();
@@ -128,7 +136,7 @@ pub unsafe extern "C" fn ipc_mach_bootstrap_listener_destroy(listener: *mut Boot
     drop(unsafe { Box::from_raw(listener) });
 }
 
-/// Holds the ports of the transports of children that have yet to ask for them.
+/// Holds each child's startup ports until its first request, and its identity until that child exits.
 pub struct BootstrapServer(TransportBootstrapServer);
 
 #[unsafe(no_mangle)]
@@ -164,25 +172,30 @@ pub unsafe extern "C" fn ipc_mach_bootstrap_server_register_child_transport(
     );
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn ipc_mach_bootstrap_server_unregister_child_transport(server: &BootstrapServer, pid: i32) {
-    server.0.unregister_child_transport(pid);
+#[repr(C)]
+pub enum ChildTransportStatus {
+    Received,
+    Registered,
+    NotRegistered,
 }
 
-/// Takes the ports held for the child, answering false if none are.
+/// Takes startup ports once, while distinguishing a registered child that already consumed them from an unknown pid.
 #[unsafe(no_mangle)]
 pub extern "C" fn ipc_mach_bootstrap_server_take_child_transport(
     server: &BootstrapServer,
     pid: i32,
     receive_right: &mut u32,
     send_right: &mut u32,
-) -> bool {
-    let Some(ports) = server.0.take_child_transport(pid) else {
-        return false;
-    };
-    *receive_right = release(ports.receive_right);
-    *send_right = release(ports.send_right);
-    true
+) -> ChildTransportStatus {
+    match server.0.take_child_transport(pid) {
+        ChildTransportLookup::Transport(ports) => {
+            *receive_right = release(ports.receive_right);
+            *send_right = release(ports.send_right);
+            ChildTransportStatus::Received
+        }
+        ChildTransportLookup::Registered => ChildTransportStatus::Registered,
+        ChildTransportLookup::NotRegistered => ChildTransportStatus::NotRegistered,
+    }
 }
 
 /// Answers a bootstrap request through its reply port, which may be null, with the ports of the requester's
