@@ -2573,7 +2573,7 @@ private:
                 return;
             }
             NonnullRefPtr<Connection> self_ref { *this };
-            m_server->m_on_service_run_flow(*service_id, move(flow_id), move(inline_flow), move(variables), move(tainted_vars), open_if_closed, activate, close_on_finish, wait_for_completion, [self_ref](Optional<FlowRunRecord> run, Optional<String> error) mutable {
+            m_server->m_on_service_run_flow(*service_id, move(flow_id), move(inline_flow), move(variables), move(tainted_vars), {}, open_if_closed, activate, close_on_finish, wait_for_completion, [self_ref](Optional<FlowRunRecord> run, Optional<String> error) mutable {
                 if (self_ref->m_closed)
                     return;
                 if (error.has_value()) {
@@ -3453,9 +3453,13 @@ void AppModeServer::fire_trigger(String const& trigger_id, HashMap<String, Strin
     auto open_if_closed = target->open_if_closed;
     auto activate = target->activate;
     auto close_on_finish = target->close_on_finish;
+    Optional<String> tainted_variables_origin;
+    // A webhook belongs to the configured service even if its tab has not navigated yet.
+    if (target->type == "webhook"sv)
+        tainted_variables_origin = serialize_flow_web_origin(svc->default_url);
     save_triggers_to_disk();
 
-    m_on_service_run_flow(service_id, flow_id, {}, move(merged_vars), move(tainted_keys), open_if_closed, activate, close_on_finish, false, [weak_self = make_weak_ptr(), trigger_id](Optional<FlowRunRecord> run, Optional<String>) {
+    m_on_service_run_flow(service_id, flow_id, {}, move(merged_vars), move(tainted_keys), move(tainted_variables_origin), open_if_closed, activate, close_on_finish, false, [weak_self = make_weak_ptr(), trigger_id](Optional<FlowRunRecord> run, Optional<String>) {
         if (!weak_self || !run.has_value())
             return;
         for (auto& trig : weak_self->m_triggers) {

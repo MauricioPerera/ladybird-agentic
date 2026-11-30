@@ -16,6 +16,8 @@
 #include <LibWebCommon/HTML/ActivateTab.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/Automation/FlowRunner.h>
+#include <LibWebView/CanonicalDocument.h>
+#include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/Utilities.h>
 #include <LibWebView/Vault/VaultTypes.h>
 #include <LibWebView/ViewImplementation.h>
@@ -74,14 +76,6 @@ static bool has_cross_origin_tainted_var(HashTable<String> const& tainted, HashM
             return true;
     }
     return false;
-}
-
-static String guard_script_for_origin(StringView script, Optional<String> const& expected_origin)
-{
-    if (!expected_origin.has_value())
-        return String::from_utf8_without_validation(script.bytes());
-    auto serialized_origin = JsonValue { *expected_origin }.serialized();
-    return MUST(String::formatted("if (window.location.origin !== {}) throw new Error('Flow origin changed before script execution');\n{}", serialized_origin, script));
 }
 
 static ErrorOr<void> validate_interpolated_locator_field(StringView value)
@@ -231,10 +225,11 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
         active->runtime_vars.set(k, v);
     for (auto const& [k, v] : request.variables)
         active->runtime_vars.set(k, v);
+    auto const& tainted_variables_origin = request.tainted_variables_origin.has_value() ? request.tainted_variables_origin : active->expected_origin;
     for (auto const& k : request.tainted_variables) {
         active->tainted_runtime_vars.set(k);
-        if (active->expected_origin.has_value())
-            active->tainted_runtime_var_origins.set(k, *active->expected_origin);
+        if (tainted_variables_origin.has_value())
+            active->tainted_runtime_var_origins.set(k, *tainted_variables_origin);
     }
 
     active->record.run_id = run_id;
@@ -348,12 +343,27 @@ void FlowRunner::run_next_step(String const& run_id)
 
     auto const idx = run.step_index;
     auto const& step = run.flow.steps[idx];
-    if (step.action != FlowStep::Action::Open && step.action != FlowStep::Action::Sleep
-        && !flow_url_matches_expected_origin(view->url(), run.expected_origin)) {
+    auto const needs_committed_document = step.action != FlowStep::Action::Open && step.action != FlowStep::Action::Sleep;
+    if (needs_committed_document && run.pending_open.has_value()) {
+        if (view->traversable().navigation_with_id(run.pending_open->navigation_id)) {
+            if (MonotonicTime::now() >= run.pending_open->deadline) {
+                fail_run(run_id, "Timed out waiting for the open step to commit"_string);
+                return;
+            }
+            run.step_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(step_poll_interval_ms), [weak_self = make_weak_ptr<FlowRunner>(), run_id] {
+                if (weak_self)
+                    weak_self->run_next_step(run_id);
+            });
+            run.step_timer->start();
+            return;
+        }
+        run.pending_open.clear();
+    }
+    if (needs_committed_document && !flow_url_matches_expected_origin(view->url(), run.expected_origin)) {
         fail_run(run_id, "Flow blocked: tab origin changed outside an explicit open step"_string);
         return;
     }
-    if (run.allowed_origins.has_value() && step.action != FlowStep::Action::Open && step.action != FlowStep::Action::Sleep) {
+    if (run.allowed_origins.has_value() && needs_committed_document) {
         if (!is_url_allowed_by_origins(view->url(), *run.allowed_origins)) {
             fail_run(run_id, "Service flow blocked: tab navigated outside allowed service origins"_string);
             return;
@@ -400,6 +410,7 @@ void FlowRunner::run_next_step(String const& run_id)
         }
         auto execute_open = [this, run_id, idx, tab_id = run.tab_id, require_mcp = run.require_mcp_permission, wait_for_load = step.wait_for_load, timeout_ms](ViewImplementation& target_view, ActiveRun& target_run, URL::URL const& target_url) {
             target_run.expected_origin = serialize_flow_web_origin(target_url);
+            target_run.pending_open.clear();
             if (wait_for_load && target_url != URL::about_blank()) {
                 auto expected_origin = target_run.expected_origin;
                 target_run.nav_wait_id = m_application.start_automation_navigation_wait(tab_id, timeout_ms, require_mcp, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id, require_mcp, expected_origin = move(expected_origin)](ErrorOr<void> result) {
@@ -435,7 +446,12 @@ void FlowRunner::run_next_step(String const& run_id)
                 target_view.load_from_browser_ui(target_url);
                 return;
             }
-            target_view.load_from_browser_ui(target_url);
+            auto navigation = target_view.traversable().prepare_navigation(target_url);
+            target_run.pending_open = PendingOpen {
+                navigation.navigation_id,
+                MonotonicTime::now() + AK::Duration::from_milliseconds(timeout_ms),
+            };
+            target_view.load(move(navigation), UserSelectedLocalFile {});
             complete_current_step(run_id, idx);
         };
         if (run.require_mcp_permission && m_application.mcp_egress_requires_approval(url, view->url())) {
@@ -734,9 +750,19 @@ void FlowRunner::run_next_step(String const& run_id)
         JsonArray args;
         args.must_append(move(vars_json));
 
+        if (!view->has_traversable()) {
+            fail_run(run_id, "Target tab has no active document"_string);
+            return;
+        }
+        auto document_id = view->traversable().active_document().id();
+        JsonObject expected_document_id;
+        expected_document_id.set("namespace_id"sv, document_id.namespace_id);
+        expected_document_id.set("local_id"sv, document_id.local_id);
+
         JsonObject payload;
-        payload.set("script"sv, guard_script_for_origin(*step.script, run.expected_origin));
+        payload.set("script"sv, *step.script);
         payload.set("args"sv, move(args));
+        payload.set("expected_document_id"sv, move(expected_document_id));
 
         auto run_eval = [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id = run.tab_id, require_mcp = run.require_mcp_permission, payload = move(payload)]() mutable {
             if (!weak_self)
@@ -1487,7 +1513,9 @@ void FlowRunner::complete_current_step(String const& run_id, size_t step_index, 
     auto const& step_def = run.flow.steps[step_index];
     if (step_def.action != FlowStep::Action::Open && run.expected_origin.has_value()) {
         auto view = m_application.find_automation_view(run.tab_id, run.require_mcp_permission);
-        if (!view.has_value() || !flow_url_matches_expected_origin(view->url(), run.expected_origin)) {
+        bool const waiting_for_open_during_sleep = view.has_value() && step_def.action == FlowStep::Action::Sleep
+            && run.pending_open.has_value() && view->traversable().navigation_with_id(run.pending_open->navigation_id);
+        if (!view.has_value() || (!waiting_for_open_during_sleep && !flow_url_matches_expected_origin(view->url(), run.expected_origin))) {
             fail_run(run_id, "Flow blocked: tab origin changed while a step was running"_string);
             return;
         }

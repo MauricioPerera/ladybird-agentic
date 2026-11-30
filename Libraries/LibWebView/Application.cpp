@@ -1450,7 +1450,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                 .on_flows_cancel_run = [this](StringView run_id) -> bool {
                     return app_flow_runner().cancel_run(run_id);
                 },
-                .on_service_run_flow = [this](StringView service_id, Optional<String> flow_id, Optional<FlowDefinition> inline_flow, HashMap<String, String> variables, HashTable<String> tainted_variables, bool open_if_closed, bool activate, bool close_on_finish, bool wait_for_completion, Function<void(Optional<FlowRunRecord>, Optional<String>)> on_done) {
+                .on_service_run_flow = [this](StringView service_id, Optional<String> flow_id, Optional<FlowDefinition> inline_flow, HashMap<String, String> variables, HashTable<String> tainted_variables, Optional<String> tainted_variables_origin, bool open_if_closed, bool activate, bool close_on_finish, bool wait_for_completion, Function<void(Optional<FlowRunRecord>, Optional<String>)> on_done) {
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value() || !svc->allow_flows) {
                         on_done({}, "Service 'flows' permission is disabled or service undeclared"_string);
@@ -1508,6 +1508,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     req.tab_id = view->view_id();
                     req.variables = move(variables);
                     req.tainted_variables = move(tainted_variables);
+                    req.tainted_variables_origin = move(tainted_variables_origin);
                     req.allowed_origins = svc->origins;
                     req.allow_eval = svc->allow_eval;
                     req.require_mcp_permission = false;

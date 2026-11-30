@@ -1013,7 +1013,7 @@ TEST_CASE(app_mode_automation_engine_flows_network_and_triggers)
             .on_flows_get_run = [&](StringView id) { return flow_store.get_run(id); },
             .on_flows_list_runs = [&](Optional<StringView> id, size_t limit) { return flow_store.list_runs(id, limit); },
             .on_flows_cancel_run = [&](StringView) { return false; },
-            .on_service_run_flow = [&](StringView service_id, Optional<String> flow_id, Optional<WebView::FlowDefinition>, HashMap<String, String> variables, HashTable<String> tainted_variables, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
+            .on_service_run_flow = [&](StringView service_id, Optional<String> flow_id, Optional<WebView::FlowDefinition>, HashMap<String, String> variables, HashTable<String> tainted_variables, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
                 flow_invocations++;
                 last_run_service = String::from_utf8_without_validation(service_id.bytes());
                 last_run_flow_id = flow_id.value_or("inline"_string);
@@ -1179,7 +1179,7 @@ TEST_CASE(app_mode_dynamic_services_and_persistence)
                 obj.set("service"sv, service_id);
                 on_complete(JsonValue { move(obj) }, {});
             },
-            .on_service_run_flow = [](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
+            .on_service_run_flow = [](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
                 on_done({}, {});
             },
         };
@@ -1307,6 +1307,7 @@ TEST_CASE(app_mode_inbound_webhooks)
 
     u32 native_invocations = 0;
     String last_webhook_body;
+    Optional<String> last_webhook_origin;
     auto build_cfg = [&]() -> WebView::AppModeServerConfig {
         return {
             .manifest = manifest,
@@ -1314,9 +1315,10 @@ TEST_CASE(app_mode_inbound_webhooks)
             .disable_sql_database = true,
             .enable_webmcp_shim = false,
             .on_service_list = []() -> Vector<WebView::AppServiceTabState> { return {}; },
-            .on_service_run_flow = [&](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String> vars, HashTable<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
+            .on_service_run_flow = [&](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String> vars, HashTable<String>, Optional<String> tainted_variables_origin, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
                 native_invocations++;
                 last_webhook_body = vars.get("webhook_body"sv).value_or(String {});
+                last_webhook_origin = move(tainted_variables_origin);
                 on_done(WebView::FlowRunRecord { .run_id = "run-hook-1"_string, .flow_id = "f1"_string, .flow_name = "F1"_string, .status = "passed"_string, .tab_id = {}, .started_at_ms = 1, .finished_at_ms = 2, .duration_ms = 1, .current_step_index = 0, .total_steps = 0, .error = {}, .outputs = {}, .steps = {} }, {});
             },
         };
@@ -1354,6 +1356,7 @@ TEST_CASE(app_mode_inbound_webhooks)
         EXPECT(ok_hook.body.contains("\"accepted\":true"sv));
         EXPECT_EQ(native_invocations, 1u);
         EXPECT(last_webhook_body.contains("charge.succeeded"sv));
+        EXPECT_EQ(last_webhook_origin, Optional<String> { "https://mail.google.com"_string });
 
         // Cooldown -> 429
         auto cooldown_res = send_app_http(port, "POST"sv, "/__ladybird_webhook/stripe-hook"sv, R"({"event":"dup"})"sv, {}, {}, hdr.bytes_as_string_view());
@@ -1451,7 +1454,7 @@ TEST_CASE(app_mode_sse_events_cron_and_service_consent)
                 consent_calls++;
                 on_decision(approve_consent);
             },
-            .on_service_run_flow = [&](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
+            .on_service_run_flow = [&](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
                 cron_invocations++;
                 on_done(WebView::FlowRunRecord { .run_id = "run-cron-1"_string, .flow_id = "f-cron"_string, .flow_name = "Cron"_string, .status = "passed"_string, .tab_id = {}, .started_at_ms = 1, .finished_at_ms = 2, .duration_ms = 1, .current_step_index = 0, .total_steps = 0, .error = {}, .outputs = {}, .steps = {} }, {});
             },

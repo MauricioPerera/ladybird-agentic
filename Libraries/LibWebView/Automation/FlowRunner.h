@@ -15,6 +15,7 @@
 #include <AK/String.h>
 #include <AK/StringView.h>
 #include <AK/Time.h>
+#include <AK/Utf16String.h>
 #include <AK/Weakable.h>
 #include <AK/kmalloc.h>
 #include <LibCore/Timer.h>
@@ -30,6 +31,7 @@ struct WEBVIEW_API FlowRunRequest {
     Optional<u64> tab_id;
     HashMap<String, String> variables;
     HashTable<String> tainted_variables;
+    Optional<String> tainted_variables_origin {};
     Optional<Vector<String>> allowed_origins;
     bool allow_eval { true };
     bool require_mcp_permission { false };
@@ -54,6 +56,11 @@ public:
     void did_close_view(u64 view_id);
 
 private:
+    struct PendingOpen {
+        Utf16String navigation_id;
+        MonotonicTime deadline;
+    };
+
     struct ActiveRun {
         AK_ALLOC_WITH_KMALLOC;
 
@@ -65,6 +72,7 @@ private:
         FlowRunRecord record;
         u64 tab_id { 0 };
         Optional<String> expected_origin;
+        Optional<PendingOpen> pending_open;
         Optional<Vector<String>> allowed_origins;
         bool allow_eval { true };
         bool require_mcp_permission { false };

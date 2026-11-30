@@ -15,6 +15,14 @@
 #include <LibWebView/Automation/FlowStore.h>
 #include <LibWebView/Automation/FlowTypes.h>
 
+#ifndef AK_OS_WINDOWS
+#    include "ReportServer.h"
+#    include <LibGfx/SystemTheme.h>
+#    include <LibWebView/Automation/FlowRunner.h>
+#    include <LibWebView/HeadlessWebView.h>
+#    include <LibWebView/Utilities.h>
+#endif
+
 namespace {
 
 class CountingObserver final : public WebView::FlowStoreObserver {
@@ -155,6 +163,64 @@ TEST_CASE(locator_action_script_enforces_expected_origin)
     auto mutation = source.find("setNativeValue(el, nextVal)"sv);
     EXPECT(guard.has_value() && mutation.has_value() && *guard < *mutation);
 }
+
+#ifndef AK_OS_WINDOWS
+TEST_CASE(flow_waits_for_async_open_to_commit_and_preserves_strict_eval)
+{
+    Test::HeadlessTestEnvironment environment { "FlowAsyncOpen"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    bool initial_load_finished = false;
+    view->on_load_finish = [&](auto const&) { initial_load_finished = true; };
+    Core::EventLoop::current().spin_until([&] { return initial_load_finished; });
+
+    ReportServerTest::ReportServer server;
+    server.respond_with({ .status = 200, .body = "{}"sv, .extra_headers = {} });
+    auto service_origin = MUST(String::formatted("{}", server.endpoint()));
+    auto url = MUST(String::formatted("{}/page", service_origin));
+
+    WebView::FlowDefinition flow;
+    flow.id = "async-open"_string;
+    flow.name = "Async open"_string;
+    flow.source = "user"_string;
+
+    WebView::FlowStep open;
+    open.action = WebView::FlowStep::Action::Open;
+    open.url = move(url);
+    open.wait_for_load = false;
+    flow.steps.append(move(open));
+
+    WebView::FlowStep wait;
+    wait.action = WebView::FlowStep::Action::WaitFor;
+    WebView::FlowLocator locator;
+    locator.kind = WebView::FlowLocator::Kind::Css;
+    locator.value = "body"_string;
+    wait.locator = move(locator);
+    flow.steps.append(move(wait));
+
+    WebView::FlowStep eval;
+    eval.action = WebView::FlowStep::Action::Eval;
+    eval.script = R"JS("use strict"; return (function () { return this === undefined; })() && arguments[0].webhook_body === "fixture";)JS"_string;
+    eval.save_as = "strict_result"_string;
+    flow.steps.append(move(eval));
+
+    WebView::FlowRunRequest request;
+    request.inline_flow = move(flow);
+    request.tab_id = view->view_id();
+    request.variables.set("webhook_body"_string, "fixture"_string);
+    request.tainted_variables.set("webhook_body"_string);
+    request.tainted_variables_origin = service_origin;
+    request.allowed_origins = Vector<String> { service_origin };
+    Optional<WebView::FlowRunRecord> result;
+    TRY_OR_FAIL(app->flow_runner().start_run(move(request), [&](auto const& record) { result = record; }));
+    Core::EventLoop::current().spin_until([&] { return result.has_value(); });
+
+    EXPECT_EQ(result->status, "passed"sv);
+    EXPECT_EQ(result->outputs.get_bool("strict_result"sv), Optional<bool> { true });
+}
+#endif
 
 TEST_CASE(flow_store_persistence_and_observers)
 {
