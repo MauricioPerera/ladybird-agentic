@@ -883,7 +883,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
     };
 
     view().on_find_in_page = [this](auto current_match_index, auto const& total_match_count) {
-        VERIFY(m_find_in_page);
+        if (!m_find_in_page)
+            return;
         m_find_in_page->update_result_label(current_match_index, total_match_count);
     };
 
