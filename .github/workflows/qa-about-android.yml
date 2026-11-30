@@ -1,0 +1,153 @@
+name: QA about Android
+on:
+  push:
+    branches: ['qa/about-android-ba90f805730']
+
+permissions:
+  contents: read
+
+jobs:
+  opencalc:
+    name: OpenCalc 3.2.0 on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: x86_64, jobs: 4, preset: Distribution, vcpkg: distribution }
+          - { os: macos-26, arch: arm64, jobs: 3, preset: Release, vcpkg: release }
+    env:
+      QA_SOURCE_COMMIT: 'ba90f8057303917f4a446520cc73272f199d00ab'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      VCPKG_MAX_CONCURRENCY: '${{ matrix.jobs }}'
+      CARGO_BUILD_JOBS: '${{ matrix.jobs }}'
+    steps:
+      - name: Check out QA inputs and switch to the exact feature commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify sources, runner and APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$QA_SOURCE_COMMIT"
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          uname -a
+          df -h "$GITHUB_WORKSPACE"
+          inputs="$RUNNER_TEMP/android-apks"
+          mkdir "$inputs"
+          cp Tests/LibWebView/AndroidApps/qa-inputs/*.apk "$inputs/"
+          git switch --detach "$QA_SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$QA_SOURCE_COMMIT"
+          git log -1 --format='%H %s'
+          curl --fail --show-error --silent --location --retry 4 --max-time 120 \
+            --output "$inputs/OpenCalc-3.2.0.apk" \
+            https://f-droid.org/repo/com.darkempire78.opencalculator_53.apk
+          cd "$inputs"
+          shasum -a 256 -c <<'EOF'
+          4934a03fbfc937819b3106723818eeefa38417ea32d467b29bf25c6a1d4811dc  Counter.apk
+          ffc902c90ac883f79a23f0a3b65f349e56566558b5cd8c1513084c0b7748ecb9  Arithmetic.apk
+          2642613868a8a80f0ce963a4863bc153e7281b97b3bbdf36ca92a99dded7134a  OpenCalc-3.2.0.apk
+          EOF
+
+      - name: Install Ubuntu build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift
+          existing_llvm_pkgs="$(dpkg-query -W -f='${Package}\n' 'clang' 'clang-[0-9]*' 'lld' 'lld-[0-9]*' 'llvm' 'llvm-[0-9]*' 2>/dev/null | tr '\n' ' ' || true)"
+          if [[ -n "${existing_llvm_pkgs// /}" ]]; then
+            sudo apt-get remove -y $existing_llvm_pkgs
+          fi
+          sudo rm -f /usr/bin/clang /usr/bin/clang++ /usr/bin/ld.lld /usr/bin/lld /usr/bin/llvm-symbolizer
+          sudo --preserve-env=GITHUB_ENV,GITHUB_PATH ./Meta/Docker/ci/install-build-dependencies.sh
+          sudo chown -R "$(id -u):$(id -g)" /opt/cargo /opt/rustup
+
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install autoconf autoconf-archive automake bash libtool make nasm ninja pkg-config qtbase
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "QA_QT_PREFIX=$(brew --prefix qtbase)" >> "$GITHUB_ENV"
+          rustup toolchain install
+
+      - name: Restore Ubuntu vcpkg cache
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: Build/caches/vcpkg-binary-cache
+          key: vcpkg-linux-x64-dist-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-linux-x64-dist-
+
+      - name: Configure Ladybird and WebDriver
+        shell: bash
+        run: |
+          set -euo pipefail
+          python_bin="$(python3 Meta/Utils/python_environment.py --print-bin)"
+          if [ -d "$python_bin" ]; then python_bin="$python_bin/python3"; fi
+          test -x "$python_bin"
+          export PATH="$(dirname "$python_bin"):$PATH"
+          options=()
+          if [ "$RUNNER_OS" = 'macOS' ]; then
+            export CC="$(xcrun --find clang)" CXX="$(xcrun --find clang++)"
+            options+=("-DCMAKE_PREFIX_PATH=$QA_QT_PREFIX")
+          else
+            export CC=/usr/bin/clang CXX=/usr/bin/clang++
+            options+=(-DLADYBIRD_BUILD_QT=ON -DLADYBIRD_ENABLE_LTO=OFF -DLADYBIRD_GENERATE_SYMBOL_FILES=OFF -DBUILD_BROWSER_TESTS_ONLY=OFF)
+          fi
+          vcpkg_dir="$GITHUB_WORKSPACE/Build/vcpkg-${{ matrix.vcpkg }}"
+          mkdir -p "$GITHUB_WORKSPACE/Build"
+          vcpkg_pin=$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])')
+          git clone -q --no-checkout https://github.com/microsoft/vcpkg.git "$vcpkg_dir"
+          git -C "$vcpkg_dir" checkout --detach "$vcpkg_pin"
+          "$vcpkg_dir/bootstrap-vcpkg.sh" -disableMetrics
+          cmake --preset '${{ matrix.preset }}' -B Build/qa-android \
+            -DPython3_EXECUTABLE="$python_bin" -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" \
+            -DCMAKE_BUILD_TYPE=Release -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF -DINCLUDE_WASM_SPEC_TESTS=OFF \
+            "${options[@]}"
+
+      - name: Build the browser and omnibox test
+        shell: bash
+        run: |
+          set -euo pipefail
+          targets=(WebDriver TestLibWebView)
+          if [ "$RUNNER_OS" = 'macOS' ]; then targets+=(sign_ladybird_bundle); fi
+          cmake --build Build/qa-android --parallel '${{ matrix.jobs }}' --target "${targets[@]}"
+
+      - name: Press 6 × 7 = in the original OpenCalc APK
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          export LADYBIRD_SOURCE_DIR="$GITHUB_WORKSPACE"
+          inputs="$RUNNER_TEMP/android-apks"
+          results="$RUNNER_TEMP/android-results"
+          mkdir "$results"
+          if [ "$RUNNER_OS" = 'macOS' ]; then
+            webdriver=$(find "$GITHUB_WORKSPACE/Build/qa-android" -path '*/Ladybird.app/Contents/MacOS/WebDriver' -print -quit)
+          else
+            webdriver="$GITHUB_WORKSPACE/Build/qa-android/bin/WebDriver"
+          fi
+          test -x "$webdriver"
+          (cd Build/qa-android/Tests/LibWebView && ../../bin/TestLibWebView --suite TestOmnibox) 2>&1 | tee "$results/omnibox.txt"
+          python3 -u Tests/LibWebView/AndroidApps/smoke_about_android.py \
+            --webdriver "$webdriver" --apk "$inputs/Counter.apk" --arithmetic "$inputs/Arithmetic.apk" \
+            --open-calc "$inputs/OpenCalc-3.2.0.apk" --output "$results" 2>&1 | tee "$results/acceptance.txt"
+          grep -Fx 'OpenCalc 3.2.0 showed 42' "$results/acceptance.txt"
+          test -s "$results/about-android-opencalc.png"
+          git diff --quiet HEAD
+
+      - name: Keep test output and screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: about-android-${{ matrix.os }}
+          path: ${{ runner.temp }}/android-results
+          if-no-files-found: ignore
+          retention-days: 10
