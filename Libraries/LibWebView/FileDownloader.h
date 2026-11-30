@@ -72,7 +72,7 @@ public:
         String container_id;
         // This is intentionally absent for restored or non-tab downloads. MCP access must fail closed when the
         // originating tab and origin cannot be established.
-        Optional<MCPAuthorizationProvenance> mcp_authorization_provenance;
+        Optional<MCPAuthorizationProvenance> mcp_authorization_provenance {};
         URL::URL url;
         LexicalPath destination;
         DownloadStatus status { DownloadStatus::InProgress };
