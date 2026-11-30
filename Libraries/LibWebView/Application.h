@@ -514,6 +514,8 @@ public:
     Optional<ViewImplementation&> find_automation_view(u64 tab_id, bool require_mcp_permission) const;
     Optional<String> check_mcp_read_allowed(u64 tab_id, StringView action_description, bool is_webmcp_operation = false) const;
     Optional<String> check_mcp_mutation_allowed(u64 tab_id, StringView action_description, Optional<URL::URL> const& target_url = {}, bool is_webmcp_operation = false) const;
+    void authorize_mcp_navigation(u64 tab_id, String action_description, URL::URL target_url, Function<void(Optional<String>, bool)> on_complete);
+    void traverse_mcp_history(u64 tab_id, int delta, String action_description, Function<void(Optional<String>)> on_complete);
     void request_mcp_user_approval(u64 tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback);
     Optional<ViewImplementation&> open_automation_tab(Web::HTML::ActivateTab, bool require_mcp_permission = false) const;
     void enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete);

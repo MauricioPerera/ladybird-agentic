@@ -346,16 +346,6 @@ void FlowRunner::run_next_step(String const& run_id)
             fail_run(run_id, "Service flow blocked: target URL origin is not allowed for this service"_string);
             return;
         }
-        if (run.require_mcp_permission) {
-            if (auto policy_check = mcp_validate_url_against_policy(url, m_application.mcp_security_policy()); policy_check.is_error()) {
-                fail_run(run_id, MUST(String::formatted("{}", policy_check.error())));
-                return;
-            }
-            if (auto err = m_application.check_mcp_mutation_allowed(run.tab_id, "navigate tab"sv, url); err.has_value()) {
-                fail_run(run_id, *err);
-                return;
-            }
-        }
         auto execute_open = [this, run_id, idx, tab_id = run.tab_id, require_mcp = run.require_mcp_permission, wait_for_load = step.wait_for_load, timeout_ms](ViewImplementation& target_view, ActiveRun& target_run, URL::URL const& target_url) {
             if (wait_for_load && target_url != URL::about_blank()) {
                 target_run.nav_wait_id = m_application.start_automation_navigation_wait(tab_id, timeout_ms, require_mcp, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id, require_mcp](ErrorOr<void> result) {
@@ -387,11 +377,8 @@ void FlowRunner::run_next_step(String const& run_id)
             target_view.load_from_browser_ui(target_url);
             complete_current_step(run_id, idx);
         };
-        if (run.require_mcp_permission && m_application.mcp_egress_requires_approval(url, view->url())) {
-            auto dest_origin = url.origin().serialize();
-            auto summary = MUST(String::formatted("Flow navigate to {} (egress guard active)", dest_origin));
-            auto details = MUST(String::formatted("Tab ID: {}\nCurrent URL: {}\nDestination URL: {}", run.tab_id, view->url().to_string(), url.to_string()));
-            m_application.request_mcp_user_approval(run.tab_id, "egress_navigation"_string, move(summary), move(details), [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id = run.tab_id, url, execute_open = move(execute_open)](bool approved) mutable {
+        if (run.require_mcp_permission) {
+            m_application.authorize_mcp_navigation(run.tab_id, "navigate tab"_string, url, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id = run.tab_id, url, execute_open = move(execute_open)](Optional<String> error, bool approve_target_origin) mutable {
                 if (!weak_self)
                     return;
                 auto active = weak_self->m_active_runs.get(run_id);
@@ -400,16 +387,9 @@ void FlowRunner::run_next_step(String const& run_id)
                 auto& active_run = *active.value();
                 if (active_run.finished || active_run.step_index != idx)
                     return;
-                if (weak_self->m_application.mcp_paused()) {
-                    weak_self->fail_run(run_id, "MCP automation is currently paused by the user"_string, "cancelled"sv);
-                    return;
-                }
-                if (!approved) {
-                    weak_self->fail_run(run_id, "Cross-origin flow navigation rejected by user (egress guard)"_string);
-                    return;
-                }
-                if (auto err = weak_self->m_application.check_mcp_mutation_allowed(tab_id, "navigate tab"sv, url); err.has_value()) {
-                    weak_self->fail_run(run_id, *err);
+                if (error.has_value()) {
+                    auto terminal_status = weak_self->m_application.mcp_paused() ? "cancelled"sv : "failed"sv;
+                    weak_self->fail_run(run_id, error.release_value(), terminal_status);
                     return;
                 }
                 auto current_view = weak_self->m_application.find_automation_view(tab_id, true);
@@ -417,7 +397,8 @@ void FlowRunner::run_next_step(String const& run_id)
                     weak_self->fail_run(run_id, "Target tab disappeared or permission was revoked"_string);
                     return;
                 }
-                weak_self->m_application.approve_mcp_egress_origin(url);
+                if (approve_target_origin)
+                    weak_self->m_application.approve_mcp_egress_origin(url);
                 execute_open(*current_view, active_run, url);
             });
             return;
@@ -461,18 +442,36 @@ void FlowRunner::run_next_step(String const& run_id)
 
     case FlowStep::Action::Back:
     case FlowStep::Action::Forward: {
+        auto complete_after_traversal = [this, run_id, idx](ActiveRun& active_run) {
+            active_run.step_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(250), [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx] {
+                if (weak_self)
+                    weak_self->complete_current_step(run_id, idx);
+            });
+            active_run.step_timer->start();
+        };
+        auto delta = step.action == FlowStep::Action::Back ? -1 : 1;
         if (run.require_mcp_permission) {
-            if (auto err = m_application.check_mcp_mutation_allowed(run.tab_id, flow_action_name(step.action)); err.has_value()) {
-                fail_run(run_id, *err);
-                return;
-            }
+            auto action_name = String::from_utf8_without_validation(flow_action_name(step.action).bytes());
+            m_application.traverse_mcp_history(run.tab_id, delta, move(action_name), [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, complete_after_traversal = move(complete_after_traversal)](Optional<String> error) mutable {
+                if (!weak_self)
+                    return;
+                auto active = weak_self->m_active_runs.get(run_id);
+                if (!active.has_value())
+                    return;
+                auto& active_run = *active.value();
+                if (active_run.finished || active_run.step_index != idx)
+                    return;
+                if (error.has_value()) {
+                    auto terminal_status = weak_self->m_application.mcp_paused() ? "cancelled"sv : "failed"sv;
+                    weak_self->fail_run(run_id, error.release_value(), terminal_status);
+                    return;
+                }
+                complete_after_traversal(active_run);
+            });
+            return;
         }
-        view->traverse_the_history_by_delta(step.action == FlowStep::Action::Back ? -1 : 1);
-        run.step_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(250), [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx] {
-            if (weak_self)
-                weak_self->complete_current_step(run_id, idx);
-        });
-        run.step_timer->start();
+        view->traverse_the_history_by_delta(delta);
+        complete_after_traversal(run);
         return;
     }
 

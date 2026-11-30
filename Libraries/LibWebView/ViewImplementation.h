@@ -349,6 +349,7 @@ public:
         i32 step,
         CheckForCancelation = CheckForCancelation::Yes,
         Function<void()> on_ready = nullptr);
+    [[nodiscard]] Optional<SessionHistoryTraversalItem> history_traversal_target(int delta) const;
     [[nodiscard]] Vector<SessionHistoryTraversalItem> session_history_traversal_items(int direction) const;
 
     [[nodiscard]] SessionHistorySnapshot session_history_snapshot() const;
