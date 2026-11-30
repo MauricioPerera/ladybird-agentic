@@ -476,10 +476,11 @@ public:
     void did_revoke_mcp_access_for_view(u64 view_id);
     void did_close_mcp_view(u64 view_id);
     void record_mcp_console_output(u64 view_id, ConsoleOutput const&);
-    void record_mcp_network_request_started(u64 view_id, u64 request_id, URL::URL const&, ByteString const& method, Optional<String> const& initiator_type);
-    void record_mcp_network_response_headers(u64 view_id, u64 request_id, u32 status_code, Optional<String> const& reason_phrase, Optional<String> const& content_type = {});
-    void record_mcp_network_response_body(u64 view_id, u64 request_id, ReadonlyBytes data);
-    void record_mcp_network_request_finished(u64 view_id, u64 request_id, u64 body_size, Optional<Requests::NetworkError> const&);
+    void record_mcp_network_request_started(u64 view_id, u64 request_id, u64 transport_epoch, URL::URL const&, ByteString const& method, Optional<String> const& initiator_type, Optional<URL::Origin> const& initiator_origin, Optional<Web::HTML::CrossProcessId> initiating_top_level_document_id, URL::URL const& source_url, bool is_navigation_request);
+    void record_mcp_network_response_headers(u64 view_id, u64 request_id, u64 transport_epoch, u32 status_code, Optional<String> const& reason_phrase, Optional<String> const& content_type);
+    void record_mcp_network_response_body(u64 view_id, u64 request_id, u64 transport_epoch, ReadonlyBytes data);
+    void record_mcp_network_response_body_completed(u64 view_id, u64 request_id, u64 transport_epoch);
+    void record_mcp_network_request_finished(u64 view_id, u64 request_id, u64 transport_epoch, u64 body_size, Optional<Requests::NetworkError> const&);
     bool has_app_mode_server() const { return m_app_mode_server != nullptr; }
     bool is_offline_app_mode_navigation_blocked(URL::URL const& active_doc_url, URL::Origin const& initiator_origin, URL::URL const& target_url) const;
     void record_app_service_network_started(u64 view_id, u64 request_id, URL::URL const&, ByteString const& method, Optional<String> const& initiator_type);
@@ -1075,9 +1076,15 @@ private:
     };
     struct MCPNetworkEntry {
         u64 request_id { 0 };
+        u64 transport_epoch { 0 };
         String url;
         String method;
         Optional<String> initiator_type;
+        Optional<URL::Origin> initiator_origin;
+        Optional<URL::Origin> source_origin;
+        Optional<Web::HTML::CrossProcessId> top_level_document_id;
+        bool response_body_source_allowed { false };
+        bool response_body_is_final_exposed { false };
         Optional<u32> status_code;
         Optional<String> reason_phrase;
         Optional<String> content_type;

@@ -45,6 +45,8 @@ struct ClientContext {
     };
 
     URL::Origin origin;
+    HTML::EnvironmentId environment_id;
+    Optional<HTML::CrossProcessId> top_level_document_id;
     URL::Origin site_for_cookies;
     URL::URL creation_url;
     Optional<URL::URL> top_level_creation_url;
