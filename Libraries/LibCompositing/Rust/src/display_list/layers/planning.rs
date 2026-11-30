@@ -54,7 +54,8 @@ use raster_spaces_for_placing::{
     spaces_with_geometries,
 };
 
-/// How many effects whose opacity or filter the compositor animates get layers of their own, first in paint order.
+/// How many effects whose opacity or filter the compositor animates are considered for layers of their own, first in
+/// paint order.
 pub const MAXIMUM_ANIMATED_NODES_WITH_LAYERS: usize = 32;
 
 /// A node whose values the compositor animates: a spatial node it transforms, or an effect node whose opacity or
@@ -1350,7 +1351,7 @@ impl<'a> ListBeingPlaced<'a> {
                             || !media.reach.intersected(reach).is_empty())
                 })
             };
-        let mut animated_nodes_with_layers_count = 0;
+        let mut animated_effects_considered_for_layers_count = 0;
 
         let space_holds_placed_content_by_space_index = std::cell::OnceCell::new();
         let space_holds_placed_content = |space: RasterSpaceIndex| {
@@ -1461,9 +1462,12 @@ impl<'a> ListBeingPlaced<'a> {
                 ) {
                     return Some(WhyAnimationHasNoLayer::ItCanShowOverAnEarlierCanvasOrVideo);
                 }
-                if animated_nodes_with_layers_count == MAXIMUM_ANIMATED_NODES_WITH_LAYERS {
+                if animated_effects_considered_for_layers_count == MAXIMUM_ANIMATED_NODES_WITH_LAYERS {
                     return Some(WhyAnimationHasNoLayer::MoreAnimationsThanLayersFor);
                 }
+                // Count every animation that reaches the backdrop-reader scan, including one the scan refuses. This
+                // bounds those scans as well as the number of layers when many animations are rejected by late readers.
+                animated_effects_considered_for_layers_count += 1;
                 // NB: This scans the backdrop readers, so it comes once the animation could still get a layer.
                 if self.later_effect_reads_as_backdrop(
                     runs,
@@ -1479,7 +1483,6 @@ impl<'a> ListBeingPlaced<'a> {
                 animations_without_layers.push((AnimatedNode::Effect(effect), why_no_layer));
                 continue;
             }
-            animated_nodes_with_layers_count += 1;
             why_composited_regardless_of_layer_content
                 .set_unless_composited(effect, WhyEffectIsComposited::TheCompositorAnimatesIt);
             why_composited_regardless_of_layer_content.mark_effects_around_as_composited(
@@ -3921,6 +3924,55 @@ mod tests {
         assert!(
             whys_of_composited_effects(&planned)
                 .contains(&(element.effect, WhyEffectIsComposited::TheCompositorAnimatesIt))
+        );
+    }
+
+    #[test]
+    fn animations_rejected_by_backdrop_readers_consume_the_layer_limit() {
+        let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+        let group = tree.append_effect_node_under(viewport, effects(0.99, CompositingAndBlendingOperator::Normal));
+        let animated_elements: Vec<ContextRef> = (0..=MAXIMUM_ANIMATED_NODES_WITH_LAYERS)
+            .map(|_| tree.append_effect_node_under(group, effects(1.0, CompositingAndBlendingOperator::Normal)))
+            .collect();
+        let blending_elements: Vec<ContextRef> = (0..=MAXIMUM_ANIMATED_NODES_WITH_LAYERS)
+            .map(|_| tree.append_effect_node_under(group, effects(1.0, CompositingAndBlendingOperator::Overlay)))
+            .collect();
+        let mut animation = opacity_animation_of(animated_elements[0].effect, 1.0, 0.0);
+        animation.node_indices = animated_elements.iter().map(|element| element.effect.0).collect();
+        tree.set_visual_animations(vec![played_once_after_a_delay(animation)]);
+
+        let mut list = ListOfOneChunk::default().with(fill(VIEWPORT, GREEN), viewport);
+        for &element in &animated_elements {
+            list = list.with(fill(ELEMENT, GREEN), element);
+        }
+        for (index, &blending_element) in blending_elements.iter().enumerate() {
+            let rect = if index == MAXIMUM_ANIMATED_NODES_WITH_LAYERS {
+                ELEMENT
+            } else {
+                IntRect::new(1000 + index as i32 * 50, 1000, 40, 40)
+            };
+            list = list.with(fill(rect, GREEN), blending_element);
+        }
+
+        let planned = list.planned(&tree, &[]);
+        assert_eq!(
+            planned.placement.animations_without_layers.len(),
+            MAXIMUM_ANIMATED_NODES_WITH_LAYERS + 1
+        );
+        assert!(
+            planned
+                .placement
+                .animations_without_layers
+                .iter()
+                .take(MAXIMUM_ANIMATED_NODES_WITH_LAYERS)
+                .all(|(_, why)| *why == WhyAnimationHasNoLayer::ALaterEffectReadsItAsBackdrop)
+        );
+        assert_eq!(
+            planned.placement.animations_without_layers.last(),
+            Some(&(
+                AnimatedNode::Effect(animated_elements[MAXIMUM_ANIMATED_NODES_WITH_LAYERS].effect),
+                WhyAnimationHasNoLayer::MoreAnimationsThanLayersFor
+            ))
         );
     }
 
