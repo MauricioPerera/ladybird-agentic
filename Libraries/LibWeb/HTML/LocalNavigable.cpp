@@ -2958,8 +2958,8 @@ static void create_navigation_params_by_fetching(
         //     navigation timing type: navTimingType
         //     about base URL: entry's document state's about base URL
         //     user involvement: userInvolvement
-        // FIXME: Value for iframe element referrer policy is missing in the spec. https://github.com/whatwg/html/issues/12567
-        //        So, we default to the empty string.
+        // AD-HOC: Preserve the captured iframe element referrer policy for document creation.
+        //         The fetched-navigation steps omit this field: https://github.com/whatwg/html/issues/12567
         result->navigation_params = GC::Heap::the().allocate<NavigationParams>(
             state_holder->navigation_id,
             state_holder->navigable,
@@ -2972,7 +2972,7 @@ static void create_navigation_params_by_fetching(
             *state_holder->response_origin,
             result_policy_container,
             state_holder->final_sandbox_flags,
-            ReferrerPolicy::ReferrerPolicy::EmptyString,
+            state_holder->target_snapshot_params.iframe_element_referrer_policy,
             state_holder->response_coop,
             state_holder->navigation_timing_type,
             state_holder->about_base_url,
