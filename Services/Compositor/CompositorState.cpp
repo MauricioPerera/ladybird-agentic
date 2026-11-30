@@ -809,12 +809,31 @@ void CompositorState::present_frame(Web::CompositorContextId context_id, Gfx::In
 // How long a screenshot waits for the video sinks it draws to catch up to their clocks, after which it shows the frames
 // they have.
 static constexpr auto SCREENSHOT_VIDEO_SINK_LIMIT = AK::Duration::from_seconds(2);
+// Bound the shared bitmap mappings and timers retained while screenshots wait for video sinks.
+static constexpr size_t maximum_pending_screenshots_per_client = 16;
+static constexpr size_t maximum_pending_screenshots = 64;
 
 void CompositorState::request_screenshot(CompositorStateWebContentClient& requester, Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, Gfx::ShareableBitmap target_bitmap)
 {
     VERIFY(presented_context_if_present(context_id));
 
-    PendingScreenshot screenshot { requester.web_content_client_id(), context_id, request_id, move(target_bitmap), {}, {} };
+    auto requester_id = requester.web_content_client_id();
+    if (!target_bitmap.is_valid()) {
+        requester.tell_screenshot_result(request_id, false);
+        return;
+    }
+
+    size_t pending_screenshots_for_requester = 0;
+    for (auto const& pending_screenshot : m_pending_screenshots) {
+        if (pending_screenshot.value.requester == requester_id)
+            ++pending_screenshots_for_requester;
+    }
+    if (pending_screenshots_for_requester >= maximum_pending_screenshots_per_client || m_pending_screenshots.size() >= maximum_pending_screenshots) {
+        requester.tell_screenshot_result(request_id, false);
+        return;
+    }
+
+    PendingScreenshot screenshot { requester_id, context_id, request_id, move(target_bitmap), {}, {} };
     catch_up_newly_drawn_screenshot_sinks(screenshot);
 
     auto screenshot_id = m_next_pending_screenshot_id++;
