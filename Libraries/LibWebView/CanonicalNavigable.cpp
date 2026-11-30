@@ -1456,6 +1456,7 @@ Optional<Web::HTML::ReplicatedNavigableState> CanonicalNavigable::replicated_sta
         .delays_the_load_event_of_its_container = hosted_state.delays_the_load_event_of_its_container,
         .has_session_history_entry_and_ready_for_navigation = has_session_history_entry_and_ready_for_navigation(),
         .compositor_context_id = hosted_state.compositor_context_id,
+        .active_document_ancestor_origins = hosted_state.active_document_ancestor_origins,
     };
 }
 

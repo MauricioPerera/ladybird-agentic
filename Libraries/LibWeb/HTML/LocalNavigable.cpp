@@ -1475,6 +1475,13 @@ Optional<URL::Origin> LocalNavigable::active_document_origin() const
     return m_active_document->origin();
 }
 
+ReadonlySpan<URL::Origin> LocalNavigable::active_document_ancestor_origins() const
+{
+    if (!m_active_document)
+        return {};
+    return m_active_document->internal_ancestor_origin_objects_list().span();
+}
+
 SandboxingFlagSet LocalNavigable::active_document_sandboxing_flag_set() const
 {
     if (!m_active_document)
@@ -1579,6 +1586,7 @@ ReplicatedNavigableState LocalNavigable::replicated_state() const
         .delays_the_load_event_of_its_container = delays_the_load_event_of_its_container(),
         .has_session_history_entry_and_ready_for_navigation = m_has_session_history_entry_and_ready_for_navigation,
         .compositor_context_id = has_compositor_context() ? Optional<Web::CompositorContextId> { compositor_context().id() } : Optional<Web::CompositorContextId> {},
+        .active_document_ancestor_origins = m_active_document->internal_ancestor_origin_objects_list(),
     };
 }
 
@@ -1650,6 +1658,7 @@ HostedNavigableState LocalNavigable::hosted_state() const
         .container = container_state(),
         .delays_the_load_event_of_its_container = delays_the_load_event_of_its_container(),
         .compositor_context_id = has_compositor_context() ? Optional<Web::CompositorContextId> { compositor_context().id() } : Optional<Web::CompositorContextId> {},
+        .active_document_ancestor_origins = m_active_document->internal_ancestor_origin_objects_list(),
     };
 }
 

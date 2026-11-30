@@ -144,6 +144,7 @@ public:
 
     virtual Optional<URL::URL> active_document_url() const override;
     virtual Optional<URL::Origin> active_document_origin() const override;
+    virtual ReadonlySpan<URL::Origin> active_document_ancestor_origins() const override;
     virtual SandboxingFlagSet active_document_sandboxing_flag_set() const override;
     virtual bool active_document_is_fully_active() const override;
     virtual bool active_document_is_completely_loaded() const override;
