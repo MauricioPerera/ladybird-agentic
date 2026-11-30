@@ -63,3 +63,18 @@ You can also point to an existing checkout via `BERRRY_WINE_DIR=/path/to/berrry-
 | `win32_read_output` | Reads a generated file strictly inside `C:\out\` (`utf8` or `base64`), exposing `sensitive_tainted`. |
 | `win32_publish_output` | Publishes a `C:\out\` file (<= 3 MiB) to Ladybird via `POST /mcp/artifacts` with `X-Ladybird-Artifact-Sensitive` provenance, returning an `artifact_id` for `open_artifact_preview`. |
 | `win32_reset` | Stops any active run, deletes the ephemeral jail directory, clears mounted/output metadata, and resets `sensitive_tainted`. |
+
+## End-to-end Win32 inspector smoke test
+
+The smoke test runs a real PE32 fixture through the Artifact Bus and the pinned Berrry Wine sidecar. The fixture writes `LADYBIRD_WIN32_E2E=42` to guest storage and shows `Win32 result: 42` in a dialog. The smoke test captures the open dialog, then verifies the PE hash, the captured PNG, and the saved run in the App Mode inspector.
+
+On Windows, use an x86 developer command prompt with Clang and LLD to build the fixture. Run the commands from the repository root after provisioning Berrry Wine using the setup above.
+
+```cmd
+mkdir win32-e2e-output
+clang-cl --target=i686-pc-windows-msvc /c /O2 /GS- /Zl Tools\Win32SandboxMCP\test\win32-smoke.c /Fowin32-e2e-output\fixture.obj
+lld-link /machine:x86 /subsystem:windows /entry:WinMainCRTStartup@0 /nodefaultlib /out:win32-e2e-output\fixture.exe win32-e2e-output\fixture.obj kernel32.lib user32.lib
+python Tools\Win32SandboxMCP\test\smoke_win32_inspector.py --ladybird path\to\Ladybird.exe --wine Tools\Win32SandboxMCP\vendor\berrry-wine --fixture win32-e2e-output\fixture.exe --output win32-e2e-output\results
+```
+
+Use the resulting log, PNG, and JSON files as evidence. `runtime.json` records the Berrry Wine revision and the SHA-256 of its Wasm file, JavaScript runner, Ladybird binary, and fixture.
