@@ -28,6 +28,19 @@ list(TRANSFORM INTERNAL_RESOURCES PREPEND "${LADYBIRD_SOURCE_DIR}/Base/res/ladyb
 set(ABOUT_PAGES
     about.html
     agent.html
+    android-apk.js
+    android-binary.js
+    android-decimal.js
+    android-dex.js
+    android-graphics.js
+    android-java.js
+    android-regex.js
+    android-resources.js
+    android-runtime.js
+    android-vm.js
+    android.css
+    android.html
+    android.js
     bookmarks.html
     certificate.html
     crashes.html

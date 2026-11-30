@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="vertical"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+    <TextView android:id="@+id/result"
+        android:layout_width="wrap_content" android:layout_height="wrap_content" />
+    <Button android:id="@+id/calculate" android:text="@string/calculate"
+        android:layout_width="wrap_content" android:layout_height="wrap_content" />
+    <Button android:id="@+id/loop" android:text="Test instruction limit"
+        android:layout_width="wrap_content" android:layout_height="wrap_content" />
+    <Button android:id="@+id/recursion" android:text="Test call depth"
+        android:layout_width="wrap_content" android:layout_height="wrap_content" />
+</LinearLayout>

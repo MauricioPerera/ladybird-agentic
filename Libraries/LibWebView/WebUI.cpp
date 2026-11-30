@@ -27,6 +27,7 @@ namespace WebView {
 static constexpr auto s_pages = to_array<WebUI::Page>({
     { "about"sv, "About URLs"sv, WebUI::PageType::Dynamic },
     { "agent"sv, "Agent Security"sv, WebUI::PageType::Dynamic },
+    { "android"sv, "Android Apps"sv, WebUI::PageType::Static },
     { "certificate"sv, "Certificate Warning"sv, WebUI::PageType::Dynamic },
     { "crashes"sv, "Crash Reports"sv, WebUI::PageType::Dynamic },
     { "extensions"sv, "Extensions"sv, WebUI::PageType::Dynamic },
