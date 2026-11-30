@@ -343,7 +343,15 @@ fn read_frames_with_limits(
         }
         unprocessed_size += read;
         unprocessed_fds.extend(fds.drain(..));
-        let result = parse_frames(&buffer[..unprocessed_size], &mut unprocessed_fds, &mut messages);
+        // Complete messages already waiting for their consumer and this batch share one materialized-payload budget.
+        let incoming_payload_budget = MAX_MESSAGE_PAYLOAD_SIZE
+            .saturating_sub(shared.incoming.queued_payload_bytes());
+        let result = parse_frames_with_payload_budget(
+            &buffer[..unprocessed_size],
+            &mut unprocessed_fds,
+            &mut messages,
+            incoming_payload_budget,
+        );
         if !messages.is_empty() {
             shared.incoming.push(messages.drain(..));
         }
@@ -374,11 +382,24 @@ fn read_u32(bytes: &[u8], offset: usize) -> usize {
 
 // NB: Takes every complete frame at the front of the bytes, along with the descriptors its messages claim, and returns
 //     the size of those frames.
+#[cfg(test)]
 fn parse_frames(
     bytes: &[u8],
     fds: &mut VecDeque<OwnedFd>,
     messages: &mut Vec<ReceivedMessage>,
 ) -> Result<usize, &'static str> {
+    parse_frames_with_payload_budget(bytes, fds, messages, MAX_MESSAGE_PAYLOAD_SIZE)
+}
+
+fn parse_frames_with_payload_budget(
+    bytes: &[u8],
+    fds: &mut VecDeque<OwnedFd>,
+    messages: &mut Vec<ReceivedMessage>,
+    incoming_payload_budget: usize,
+) -> Result<usize, &'static str> {
+    let mut incoming_payload_budget = messages.iter().try_fold(incoming_payload_budget, |budget, message| {
+        budget.checked_sub(message.bytes().len()).ok_or("queued message bytes")
+    })?;
     let mut index = 0;
     while index + HEADER_SIZE <= bytes.len() {
         let frame_type = bytes[index];
@@ -408,6 +429,9 @@ fn parse_frames(
                 if HEADER_SIZE + frame_payload_size > bytes.len() - index || fd_count > fds.len() {
                     break;
                 }
+                if payload_size > incoming_payload_budget {
+                    return Err("queued message bytes");
+                }
                 let attachment_count = fd_count - usize::from(in_shared_memory);
                 let attachments = fds.drain(..attachment_count).map(Attachment::from).collect();
                 let payload_start = index + HEADER_SIZE;
@@ -421,6 +445,7 @@ fn parse_frames(
                     bytes: payload,
                     attachments,
                 });
+                incoming_payload_budget -= payload_size;
             }
             _ => return Err("frame type"),
         }
@@ -468,6 +493,39 @@ mod tests {
         let mut fds = VecDeque::from([OwnedFd::from(memory)]);
         assert!(parse_frames(&frames, &mut fds, &mut Vec::new()).is_err());
         assert!(fds.is_empty());
+    }
+
+    #[test]
+    fn shared_memory_frames_refuse_payloads_above_the_message_limit_before_reading_the_file() {
+        let (_reader, writer) = std::io::pipe().unwrap();
+        let mut fds = VecDeque::from([OwnedFd::from(writer)]);
+        let frames = frame_header(
+            SHARED_MEMORY_PAYLOAD_FRAME,
+            MAX_MESSAGE_PAYLOAD_SIZE + 1,
+            1,
+        )
+        .to_vec();
+        let mut messages = Vec::new();
+        assert_eq!(
+            parse_frames(&frames, &mut fds, &mut messages),
+            Err("message size")
+        );
+        assert_eq!(fds.len(), 1);
+        assert!(messages.is_empty());
+    }
+
+    #[test]
+    fn shared_memory_frames_refuse_payloads_above_the_incoming_budget_before_reading_the_file() {
+        let (_reader, writer) = std::io::pipe().unwrap();
+        let mut fds = VecDeque::from([OwnedFd::from(writer)]);
+        let frames = frame_header(SHARED_MEMORY_PAYLOAD_FRAME, 2, 1).to_vec();
+        let mut messages = Vec::new();
+        assert_eq!(
+            parse_frames_with_payload_budget(&frames, &mut fds, &mut messages, 1),
+            Err("queued message bytes")
+        );
+        assert_eq!(fds.len(), 1);
+        assert!(messages.is_empty());
     }
 
     #[test]

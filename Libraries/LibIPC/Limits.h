@@ -6,13 +6,13 @@
 
 #pragma once
 
-#include <AK/NumericLimits.h>
 #include <AK/Types.h>
 
 namespace IPC {
 
-// Maximum size of an IPC message payload
-static constexpr size_t MAX_MESSAGE_PAYLOAD_SIZE = NumericLimits<u32>::max();
+// Maximum size of an IPC message payload that LibIPC sends or copies into receiver-owned memory. Wire formats use a u32
+// length, but materializing every representable length would let an untrusted peer exhaust the receiver before decode.
+static constexpr size_t MAX_MESSAGE_PAYLOAD_SIZE = 128 * MiB;
 
 // Maximum number of file descriptors per message. Transports carry any number up to this, however few fit in one
 // system call. It stays below the 16383 port rights that XNU accepts in one Mach message, so that a message is never
