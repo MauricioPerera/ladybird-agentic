@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    promiseTest(async () => {
+        const server = httpTestServer();
+        const eventSourceURL = await server.createEcho("GET", "/trusted-keydown-message-event", {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream", "Access-Control-Allow-Origin": "*" },
+            body: "event: keydown\ndata: payload\n\n",
+        });
+
+        const source = new EventSource(eventSourceURL);
+        const event = await new Promise(resolve => source.addEventListener("keydown", resolve, { once: true }));
+        source.close();
+
+        println(`MessageEvent: ${event instanceof MessageEvent}`);
+        println(`type: ${event.type}`);
+        println(`isTrusted: ${event.isTrusted}`);
+        println(`data: ${event.data}`);
+    });
+</script>
