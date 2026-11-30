@@ -285,6 +285,9 @@ private:
     void request_response_storage(ControlConnectionFromClient&);
     void handle_fetch_complete(int result_code);
     void send_headers_to_client();
+    ErrorOr<void> buffer_response_bytes(ReadonlyBytes);
+    void discard_response_bytes(size_t);
+    void resume_response_producer_if_needed();
     ErrorOr<void> write_queued_bytes_without_blocking();
     void write_to_disk_cache(ReadonlyBytes);
 
@@ -392,6 +395,10 @@ private:
     bool m_sent_response_headers_to_client { false };
 
     AllocatingMemoryStream m_response_buffer;
+    size_t m_response_buffer_allocation_charge { 0 };
+    bool m_curl_download_paused { false };
+    size_t m_paused_curl_chunk_size { 0 };
+    bool m_imported_body_paused { false };
     RefPtr<Core::Notifier> m_client_writer_notifier;
     RefPtr<Core::Timer> m_wait_for_cache_timer;
     Optional<MonotonicTime> m_started_waiting_for_cache_at;
