@@ -1142,6 +1142,7 @@ private:
     void handle_mcp_download_event(FileDownloader::Download const&);
     void handle_mcp_download_removed(u64 download_id, IsPrivate);
     Optional<StringView> check_mcp_download_container_allowed(StringView container_id, bool require_mutation) const;
+    Optional<String> check_mcp_download_allowed(FileDownloader::Download const&, bool require_mutation) const;
     bool is_container_mcp_secret_tainted(StringView container_id) const;
     static JsonObject mcp_notification_entry_to_json(MCPNotificationEntry const&);
     void cancel_mcp_approvals_for_view(u64 view_id);
