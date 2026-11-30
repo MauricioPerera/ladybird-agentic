@@ -85,7 +85,7 @@ def exercise(args, root, output):
     env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(root / "empty-git-config"))
     for name in ("LADYBIRD_MCP_URL", "LADYBIRD_MCP_TOKEN", "LADYBIRD_MCP_SESSION_ID", "UNKERNEL_DATA_DISK"):
         env.pop(name, None)
-    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_NO_REPLACE_OBJECTS"):
         env.pop(name, None)
 
     script = Path(__file__).resolve().with_name("local-actions.mjs")
@@ -149,6 +149,8 @@ def exercise(args, root, output):
     veto_env = dict(env, LOCAL_ACTIONS_TEST_VETO="1")
     veto = run(repo, veto_env, ["git", "push", "origin", good + ":refs/heads/main"], succeeds=False)
     check("Local Actions" not in veto.stdout + veto.stderr, "The prior pre-push veto was ignored")
+    git("replace", bad, good)
+    check(git("replace", "--list").stdout.splitlines() == [bad], "Replacement ref fixture was not installed")
 
     log_path = root / "browser.log"
     with log_path.open("wb") as browser_log:
@@ -162,8 +164,10 @@ def exercise(args, root, output):
                 pass_push = executor.submit(git, "push", "origin", good + ":refs/heads/main")
                 fail_push = executor.submit(git, "push", "origin", bad + ":refs/heads/rejected", succeeds=False)
                 approved, rejected = pass_push.result(), fail_push.result()
+            git("replace", "-d", bad)
             check("Local Actions passed " + good in approved.stdout + approved.stderr, "Approval for the pushed SHA is missing")
-            check("Local Actions failed " + bad in rejected.stdout + rejected.stderr, "The invalid commit was not blocked by the check")
+            check("Local Actions failed " + bad in rejected.stdout + rejected.stderr,
+                  "The invalid commit was not blocked despite its replacement ref")
             remote_main = run(root, env, ["git", "--git-dir", str(remote), "rev-parse", "refs/heads/main"]).stdout.strip()
             check(remote_main == good, "The bare remote did not receive the approved SHA")
             run(root, env, ["git", "--git-dir", str(remote), "show-ref", "--verify", "refs/heads/rejected"], succeeds=False)

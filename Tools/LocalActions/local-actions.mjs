@@ -33,6 +33,7 @@ function git(repo, args, options = {}) {
     maxBuffer: 256 * 1024,
     timeout: 5000,
     ...options,
+    env: { ...(options.env ?? process.env), GIT_NO_REPLACE_OBJECTS: "1" },
   });
 }
 
