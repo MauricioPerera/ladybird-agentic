@@ -1,0 +1,53 @@
+name: QA PR 41 Unkernel tests
+on:
+  push:
+    branches: ['qa/pr41-unkernel-1765e9ffc40-f41630a927e']
+permissions:
+  contents: read
+jobs:
+  unkernel-tests:
+    name: Unkernel sandbox npm test on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BASE: '1765e9ffc4019335abfc6250abf5f9dbb061a6e8'
+      PR_HEAD: 'f41630a927e412f3e8614d202ddbac2e24f636f6'
+      CANDIDATE: '223e0a7255d6d39f978c49c931e5c7e526eea04c'
+      CANDIDATE_TREE: '49eb9198391a734c4decb16bd0c20d78ff80c09e'
+      GIT_NO_REPLACE_OBJECTS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '223e0a7255d6d39f978c49c931e5c7e526eea04c'
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.16.0'
+
+      - name: Verify candidate and run the package tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$CANDIDATE_TREE"
+          test "$(git show -s --format=%P HEAD)" = "$BASE $PR_HEAD"
+          evidence="$RUNNER_TEMP/pr41-evidence"
+          mkdir -p "$evidence"
+          printf '%s\n' "$BASE" "$PR_HEAD" "$CANDIDATE_TREE" "$CANDIDATE" > "$evidence/sources.txt"
+          npm --prefix Tools/UnkernelSandboxMCP ci --no-audit --no-fund
+          npm --prefix Tools/UnkernelSandboxMCP test 2>&1 | tee "$evidence/result.txt"
+          grep -Fq 'input path policy recognizes parent mounts and sensitive descendants' "$evidence/result.txt"
+          grep -Fq 'read-only input wrapper blocks direct sensitive access and preserves ordinary reads' "$evidence/result.txt"
+          grep -Eq '^# pass 2$|^.* pass 2$' "$evidence/result.txt"
+          grep -Eq '^# fail 0$|^.* fail 0$' "$evidence/result.txt"
+          printf '%s\n' PR41_TESTS_PASSED | tee -a "$evidence/result.txt"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pr41-unkernel-tests
+          path: ${{ runner.temp }}/pr41-evidence
+          if-no-files-found: ignore
+          retention-days: 10
