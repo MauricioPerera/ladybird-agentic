@@ -1,0 +1,111 @@
+name: QA published Android DEB
+on:
+  push:
+    branches: ['qa/published-android-deb-1e32ae9cd17']
+
+permissions:
+  contents: read
+
+jobs:
+  installed-android:
+    name: OpenCalc from the installed DEB on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RELEASE_SHA: '1e32ae9cd17ccea567a8b082eb36b6e5ca5b5b60'
+      RELEASE_TAG: 'linux-ubuntu-2404-v0.1.0-agentic-1e32ae9cd17ccea567a8b082eb36b6e5ca5b5b60-appimage-and-deb'
+    steps:
+      - name: Check out the Counter fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: qa
+          sparse-checkout: Tests/LibWebView/AndroidApps/qa-inputs
+          persist-credentials: false
+
+      - name: Check out the release commit's test driver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '1e32ae9cd17ccea567a8b082eb36b6e5ca5b5b60'
+          path: release-source
+          sparse-checkout: Tests/LibWebView/AndroidApps
+          persist-credentials: false
+
+      - name: Download the public AppImage and DEB and verify the release manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          test "$ID" = ubuntu && test "$VERSION_ID" = 24.04
+          test "$(uname -m)" = x86_64
+          test "$(git -C release-source rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$RELEASE_SHA"
+          printf 'Release tag %s resolves to %s\n' "$RELEASE_TAG" "$RELEASE_SHA"
+          work="$RUNNER_TEMP/installed-android"
+          mkdir -p "$work/downloads" "$work/evidence"
+          cd "$work/downloads"
+          appimage=ladybird-0.1.0-agentic-Linux-x86_64.AppImage
+          deb=ladybird_0.1.0-agentic-1.ubuntu24.04_amd64.deb
+          manifest=SHA256SUMS-linux-ubuntu-2404.txt
+          release_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+          for asset in "$manifest" "$appimage" "$deb"; do
+            curl --fail --silent --show-error --location --retry 4 --max-time 360 --output "$asset" "$release_url/$asset"
+          done
+          diff -u <(printf '%s\n' "$appimage" "$deb" | sort) <(awk '{print $2}' "$manifest" | sort)
+          sha256sum -c --strict "$manifest" | tee "$work/evidence/checksum-results.txt"
+          cp "$manifest" "$work/evidence/"
+          printf '%s\n' "$RELEASE_SHA" > "$work/evidence/release-commit.txt"
+
+      - name: Install the verified DEB and verify the installed files
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/installed-android"
+          cd "$work/downloads"
+          deb=ladybird_0.1.0-agentic-1.ubuntu24.04_amd64.deb
+          expected_version=$(dpkg-deb -f "$deb" Version)
+          test "$(dpkg-deb -f "$deb" Package)" = ladybird
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends "./$deb"
+          test "$(dpkg-query -W -f='${Status}' ladybird)" = 'install ok installed'
+          test "$(dpkg-query -W -f='${Version}' ladybird)" = "$expected_version"
+          export LC_ALL=C.UTF-8
+          {
+            . /etc/os-release && printf '%s (%s)\n' "$PRETTY_NAME" "$(uname -m)"
+            dpkg-query -W -f='${Package} ${Version} ${Architecture} ${Status}\n' ladybird
+            dpkg-query -S /opt/ladybird/bin/Ladybird /opt/ladybird/bin/WebDriver
+            dpkg-query -L ladybird | grep -E '/ladybird/about-pages/android\.(html|js)$'
+            test -x /opt/ladybird/bin/Ladybird
+            test -x /opt/ladybird/bin/WebDriver
+          } | tee "$work/evidence/installed-package.txt"
+
+      - name: Press 6 × 7 = in the original OpenCalc from the installed browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/installed-android"
+          test_driver="$GITHUB_WORKSPACE/release-source/Tests/LibWebView/AndroidApps/smoke_about_android.py"
+          fixture="$GITHUB_WORKSPACE/qa/Tests/LibWebView/AndroidApps/qa-inputs/Counter.apk"
+          cd "$work"
+          curl --fail --silent --show-error --location --retry 4 --max-time 120 --output OpenCalc-3.2.0.apk \
+            https://f-droid.org/repo/com.darkempire78.opencalculator_53.apk
+          sha256sum -c <<'EOF' | tee "$work/evidence/apk-checksum.txt"
+          2642613868a8a80f0ce963a4863bc153e7281b97b3bbdf36ca92a99dded7134a  OpenCalc-3.2.0.apk
+          EOF
+          printf '4934a03fbfc937819b3106723818eeefa38417ea32d467b29bf25c6a1d4811dc  %s\n' "$fixture" | sha256sum -c
+          env -u LADYBIRD_SOURCE_DIR -u LADYBIRD_MAIN_SOURCE_DIR python3 -u "$test_driver" \
+            --webdriver /opt/ladybird/bin/WebDriver --apk "$fixture" \
+            --open-calc "$work/OpenCalc-3.2.0.apk" --output "$work/evidence" 2>&1 | tee "$work/evidence/acceptance.txt"
+          grep -Fx 'OpenCalc 3.2.0 showed 42' "$work/evidence/acceptance.txt"
+          test -s "$work/evidence/about-android-opencalc.png"
+
+      - name: Keep checksum output, installed package details and the OpenCalc screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installed-android-deb-1e32ae9cd17
+          path: ${{ runner.temp }}/installed-android/evidence
+          if-no-files-found: ignore
+          retention-days: 10
