@@ -49,7 +49,9 @@ function isWithin(root, target) {
 
 function resolvedThroughExistingParent(target) {
   if (fs.existsSync(target)) return fs.realpathSync(target);
-  return path.join(resolvedThroughExistingParent(path.dirname(target)), path.basename(target));
+  const parent = path.dirname(target);
+  if (parent === target) throw new Error("Hooks directory is not on an available filesystem");
+  return path.join(resolvedThroughExistingParent(parent), path.basename(target));
 }
 
 function quoteShell(value) {
@@ -106,20 +108,27 @@ function install(repo, branches, timeoutSeconds) {
   fs.mkdirSync(repo.stateDir, { recursive: true, mode: 0o700 });
   const policyFile = path.join(repo.stateDir, "policy.json");
   const stagedPolicy = policyFile + "." + randomUUID();
-  fs.writeFileSync(stagedPolicy, JSON.stringify({ branches, timeoutSeconds }) + "\n", { mode: 0o600, flag: "wx" });
+  const pending = plans.filter((plan) => !plan.managed).map((plan) => ({
+    ...plan, staged: plan.file + "." + randomUUID(),
+  }));
+  const installed = [];
   try {
-    for (const plan of plans) {
-      if (plan.managed) continue;
+    fs.writeFileSync(stagedPolicy, JSON.stringify({ branches, timeoutSeconds }) + "\n", { mode: 0o600, flag: "wx" });
+    for (const plan of pending) fs.writeFileSync(plan.staged, plan.source, { mode: 0o755, flag: "wx" });
+    for (const plan of pending) {
       if (plan.previous) fs.renameSync(plan.file, plan.backup);
-      try {
-        fs.writeFileSync(plan.file, plan.source, { mode: 0o755, flag: "wx" });
-      } catch (error) {
-        if (plan.previous && !existingFile(plan.file)) fs.renameSync(plan.backup, plan.file);
-        throw error;
-      }
+      installed.push(plan);
+      fs.renameSync(plan.staged, plan.file);
     }
     fs.renameSync(stagedPolicy, policyFile);
+  } catch (error) {
+    for (const plan of installed.reverse()) {
+      if (existingFile(plan.file)) fs.rmSync(plan.file);
+      if (plan.previous) fs.renameSync(plan.backup, plan.file);
+    }
+    throw error;
   } finally {
+    for (const plan of pending) fs.rmSync(plan.staged, { force: true });
     fs.rmSync(stagedPolicy, { force: true });
   }
   console.log("Installed Local Actions hooks in " + hooks);
@@ -218,6 +227,14 @@ function runOne(repo, db, row, input, deadline) {
       finishRun(db, row.id, "failed", "Workflow validation failed: " + error.message);
       return;
     }
+    const mode = git(repo.root, [
+      "--literal-pathspecs", "ls-tree", "--format=%(objectmode)", input.sha, "--", workflow.manifest,
+    ]).trim();
+    if (!["100644", "100755"].includes(mode) ||
+        Number(git(repo.root, ["cat-file", "-s", input.sha + ":" + workflow.manifest])) > 256 * 1024) {
+      finishRun(db, row.id, "failed", "The committed manifest must be a regular file of at most 256 KiB");
+      return;
+    }
     const archive = git(repo.root, ["--literal-pathspecs", "archive", "--format=tar", input.sha, "--", workflow.manifest], {
       encoding: null, maxBuffer: maxArchiveBytes, timeout: Math.max(1, Math.min(5000, deadline - Date.now())),
     });
@@ -228,7 +245,8 @@ function runOne(repo, db, row, input, deadline) {
     if (result.error) throw new Error(result.error.code === "ETIMEDOUT" ? "Check deadline expired" : "Could not start the Unkernel worker");
     if (result.status !== 0) throw new Error(result.stderr.trim() || "Unkernel worker stopped with status " + result.status);
     const verdict = JSON.parse(result.stdout);
-    if (verdict.sha !== input.sha || verdict.run_id !== row.id || !["passed", "failed"].includes(verdict.state))
+    if (verdict.sha !== input.sha || verdict.run_id !== row.id || verdict.workflow_revision !== input.revision ||
+        !["passed", "failed"].includes(verdict.state))
       throw new Error("Unkernel returned an invalid result");
     finishRun(db, row.id, verdict.state, JSON.stringify(verdict), verdict.artifact_id);
   } catch (error) {

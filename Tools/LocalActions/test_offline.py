@@ -191,6 +191,15 @@ def exercise(args, root, output):
             print(f"pre-push blocked {bad} despite the valid working-tree edit", flush=True)
             print("Two distinct Unkernel runs returned matching reports through Ladybird", flush=True)
 
+            mixed = git("push", "origin", good + ":refs/heads/mixed-good", bad + ":refs/heads/mixed-bad", succeeds=False)
+            combined = mixed.stdout + mixed.stderr
+            check("Local Actions passed " + good in combined and "Local Actions failed " + bad in combined,
+                  "A push with multiple ref updates missed one of its commit checks")
+            for branch in ("mixed-good", "mixed-bad"):
+                run(root, env, ["git", "--git-dir", str(remote), "show-ref", "--verify", "refs/heads/" + branch],
+                    succeeds=False)
+            print("One push checked both exact SHAs and updated neither ref when a check failed", flush=True)
+
             env.pop("LADYBIRD_MCP_TOKEN")
             unavailable = commit({"name": "Fixture", "version": "2.0.0"}, "Runner unavailable")
             unavailable_push = git("push", "origin", unavailable + ":refs/heads/unavailable", succeeds=False)

@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
 
       - uses: actions/setup-node@v6
         with:
@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 73d766ce78e52fb719768a7e02f76673ab2c312b
+          test "$(git rev-parse HEAD~2)" = 73d766ce78e52fb719768a7e02f76673ab2c312b
           git log -1 --format='%H %s'
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$RELEASE_SHA"
           work="$RUNNER_TEMP/local-actions"
