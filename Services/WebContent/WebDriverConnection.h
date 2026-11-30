@@ -106,6 +106,7 @@ private:
 
     ErrorOr<void, Web::WebDriver::Error> ensure_current_browsing_context_is_open();
     ErrorOr<void, Web::WebDriver::Error> ensure_current_top_level_browsing_context_is_open();
+    ErrorOr<void, Web::WebDriver::Error> ensure_expected_document_is_current();
 
     Web::WebDriver::Response element_click_impl(StringView element_id);
     Web::WebDriver::Response element_clear_impl(StringView element_id);
@@ -143,6 +144,7 @@ private:
     GC::Ref<PageClient> m_page_client;
 
     Optional<u64> m_current_command_id;
+    Optional<Web::HTML::CrossProcessId> m_expected_document_id;
 
     // https://w3c.github.io/webdriver/#dfn-page-load-strategy
     Web::WebDriver::PageLoadStrategy m_page_load_strategy { Web::WebDriver::PageLoadStrategy::Normal };

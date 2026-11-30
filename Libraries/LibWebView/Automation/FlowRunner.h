@@ -18,6 +18,7 @@
 #include <AK/Weakable.h>
 #include <AK/kmalloc.h>
 #include <LibCore/Timer.h>
+#include <LibWebCommon/HTML/CrossProcessId.h>
 #include <LibWebView/Automation/FlowStore.h>
 #include <LibWebView/Automation/FlowTypes.h>
 #include <LibWebView/Forward.h>
@@ -31,6 +32,7 @@ struct WEBVIEW_API FlowRunRequest {
     HashMap<String, String> variables;
     HashTable<String> tainted_variables;
     Optional<Vector<String>> allowed_origins;
+    Optional<String> app_service_id;
     bool allow_eval { true };
     bool require_mcp_permission { false };
     bool open_new_tab { true };
@@ -64,6 +66,10 @@ private:
         FlowRunRecord record;
         u64 tab_id { 0 };
         Optional<Vector<String>> allowed_origins;
+        Optional<String> app_service_id;
+        Optional<Web::HTML::CrossProcessId> app_service_document_id;
+        Optional<String> app_service_origin;
+        Optional<String> app_service_container;
         bool allow_eval { true };
         bool require_mcp_permission { false };
         bool opened_tab { false };

@@ -1299,6 +1299,19 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         on_complete({}, "Service tab navigated outside allowed origins"_string);
                         return;
                     }
+                    if (!view->has_traversable()) {
+                        on_complete({}, "Service tab document is unavailable"_string);
+                        return;
+                    }
+
+                    auto service_key = MUST(String::from_utf8(service_id));
+                    auto expected_document_id = view->traversable().active_document().id();
+                    auto expected_origin = view->url().origin().is_opaque() ? String {} : view->url().origin().serialize();
+                    auto expected_container = view->container_id();
+                    if (auto error = app_service_automation_authorization_error(service_key, AppServiceAutomationCapability::Eval, view->view_id(), expected_document_id, expected_origin, expected_container); error.has_value()) {
+                        on_complete({}, move(error));
+                        return;
+                    }
 
                     auto payload = build_async_eval_payload(move(script), 10000);
                     enqueue_automation_webdriver_command(view->view_id(), "execute_async_script"_string, move(payload), {}, false, [on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
@@ -1320,7 +1333,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                             }
                         }
                         on_complete(move(val), {});
-                    });
+                    }, move(service_key), expected_document_id, move(expected_origin), move(expected_container), AppServiceAutomationCapability::Eval);
                 },
                 .on_service_read_markdown = [this](StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) {
                     app_service_read_markdown(service_id, move(root_selector), main_content_only, include_links, include_images, max_chars, move(on_complete));
@@ -1509,6 +1522,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     req.variables = move(variables);
                     req.tainted_variables = move(tainted_variables);
                     req.allowed_origins = svc->origins;
+                    req.app_service_id = MUST(String::from_utf8(service_id));
                     req.allow_eval = svc->allow_eval;
                     req.require_mcp_permission = false;
                     req.open_new_tab = false;
@@ -6680,15 +6694,82 @@ void Application::enqueue_mcp_webdriver_command(u64 view_id, String name, JsonVa
     enqueue_automation_webdriver_command(view_id, move(name), move(payload), move(arguments), true, move(on_complete));
 }
 
-void Application::enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete)
+Optional<String> Application::app_service_automation_authorization_error(StringView service_id, AppServiceAutomationCapability capability, u64 view_id, Web::HTML::CrossProcessId expected_document_id, StringView expected_origin, StringView expected_container)
+{
+    if (!m_app_mode_server)
+        return "App Mode service authorization is unavailable"_string;
+
+    auto service = m_app_mode_server->find_effective_service(service_id);
+    if (!service.has_value())
+        return "App Mode service authorization changed before execution"_string;
+    if (capability != AppServiceAutomationCapability::Flows && !service->allow_eval)
+        return "App Mode service eval permission changed before execution"_string;
+    if (capability != AppServiceAutomationCapability::Eval && !service->allow_flows)
+        return "App Mode service flows permission changed before execution"_string;
+
+    auto mapped_view_id = m_app_service_tabs.get(service->id);
+    if (!mapped_view_id.has_value() || *mapped_view_id != view_id)
+        return "App Mode service binding changed before execution"_string;
+
+    auto view = ViewImplementation::find_view_by_id(view_id);
+    if (!view.has_value()
+        || view->owner_view_id().has_value()
+        || view->is_private() == IsPrivate::Yes
+        || view->container_id() != expected_container
+        || view->container_id() != service->container
+        || !AppManifest::is_service_origin_allowed(*service, view->url())) {
+        return "App Mode service target changed before execution"_string;
+    }
+
+    auto current_origin = view->url().origin().is_opaque() ? String {} : view->url().origin().serialize();
+    if (current_origin != expected_origin)
+        return "App Mode service origin changed before execution"_string;
+    if (!view->has_traversable() || view->traversable().active_document().id() != expected_document_id)
+        return "App Mode service document changed before execution"_string;
+    return {};
+}
+
+void Application::enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete, Optional<String> app_service_id, Optional<Web::HTML::CrossProcessId> expected_document_id, Optional<String> expected_origin, Optional<String> expected_container, Optional<AppServiceAutomationCapability> app_service_capability)
 {
     if (!find_automation_view(view_id, require_mcp_permission).has_value()) {
         on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, String::from_utf8_without_validation(mcp_denied_message.bytes())));
         return;
     }
 
+    if (app_service_id.has_value()) {
+        if (!expected_document_id.has_value() || !expected_origin.has_value() || !expected_container.has_value() || !app_service_capability.has_value()) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Incomplete App Mode service authorization"sv));
+            return;
+        }
+        if (auto error = app_service_automation_authorization_error(*app_service_id, *app_service_capability, view_id, *expected_document_id, *expected_origin, *expected_container); error.has_value()) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error));
+            return;
+        }
+
+        JsonObject document_id;
+        document_id.set("namespace_id"sv, expected_document_id->namespace_id);
+        document_id.set("local_id"sv, expected_document_id->local_id);
+        if (!payload.is_object())
+            payload = JsonObject {};
+        payload.as_object().set("expected_document_id"sv, move(document_id));
+    } else if (expected_document_id.has_value() || expected_origin.has_value() || expected_container.has_value() || app_service_capability.has_value()) {
+        on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "App Mode service authorization is missing a service ID"sv));
+        return;
+    }
+
     auto& queue = m_mcp_content_queues.ensure(view_id, [] { return make<MCPViewQueue>(); });
-    queue->queued.append({ move(name), move(payload), move(arguments), require_mcp_permission, move(on_complete) });
+    queue->queued.append({
+        .name = move(name),
+        .payload = move(payload),
+        .arguments = move(arguments),
+        .require_mcp_permission = require_mcp_permission,
+        .on_complete = move(on_complete),
+        .app_service_id = move(app_service_id),
+        .expected_document_id = expected_document_id,
+        .expected_origin = move(expected_origin),
+        .expected_container = move(expected_container),
+        .app_service_capability = app_service_capability,
+    });
     if (!queue->in_flight_command_id.has_value())
         dispatch_next_mcp_content_command(view_id);
 }
@@ -6707,6 +6788,17 @@ void Application::dispatch_next_mcp_content_command(u64 view_id)
             if (command.on_complete)
                 command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, String::from_utf8_without_validation(mcp_denied_message.bytes())));
             continue;
+        }
+        if (command.app_service_id.has_value()) {
+            VERIFY(command.expected_document_id.has_value());
+            VERIFY(command.expected_origin.has_value());
+            VERIFY(command.expected_container.has_value());
+            VERIFY(command.app_service_capability.has_value());
+            if (auto error = app_service_automation_authorization_error(*command.app_service_id, *command.app_service_capability, view_id, *command.expected_document_id, *command.expected_origin, *command.expected_container); error.has_value()) {
+                if (command.on_complete)
+                    command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error));
+                continue;
+            }
         }
 
         auto command_id = m_next_mcp_command_id++;
@@ -9161,7 +9253,7 @@ String Application::build_mcp_webmcp_shim_js() const
     return MUST(sb.to_string());
 }
 
-static void execute_mcp_js_json(Application& app, u64 tab_id, String script, JsonObject cfg, MCP::OnToolCallComplete on_complete)
+static void execute_mcp_js_json(Application& app, u64 tab_id, String script, JsonObject cfg, MCP::OnToolCallComplete on_complete, Optional<Web::HTML::CrossProcessId> expected_document_id = {})
 {
     JsonArray args;
     args.must_append(move(cfg));
@@ -9169,6 +9261,12 @@ static void execute_mcp_js_json(Application& app, u64 tab_id, String script, Jso
     JsonObject payload;
     payload.set("script"sv, move(script));
     payload.set("args"sv, move(args));
+    if (expected_document_id.has_value()) {
+        JsonObject document_id;
+        document_id.set("namespace_id"sv, expected_document_id->namespace_id);
+        document_id.set("local_id"sv, expected_document_id->local_id);
+        payload.set("expected_document_id"sv, move(document_id));
+    }
 
     app.enqueue_automation_webdriver_command(tab_id, "execute_script"_string, move(payload), {}, true, [on_complete = move(on_complete)](Web::WebDriver::Response response) {
         if (response.is_error()) {
@@ -13711,7 +13809,7 @@ return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_tic
         execute_tool(move(tool_name), move(arguments), false, [newly_granted = move(newly_granted), make_handle_response = move(make_handle_response)](Web::WebDriver::Response response) mutable {
             make_handle_response(move(newly_granted), move(response));
         });
-    });
+    }, expected_document_id);
 }
 
 static JsonValue scrub_app_service_json(Application const& app, JsonValue value)
@@ -14255,7 +14353,7 @@ void Application::capture_tab_artifact(u64 tab_id, String kind, Optional<String>
             auto scrubbed = scrub_mcp_secrets(content);
             bool truncated = obj.get_bool("truncated"sv).value_or(false);
             store_and_finish(move(normalized_kind), move(mime_type), move(effective_label), move(src_url), move(src_origin), move(src_container), move(scrubbed), {}, {}, false, truncated, move(on_complete));
-        });
+        }, expected_document_id);
         return;
     }
 
@@ -16266,11 +16364,12 @@ void Application::login_with_credential_tool(
         return;
     }
     auto view = find_allowed_mcp_view(tab_id);
-    if (!view.has_value()) {
+    if (!view.has_value() || !view->has_traversable()) {
         on_complete(mcp_error_result(mcp_denied_message));
         return;
     }
 
+    auto expected_document_id = view->traversable().active_document().id();
     auto committed_url = view->url();
     auto tab_container = view->container_id();
     auto cred = vault_store().get_credential(credential_id, false);
@@ -16294,7 +16393,7 @@ void Application::login_with_credential_tool(
     auto summary = MUST(String::formatted("Log in with '{}' on {}", cred->label, committed_url.origin().serialize()));
     auto details = MUST(String::formatted("Credential ID: {}\nOrigin: {}\nContainer: {}\nFills configured credential fields and submits login form.", credential_id, committed_url.origin().serialize(), tab_container));
 
-    request_mcp_user_approval(tab_id, "login_with_credential"_string, move(summary), move(details), [this, tab_id, credential_id = move(credential_id), committed_url, tab_container, cred_val = cred.release_value(), username_ref = move(username_ref), username_selector = move(username_selector), password_ref = move(password_ref), password_selector = move(password_selector), totp_ref = move(totp_ref), totp_selector = move(totp_selector), submit_ref = move(submit_ref), submit_selector = move(submit_selector), wait_for_navigation, on_complete = move(on_complete)](bool approved) mutable {
+    request_mcp_user_approval(tab_id, "login_with_credential"_string, move(summary), move(details), [this, tab_id, expected_document_id, credential_id = move(credential_id), committed_url, tab_container, cred_val = cred.release_value(), username_ref = move(username_ref), username_selector = move(username_selector), password_ref = move(password_ref), password_selector = move(password_selector), totp_ref = move(totp_ref), totp_selector = move(totp_selector), submit_ref = move(submit_ref), submit_selector = move(submit_selector), wait_for_navigation, on_complete = move(on_complete)](bool approved) mutable {
         if (!approved) {
             vault_store().record_audit("login_with_credential"_string, credential_id, committed_url.origin().serialize(), String {}, false, "User rejected login approval"_string);
             on_complete(mcp_error_result("Login submission rejected by user (or no interactive approval UI available)"sv));
@@ -16310,9 +16409,12 @@ void Application::login_with_credential_tool(
             on_complete(mcp_error_result(mcp_denied_message));
             return;
         }
-        if (cur_view->url().origin() != committed_url.origin() || cur_view->container_id() != tab_container) {
-            vault_store().record_audit("login_with_credential"_string, credential_id, cur_view->url().origin().serialize(), String {}, false, "Tab origin or container changed during login approval"_string);
-            on_complete(mcp_error_result("Tab origin or container changed during login approval prompt (aborting for safety)"sv));
+        if (!cur_view->has_traversable()
+            || cur_view->traversable().active_document().id() != expected_document_id
+            || cur_view->url().origin() != committed_url.origin()
+            || cur_view->container_id() != tab_container) {
+            vault_store().record_audit("login_with_credential"_string, credential_id, cur_view->url().origin().serialize(), String {}, false, "Tab document, origin, or container changed during login approval"_string);
+            on_complete(mcp_error_result("Tab document, origin, or container changed during login approval prompt (aborting for safety)"sv));
             return;
         }
 
@@ -16500,7 +16602,7 @@ return { submitted: true, credential_id: cfg.credential_id, filled_fields: fille
             });
             wait->timer->start();
             m_mcp_nav_waits.set(wait_id, move(wait));
-        });
+        }, expected_document_id);
     });
 }
 
