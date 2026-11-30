@@ -1536,11 +1536,12 @@ void Page::date_picker_closed(Optional<Utf16String> picked_value)
 
 void Page::did_request_file_picker(GC::Weak<HTML::HTMLInputElement> target, HTML::FileFilter const& accepted_file_types, HTML::AllowMultipleFiles allow_multiple_files)
 {
-    if (m_pending_non_blocking_dialog == PendingNonBlockingDialog::None) {
+    if (target && m_pending_non_blocking_dialog == PendingNonBlockingDialog::None) {
+        auto requesting_document_id = target->document().id();
         m_pending_non_blocking_dialog = PendingNonBlockingDialog::FilePicker;
         m_pending_non_blocking_dialog_target = move(target);
 
-        m_client->page_did_request_file_picker(accepted_file_types, allow_multiple_files);
+        m_client->page_did_request_file_picker(requesting_document_id, accepted_file_types, allow_multiple_files);
     }
 }
 

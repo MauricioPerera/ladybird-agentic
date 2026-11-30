@@ -815,7 +815,7 @@ public:
 
     void did_request_color_picker(Badge<WebContentPage>, WebContentPage& requesting_page, Color current_color);
     void did_request_date_picker(Badge<WebContentPage>, WebContentPage& requesting_page, Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum);
-    void did_request_file_picker(Badge<WebContentPage>, WebContentPage& requesting_page, Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles);
+    void did_request_file_picker(Badge<WebContentPage>, WebContentPage& requesting_page, Web::HTML::CrossProcessId requesting_document_id, Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles);
     void did_request_select_dropdown(Badge<WebContentPage>, WebContentPage& requesting_page, Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items);
 
     // Something the UI shows about this view may have changed, like whether it can undo or show its source.
@@ -1294,7 +1294,11 @@ protected:
 
     RefPtr<WebContentPage> m_color_picker_page;
     RefPtr<WebContentPage> m_date_picker_page;
-    RefPtr<WebContentPage> m_file_picker_page;
+    struct PendingFilePicker {
+        NonnullRefPtr<WebContentPage> page;
+        Web::HTML::CrossProcessId document_id;
+    };
+    Optional<PendingFilePicker> m_pending_file_picker;
     RefPtr<WebContentPage> m_select_dropdown_page;
 
     static constexpr size_t MAX_SPELLING_GUESSES = 5;

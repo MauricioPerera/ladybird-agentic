@@ -2211,9 +2211,9 @@ void PageClient::page_did_request_date_picker(Utf16String input_type, Utf16Strin
     client().async_did_request_date_picker(m_id, move(input_type), move(value), move(minimum), move(maximum));
 }
 
-void PageClient::page_did_request_file_picker(Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files)
+void PageClient::page_did_request_file_picker(Web::HTML::CrossProcessId requesting_document_id, Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files)
 {
-    client().async_did_request_file_picker(m_id, accepted_file_types, allow_multiple_files);
+    client().async_did_request_file_picker(m_id, requesting_document_id, accepted_file_types, allow_multiple_files);
 }
 
 void PageClient::page_did_request_select_dropdown(Web::HTML::CrossProcessId local_root_id, Web::CSSPixelPoint content_position, Web::CSSPixels minimum_width, Vector<Web::HTML::SelectItem> items)

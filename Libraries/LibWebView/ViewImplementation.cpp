@@ -3455,22 +3455,28 @@ void ViewImplementation::date_picker_closed(Optional<Utf16String> picked_value)
     target->async_date_picker_closed(move(picked_value));
 }
 
-void ViewImplementation::did_request_file_picker(Badge<WebContentPage>, WebContentPage& requesting_page, Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files)
+void ViewImplementation::did_request_file_picker(Badge<WebContentPage>, WebContentPage& requesting_page, Web::HTML::CrossProcessId requesting_document_id, Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files)
 {
-    if (another_page_awaits(m_file_picker_page, requesting_page)) {
+    if (m_pending_file_picker.has_value() || !on_request_file_picker) {
         requesting_page.async_file_picker_closed({});
         return;
     }
-    m_file_picker_page = requesting_page;
-    if (on_request_file_picker)
-        on_request_file_picker(accepted_file_types, allow_multiple_files);
+    m_pending_file_picker = PendingFilePicker { requesting_page, requesting_document_id };
+    on_request_file_picker(accepted_file_types, allow_multiple_files);
 }
 
 void ViewImplementation::file_picker_closed(Vector<Web::HTML::SelectedFile> selected_files)
 {
-    NonnullRefPtr<WebContentPage> target = m_file_picker_page ? *m_file_picker_page : page();
-    m_file_picker_page.clear();
-    target->async_file_picker_closed(move(selected_files));
+    auto request = move(m_pending_file_picker);
+    m_pending_file_picker.clear();
+    if (!request.has_value() || !request->page->is_open())
+        return;
+
+    // A selection belongs only to the active document that opened the picker. Clear the privileged handles if that
+    // document navigated or moved to another process while the platform dialog was open.
+    if (!request->page->hosts_active_document_with_id(request->document_id))
+        selected_files.clear();
+    request->page->async_file_picker_closed(move(selected_files));
 }
 
 void ViewImplementation::did_request_select_dropdown(Badge<WebContentPage>, WebContentPage& requesting_page, Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items)
