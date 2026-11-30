@@ -1,0 +1,75 @@
+name: QA Local Actions offline
+on:
+  push:
+    branches: ['qa/local-actions-unkernel-73d766ce7']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Git hooks and Unkernel with loopback only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RELEASE_SHA: '1e32ae9cd17ccea567a8b082eb36b6e5ca5b5b60'
+      RELEASE_TAG: 'linux-ubuntu-2404-v0.1.0-agentic-1e32ae9cd17ccea567a8b082eb36b6e5ca5b5b60-appimage-and-deb'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.16.0'
+
+      - name: Provision the published Ladybird package and Unkernel
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 73d766ce78e52fb719768a7e02f76673ab2c312b
+          git log -1 --format='%H %s'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$RELEASE_SHA"
+          work="$RUNNER_TEMP/local-actions"
+          mkdir -p "$work/evidence"
+          npm --prefix Tools/UnkernelSandboxMCP ci --no-audit --no-fund
+          npm --prefix Tools/UnkernelSandboxMCP run setup:alpine-python -- --out "$work/alpine-python.img"
+          cd "$work"
+          deb=ladybird_0.1.0-agentic-1.ubuntu24.04_amd64.deb
+          download="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+          for asset in "$deb" SHA256SUMS-linux-ubuntu-2404.txt; do
+            curl --retry 4 --max-time 240 -fLsS -o "$asset" "$download/$asset"
+          done
+          awk -v deb="$deb" '$2==deb' SHA256SUMS-linux-ubuntu-2404.txt > "$work/evidence/deb.sha256"
+          test "$(wc -l < "$work/evidence/deb.sha256")" = 1
+          sha256sum -c --strict "$work/evidence/deb.sha256"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends "./$deb"
+          dpkg-query -S /opt/ladybird/bin/Ladybird
+
+      - name: Exercise post-commit and pre-push without Internet
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/local-actions"
+          sudo unshare --net -- bash -c '
+            set -euo pipefail
+            ip link set lo up
+            exec runuser -u "$1" -- env HOME="$2" PATH="$3" python3 -B -u "$4" \
+              --ladybird /opt/ladybird/bin/Ladybird --disk "$5" --output "$6" --require-offline
+          ' bash "$USER" "$HOME" "$PATH" "$GITHUB_WORKSPACE/Tools/LocalActions/test_offline.py" \
+            "$work/alpine-python.img" "$work/evidence" 2>&1 | tee "$work/evidence/acceptance.txt"
+          grep -Fx 'LOCAL_ACTIONS_E2E_PASSED' "$work/evidence/acceptance.txt"
+
+      - name: Keep the offline reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: local-actions-no-internet
+          path: ${{ runner.temp }}/local-actions/evidence
+          if-no-files-found: ignore
+          retention-days: 10
