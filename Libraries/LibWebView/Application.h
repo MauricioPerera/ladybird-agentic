@@ -67,6 +67,7 @@
 #include <LibWebView/Profile.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/StorageJar.h>
+#include <LibWebView/Utilities.h>
 #include <LibWebView/WebDriverSessionConfig.h>
 #include <RequestServer/SiteBinding.h>
 
@@ -516,7 +517,7 @@ public:
     Optional<String> check_mcp_mutation_allowed(u64 tab_id, StringView action_description, Optional<URL::URL> const& target_url = {}, bool is_webmcp_operation = false) const;
     void request_mcp_user_approval(u64 tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback);
     Optional<ViewImplementation&> open_automation_tab(Web::HTML::ActivateTab, bool require_mcp_permission = false) const;
-    void enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete);
+    void enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files = {});
     u64 start_automation_navigation_wait(u64 view_id, u32 timeout_ms, bool require_mcp_permission, Function<void(ErrorOr<void>)> on_complete);
     void cancel_automation_navigation_wait(u64 wait_id);
     u64 start_automation_download_wait(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete);
@@ -648,7 +649,7 @@ private:
     void fail_mcp_requests_for_view(u64 view_id, StringView message);
     void fail_all_mcp_requests(StringView message);
     bool did_complete_mcp_content_command(u64 command_id, Web::WebDriver::Response&);
-    void enqueue_mcp_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete);
+    void enqueue_mcp_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files = {});
     void dispatch_next_mcp_content_command(u64 view_id);
     void wait_for_mcp_navigation(u64 view_id, MCP::OnToolCallComplete);
     void finish_mcp_navigation_wait(u64 wait_id, MCP::ToolCallResult);
@@ -1035,6 +1036,7 @@ private:
         Vector<String> arguments;
         bool require_mcp_permission { true };
         Function<void(Web::WebDriver::Response)> on_complete;
+        Vector<NonnullRefPtr<MCPUploadFile>> approved_files;
     };
     struct MCPViewQueue {
         AK_ALLOC_WITH_KMALLOC;
