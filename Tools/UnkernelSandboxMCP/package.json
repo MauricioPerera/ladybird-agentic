@@ -13,6 +13,7 @@
   "scripts": {
     "start": "node --experimental-wasm-jspi server.mjs",
     "setup:alpine-python": "node --experimental-wasm-jspi setup-alpine-python.mjs",
-    "setup:alpine-data": "node --experimental-wasm-jspi setup-alpine-python.mjs --profile data --force"
+    "setup:alpine-data": "node --experimental-wasm-jspi setup-alpine-python.mjs --profile data --force",
+    "test": "node --test test/sandbox.test.mjs"
   }
 }
