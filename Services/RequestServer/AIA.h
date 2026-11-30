@@ -8,10 +8,13 @@
 
 #include <AK/ByteString.h>
 #include <AK/HashTable.h>
+#include <AK/IPv4Address.h>
+#include <AK/IPv6Address.h>
 #include <AK/Optional.h>
 #include <AK/RefCounted.h>
 #include <AK/RefPtr.h>
 #include <AK/Span.h>
+#include <AK/Variant.h>
 #include <AK/Vector.h>
 #include <LibCrypto/OpenSSL.h>
 #include <LibTLS/OpenSSLForward.h>
@@ -59,7 +62,12 @@ void mark_aia_url_failed(IsPrivate, ByteString url);
 
 void clear_aia_state(IsPrivate);
 
-// The following two parsing primitives are exposed for unit testing.
+// AIA fetches are automatic privileged requests, so every address in a DNS answer must be publicly routable.
+bool is_safe_public_aia_address(IPv4Address const&);
+bool is_safe_public_aia_address(IPv6Address const&);
+bool are_safe_public_aia_addresses(ReadonlySpan<Variant<IPv4Address, IPv6Address>>);
+
+// The following parsing primitives are exposed for unit testing.
 Vector<ByteString> ca_issuers_urls(X509* certificate);
 Vector<X509*> parse_certificates(ReadonlyBytes body);
 
