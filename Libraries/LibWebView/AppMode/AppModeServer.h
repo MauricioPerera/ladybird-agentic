@@ -141,7 +141,7 @@ struct WEBVIEW_API AppModeServerConfig {
     Function<Optional<FlowRunRecord>(StringView run_id)> on_flows_get_run {};
     Function<Vector<FlowRunRecord>(Optional<StringView> flow_id, size_t limit)> on_flows_list_runs {};
     Function<bool(StringView run_id)> on_flows_cancel_run {};
-    Function<void(StringView service_id, Optional<String> flow_id, Optional<FlowDefinition> inline_flow, HashMap<String, String> variables, HashTable<String> tainted_variables, bool open_if_closed, bool activate, bool close_on_finish, bool wait_for_completion, Function<void(Optional<FlowRunRecord> run, Optional<String> error)> on_done)> on_service_run_flow {};
+    Function<void(StringView service_id, Optional<String> flow_id, Optional<FlowDefinition> inline_flow, HashMap<String, String> variables, HashTable<String> tainted_variables, Optional<String> tainted_variables_origin, bool open_if_closed, bool activate, bool close_on_finish, bool wait_for_completion, Function<void(Optional<FlowRunRecord> run, Optional<String> error)> on_done)> on_service_run_flow {};
     Function<Optional<AppArtifactPayload>(StringView artifact_id)> on_artifact_read {};
     Function<Vector<JsonObject>()> on_artifact_list {};
 };
@@ -274,7 +274,7 @@ private:
     Function<Optional<FlowRunRecord>(StringView)> m_on_flows_get_run;
     Function<Vector<FlowRunRecord>(Optional<StringView>, size_t)> m_on_flows_list_runs;
     Function<bool(StringView)> m_on_flows_cancel_run;
-    Function<void(StringView, Optional<String>, Optional<FlowDefinition>, HashMap<String, String>, HashTable<String>, bool, bool, bool, bool, Function<void(Optional<FlowRunRecord>, Optional<String>)>)> m_on_service_run_flow;
+    Function<void(StringView, Optional<String>, Optional<FlowDefinition>, HashMap<String, String>, HashTable<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<FlowRunRecord>, Optional<String>)>)> m_on_service_run_flow;
     Function<Optional<AppArtifactPayload>(StringView artifact_id)> m_on_artifact_read;
     Function<Vector<JsonObject>()> m_on_artifact_list;
     Vector<AppServiceNotification> m_service_notifications;
