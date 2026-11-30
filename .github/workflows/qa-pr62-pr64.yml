@@ -1,0 +1,176 @@
+name: QA PR 62 and PR 64 in order
+on:
+  push:
+    branches: ['qa/pr62-pr64-e2032d32a3a-71031766c34']
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  targeted-linux-tests:
+    name: TestStartupSettings and LibWeb text test on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      PR62_BASE: 'e2032d32a3a5816434b44bc777838aaa62642b73'
+      PR62_HEAD: '71031766c34c35809713b1f17dec5acbb342b9ef'
+      PR62_TREE: '3881be86aac8bca5b46a0994b2941bd0d8d14544'
+      PR62_CANDIDATE: 'b5b635c3b59d1014bd127d3f779b26eedd9e00fc'
+      PR64_HEAD: '1edd1793dab600fb027b42d09e36b528f9fbcfdc'
+      GIT_NO_REPLACE_OBJECTS: '1'
+    steps:
+      - name: Free runner disk space for the C++ build
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift /usr/local/.ghcup /usr/local/share/boost /usr/local/share/vcpkg \
+            "$HOME/.cargo" "$HOME/.rustup"
+          docker image prune -af || true
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'b5b635c3b59d1014bd127d3f779b26eedd9e00fc'
+          fetch-depth: 70
+          persist-credentials: false
+
+      - name: Confirm the exact PR 62 candidate checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PR62_CANDIDATE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$PR62_TREE"
+          test "$(git show -s --format=%P HEAD)" = "$PR62_BASE $PR62_HEAD"
+          mkdir -p "$RUNNER_TEMP/pr62-evidence"
+          printf '%s\n' "$PR62_BASE" "$PR62_HEAD" "$PR62_TREE" "$PR62_CANDIDATE" > "$RUNNER_TEMP/pr62-evidence/sources.txt"
+
+      - name: Install Ubuntu 24.04 build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          existing_llvm_pkgs="$(dpkg-query -W -f='${Package}\n' 'clang' 'clang-[0-9]*' 'lld' 'lld-[0-9]*' 'llvm' 'llvm-[0-9]*' 2>/dev/null | tr '\n' ' ' || true)"
+          if [ -n "${existing_llvm_pkgs// /}" ]; then
+            sudo apt-get remove -y ${existing_llvm_pkgs}
+          fi
+          sudo rm -f /usr/bin/clang /usr/bin/clang++ /usr/bin/ld.lld /usr/bin/lld /usr/bin/llvm-symbolizer
+          sudo --preserve-env=GITHUB_ENV,GITHUB_PATH ./Meta/Docker/ci/install-build-dependencies.sh
+          sudo chown -R "$(id -u):$(id -g)" /opt/cargo /opt/rustup
+          clang++ --version
+
+      - uses: ./.github/actions/setup
+        with:
+          os: Linux
+          arch: x86_64
+          toolchain: Clang
+          build_preset: Distribution
+          use_caches: false
+
+      - name: Restore release-compatible vcpkg cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: Build/caches/vcpkg-binary-cache
+          key: vcpkg-linux-x64-dist-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-linux-x64-dist-
+
+      - name: Build the C++ test targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CC=clang CXX=clang++
+          cmake --preset Distribution -B Build -DBUILD_TESTING=ON -DBUILD_BROWSER_TESTS_ONLY=OFF \
+            -DLADYBIRD_BUILD_QT=ON -DLADYBIRD_ENABLE_LTO=OFF -DLADYBIRD_GENERATE_SYMBOL_FILES=OFF \
+            '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG' '-DCMAKE_C_FLAGS_RELEASE=-O1 -DNDEBUG' \
+            "-DPython3_EXECUTABLE=$pythonLocation/bin/python" \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake --build Build --parallel "$(nproc)" --target TestLibWebView test-web
+
+      - name: Run PR 62 TestStartupSettings
+        id: test_pr62
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/pr62-evidence"
+          test "$(git rev-parse HEAD)" = "$PR62_CANDIDATE"
+          timeout 90 Build/bin/TestLibWebView --suite TestStartupSettings --list 2>&1 | tee "$evidence/list.txt"
+          grep -Fq 'TestStartupSettings::a_saved_custom_search_engine_takes_precedence_over_a_new_builtin_with_the_same_name' "$evidence/list.txt"
+          grep -Fq 'TestStartupSettings::a_builtin_search_engine_is_used_without_a_saved_name_collision' "$evidence/list.txt"
+          timeout 180 Build/bin/TestLibWebView --suite TestStartupSettings 2>&1 | tee "$evidence/result.txt"
+          grep -Eq 'All (5|[6-9]|[1-9][0-9]+) tests passed\.' "$evidence/result.txt"
+          printf '%s\n' PR62_TESTS_PASSED | tee -a "$evidence/result.txt"
+
+      - name: Upload PR 62 test evidence
+        if: ${{ always() && (steps.test_pr62.outcome == 'success' || steps.test_pr62.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr62-startup-settings
+          path: ${{ runner.temp }}/pr62-evidence
+          if-no-files-found: error
+          retention-days: 10
+
+      - name: Wait for verified PR 62 merge and prepare PR 64 on current main
+        shell: bash
+        timeout-minutes: 25
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          merged=''
+          for attempt in $(seq 1 135); do
+            read -r state previous_revision remote_head <<<"$(gh pr view 62 -R "$GITHUB_REPOSITORY" \
+              --json state,headRefOid,mergeCommit --jq '[.state,(.mergeCommit.oid // "-"),.headRefOid] | @tsv')" || true
+            if [[ "$state" == MERGED && "$remote_head" == "$PR62_HEAD" ]]; then
+              merged="$previous_revision"
+              break
+            fi
+            sleep 10
+          done
+          test -n "$merged"
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main refs/pull/64/head:refs/qa/pr64
+          test "$(git rev-parse "$merged^{tree}")" = "$PR62_TREE"
+          test "$(git show -s --format=%P "$merged")" = "$PR62_BASE $PR62_HEAD"
+          base64="$(git rev-parse refs/remotes/origin/main)"
+          git merge-base --is-ancestor "$merged" "$base64"
+          test "$(git rev-parse refs/qa/pr64)" = "$PR64_HEAD"
+          git checkout --detach "$base64"
+          git -c user.name='Ladybird QA' -c user.email='qa@users.noreply.github.com' \
+            merge --no-commit --no-ff "$PR64_HEAD"
+          test "$(git rev-parse HEAD)" = "$base64"
+          git diff --cached --check
+          diff -u <(printf '%s\n' \
+            Libraries/LibWeb/HTML/Location.cpp \
+            Tests/LibWeb/Text/expected/HTML/location-ancestor-origins-referrer-policy.txt \
+            Tests/LibWeb/Text/input/HTML/location-ancestor-origins-referrer-policy.html) \
+            <(git diff --cached --name-only)
+          mkdir -p "$RUNNER_TEMP/pr64-evidence"
+          printf '%s\n' "$base64" "$PR64_HEAD" "$(git write-tree)" "$merged" > "$RUNNER_TEMP/pr64-evidence/sources.txt"
+
+      - name: Rebuild the PR 64 test target
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build Build --parallel "$(nproc)" --target test-web
+
+      - name: Run PR 64 ancestorOrigins text test
+        id: test_pr64
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/pr64-evidence"
+          timeout 180 Build/bin/test-web --test-path "$GITHUB_WORKSPACE/Tests/LibWeb" \
+            --results-dir "$RUNNER_TEMP/pr64-web-results" \
+            --per-test-timeout 60 -j 1 -v -f 'Text/input/HTML/location-ancestor-origins-referrer-policy.html' \
+            2>&1 | tee "$evidence/result.txt"
+          grep -Fq 'Pass: 1, Fail: 0, Skipped: 0, Timeout: 0, Crashed: 0' "$evidence/result.txt"
+          printf '%s\n' PR64_TESTS_PASSED | tee -a "$evidence/result.txt"
+
+      - name: Upload PR 64 test evidence
+        if: ${{ always() && (steps.test_pr64.outcome == 'success' || steps.test_pr64.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr64-ancestor-origins
+          path: ${{ runner.temp }}/pr64-evidence
+          if-no-files-found: error
+          retention-days: 10
