@@ -130,9 +130,11 @@ NonnullRefPtr<Infrastructure::ClientContextSnapshot const> snapshot_client_conte
 
     Optional<HTML::CrossProcessId> top_level_document_id;
     if (document) {
-        if (auto navigable = document->navigable()) {
-            if (auto top_level_document = navigable->top_level_traversable()->active_document())
-                top_level_document_id = top_level_document->id();
+        if (auto document_navigable = document->navigable()) {
+            if (auto* top_level_navigable = as_if<HTML::LocalNavigable>(*document_navigable->top_level_traversable())) {
+                if (auto top_level_document = top_level_navigable->active_document())
+                    top_level_document_id = top_level_document->id();
+            }
         }
     }
 
