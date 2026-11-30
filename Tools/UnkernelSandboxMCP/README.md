@@ -10,7 +10,7 @@ Because Ladybird does not yet implement WebAssembly JSPI (`WebAssembly.Suspendin
 - **Zero Host Filesystem Exposure (Opt-In Read-Only `/mnt/input` Only):** `nodeFs()` is never exposed to MCP arguments. Only two `MemoryFs` mounts exist by default:
   - `/mnt/artifacts` — mounted `{ readOnly: true }`; populated only by host-side `sandbox_mount_ladybird_artifacts` / `sandbox_exec(ladybird_artifacts=...)` or sanitized inline `files`.
   - `/mnt/out` — writable `MemoryFs` scratch/output directory for guest programs.
-  - Optional `UNKERNEL_INPUT_DIR` environment variable mounts a validated local drop-in directory strictly **read-only** at `/mnt/input` (`nodeFs(dir)` with `{ readOnly: true }`), refusing roots, user home root, system paths, and `.ssh`/`.gnupg`/`.aws`/`AppData`/`Ladybird/Profiles`.
+  - Optional `UNKERNEL_INPUT_DIR` environment variable mounts a validated local drop-in directory strictly **read-only** at `/mnt/input` (`nodeFs(dir)` with `{ readOnly: true }`), refusing roots, the user home or its ancestors, system paths, and direct access to hidden or sensitive descendants such as `.ssh`/`.gnupg`/`.aws`/`AppData`/`Ladybird/Profiles`.
 - **Snapshot-Isolated Prebuilt Data Disk (`UNKERNEL_DATA_DISK`):** Optional pre-provisioned `.img` (e.g., Alpine + `python3`) attached via `openDisk(..., { snapshot: true })` so guest writes never mutate the host `.img` across resets.
 - **Loopback-Only Artifact Fetch:** Fetches `GET /mcp/artifacts/<id>` strictly from `127.0.0.1` / `localhost` / `[::1]` using `Authorization: Bearer <LADYBIRD_MCP_TOKEN>` with **no `Origin` header**, inheriting Ladybird's pause kill-switch, `webmcp_only` restrictions, and Blind Vault secret-taint quarantine. Verifies `SHA-256` against `X-Ladybird-Artifact-Sha256`.
 - **Bounded Execution:** `timeout_ms` capped at `60000` (aborted VMs are reset cleanly) and output per stream capped at `1 MiB`.
@@ -32,7 +32,7 @@ Environment variables:
 - `UNKERNEL_DISTRO` — `"base"` (default, bundled busybox, zero download), `"alpine"`, or `"debian"`
 - `UNKERNEL_ALLOW_DISTRO_DOWNLOAD` — set to `"1"` to permit downloading `alpine` / `debian` EROFS images once into `~/.cache/unkernel`
 - `UNKERNEL_DATA_DISK` — Optional path to a pre-provisioned ext4 disk (attached in `{ snapshot: true }` CoW mode so writes inside the guest never mutate the `.img` on disk)
-- `UNKERNEL_INPUT_DIR` — Optional local drop-in directory mounted **read-only** at `/mnt/input` (`sandbox.mjs` validates that it is not a root, home root, system dir, or sensitive credential/profile folder)
+- `UNKERNEL_INPUT_DIR` — Optional local drop-in directory mounted **read-only** at `/mnt/input` (`sandbox.mjs` validates that it is not a root, the user home or its ancestor, or a system directory, and denies hidden credential/profile descendants)
 - `UNKERNEL_MEM_MIB` — Guest memory in MiB (default: `256` for `"base"`, `512` for `"alpine"`/`"debian"`)
 
 ### One-Time Offline Python 3 & Data/Docs Provisioning (`alpine`)
