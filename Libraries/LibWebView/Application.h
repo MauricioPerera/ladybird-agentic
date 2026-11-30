@@ -511,7 +511,7 @@ public:
     Optional<String> check_mcp_mutation_allowed(u64 tab_id, StringView action_description, Optional<URL::URL> const& target_url = {}, bool is_webmcp_operation = false) const;
     void request_mcp_user_approval(u64 tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback);
     Optional<ViewImplementation&> open_automation_tab(Web::HTML::ActivateTab, bool require_mcp_permission = false) const;
-    void enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete);
+    void enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete, Function<Optional<String>()> authorization_guard = nullptr);
     u64 start_automation_navigation_wait(u64 view_id, u32 timeout_ms, bool require_mcp_permission, Function<void(ErrorOr<void>)> on_complete);
     void cancel_automation_navigation_wait(u64 wait_id);
     ByteString effective_upload_directory() const;
@@ -629,7 +629,12 @@ private:
     ErrorOr<void> launch_devtools_server();
     ErrorOr<void> launch_mcp_server();
     void ensure_notification_observer();
-    Optional<ViewImplementation&> find_or_adopt_service_view(AppServiceConfig const&, Optional<StringView> preferred_container = {});
+    Optional<ViewImplementation&> find_mapped_service_view(AppServiceConfig const&);
+    Optional<ViewImplementation&> find_or_adopt_service_view(AppServiceConfig const&);
+    Optional<AppServiceAuthorizationBinding> authorize_app_service_document(StringView service_id, AppServicePermission, Optional<String>& out_error);
+    Optional<String> validate_app_service_authorization(AppServiceAuthorizationBinding const&);
+    Optional<String> validate_app_service_flow_authorization(StringView service_id, u64 tab_id, bool require_allowed_document, bool require_eval, Optional<URL::URL> const& target_url = {});
+    void enqueue_app_service_webdriver_command(AppServiceAuthorizationBinding const&, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete);
     void app_service_read_markdown(StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
     void app_service_list_tools(StringView service_id, bool include_declarative, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
     void app_service_call_tool(StringView service_id, String tool_name, JsonObject arguments, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
@@ -1018,12 +1023,14 @@ private:
         Vector<String> arguments;
         bool require_mcp_permission { true };
         Function<void(Web::WebDriver::Response)> on_complete;
+        Function<Optional<String>()> authorization_guard;
     };
     struct MCPViewQueue {
         AK_ALLOC_WITH_KMALLOC;
         Vector<PendingMCPContentCommand> queued;
         Optional<u64> in_flight_command_id;
         Function<void(Web::WebDriver::Response)> in_flight_callback;
+        Function<Optional<String>()> in_flight_authorization_guard;
         RefPtr<Core::Timer> in_flight_timer;
     };
     struct PendingMCPNavigationWait {
@@ -1162,6 +1169,7 @@ private:
         String method;
         Optional<String> initiator_type {};
         Optional<u32> status_code {};
+        Optional<Web::HTML::CrossProcessId> document_id {};
     };
 
     FlowStore& app_flow_store();

@@ -4212,6 +4212,21 @@ void ViewImplementation::dispatch_webdriver_content_command(u64 command_id, Opti
         return;
     }
 
+    if (payload.is_object()) {
+        if (auto expected_document = payload.as_object().get_object("expected_document_id"sv); expected_document.has_value()) {
+            auto namespace_id = expected_document->get_u64("namespace_id"sv);
+            auto local_id = expected_document->get_u64("local_id"sv);
+            if (!namespace_id.has_value() || !local_id.has_value()) {
+                complete_webdriver_input_command(command_id, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Invalid expected document ID"sv));
+                return;
+            }
+            if (navigable->active_document().id() != Web::HTML::CrossProcessId { *namespace_id, *local_id }) {
+                complete_webdriver_input_command(command_id, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Authorized document changed before WebDriver command dispatch"sv));
+                return;
+            }
+        }
+    }
+
     if (!target || !target->is_open()) {
         complete_webdriver_input_command(command_id, Web::WebDriver::Error::from_code(error_code_for_a_navigable_that_is_gone(protocol), "Window not found"sv));
         return;

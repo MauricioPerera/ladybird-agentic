@@ -261,6 +261,13 @@ struct ApplicationPermissionManagerObserver final : public PermissionManagerObse
     }
 };
 
+static Optional<Web::HTML::CrossProcessId> active_document_id(ViewImplementation const& view)
+{
+    if (!view.has_traversable())
+        return {};
+    return view.traversable().active_document().id();
+}
+
 Application::Application(Optional<ByteString> ladybird_binary_path)
     : m_site_compatibility_data(JsonArray {})
 {
@@ -1073,14 +1080,13 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     }));
                     return {};
                 },
-                .on_service_open = [this](StringView service_id, Optional<URL::URL> url, bool activate, bool reuse, Optional<String> container_override) -> ErrorOr<AppServiceTabState> {
+                .on_service_open = [this](StringView service_id, Optional<URL::URL> url, bool activate, bool reuse) -> ErrorOr<AppServiceTabState> {
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value())
                         return Error::from_string_literal("Service is not declared in manifest");
 
                     auto target_url = url.value_or(svc->default_url);
                     auto service_key = TRY(String::from_utf8(service_id));
-                    String effective_container = container_override.has_value() ? *container_override : svc->container;
 
                     auto build_state = [&](ViewImplementation const& view) -> AppServiceTabState {
                         return {
@@ -1091,28 +1097,27 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                             .title = view.title().to_well_formed_utf8(),
                             .container = view.container_id(),
                             .origin_allowed = AppManifest::is_service_origin_allowed(*svc, view.url()),
+                            .document_id = active_document_id(view),
                         };
                     };
 
                     if (reuse) {
-                        if (auto existing = find_or_adopt_service_view(*svc, effective_container.bytes_as_string_view()); existing.has_value()) {
-                            if (!container_override.has_value() || existing->container_id() == *container_override) {
-                                if (url.has_value())
-                                    existing->load_from_browser_ui(target_url);
-                                if (activate && existing->on_activate_tab)
-                                    existing->on_activate_tab();
-                                return build_state(*existing);
-                            }
+                        if (auto existing = find_or_adopt_service_view(*svc); existing.has_value()) {
+                            if (url.has_value())
+                                existing->load_from_browser_ui(target_url);
+                            if (activate && existing->on_activate_tab)
+                                existing->on_activate_tab();
+                            return build_state(*existing);
                         }
                     }
 
-                    auto svc_policy = effective_container_mcp_policy(effective_container);
+                    auto svc_policy = effective_container_mcp_policy(svc->container);
                     auto initial_mode = m_browser_options.mcp_webmcp_only
                         ? MCPAccessMode::WebMCPOnly
                         : svc_policy.value_or(MCPAccessMode::Full);
                     if (initial_mode == MCPAccessMode::Blocked)
                         return Error::from_string_literal("Service container is blocked by MCP container policy (--mcp-container-policies)");
-                    auto view = open_automation_view(activate ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, initial_mode, effective_container);
+                    auto view = open_automation_view(activate ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, initial_mode, svc->container);
                     if (!view.has_value() || view->is_private() == IsPrivate::Yes)
                         return Error::from_string_literal("UI unavailable to open service tab");
 
@@ -1124,7 +1129,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value())
                         return Error::from_string_literal("Service is not declared in manifest");
-                    auto view = find_or_adopt_service_view(*svc);
+                    auto view = find_mapped_service_view(*svc);
                     if (!view.has_value())
                         return Error::from_string_literal("Service tab is not open");
                     if (view->on_activate_tab)
@@ -1139,13 +1144,14 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         .title = view->title().to_well_formed_utf8(),
                         .container = view->container_id(),
                         .origin_allowed = AppManifest::is_service_origin_allowed(*svc, view->url()),
+                        .document_id = active_document_id(*view),
                     };
                 },
                 .on_service_navigate = [this](StringView service_id, URL::URL url) -> ErrorOr<AppServiceTabState> {
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value())
                         return Error::from_string_literal("Service is not declared in manifest");
-                    auto view = find_or_adopt_service_view(*svc);
+                    auto view = find_mapped_service_view(*svc);
                     if (!view.has_value())
                         return Error::from_string_literal("Service tab is not open");
                     view->load_from_browser_ui(url);
@@ -1157,14 +1163,18 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         .title = view->title().to_well_formed_utf8(),
                         .container = view->container_id(),
                         .origin_allowed = AppManifest::is_service_origin_allowed(*svc, url),
+                        .document_id = active_document_id(*view),
                     };
                 },
                 .on_service_close = [this](StringView service_id) -> ErrorOr<bool> {
-                    auto existing_id = m_app_service_tabs.take(service_id);
-                    if (!existing_id.has_value())
+                    auto svc = m_app_mode_server->find_effective_service(service_id);
+                    if (!svc.has_value())
+                        return Error::from_string_literal("Service is not declared in manifest");
+                    auto view = find_mapped_service_view(*svc);
+                    if (!view.has_value())
                         return false;
-                    if (auto view = ViewImplementation::find_view_by_id(*existing_id); view.has_value())
-                        view->force_close();
+                    m_app_service_tabs.remove(service_id);
+                    view->force_close();
                     return true;
                 },
                 .on_service_list = [this]() -> Vector<AppServiceTabState> {
@@ -1178,7 +1188,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
 
                     Vector<AppServiceTabState> states;
                     for (auto const& svc : m_app_mode_server->effective_services()) {
-                        auto view = find_or_adopt_service_view(svc);
+                        auto view = find_mapped_service_view(svc);
                         if (!view.has_value())
                             continue;
                         states.append(AppServiceTabState {
@@ -1189,28 +1199,21 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                             .title = view->title().to_well_formed_utf8(),
                             .container = view->container_id(),
                             .origin_allowed = AppManifest::is_service_origin_allowed(svc, view->url()),
+                            .document_id = active_document_id(*view),
                         });
                     }
                     return states;
                 },
                 .on_service_eval = [this](StringView service_id, String script, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) {
-                    auto svc = m_app_mode_server->find_effective_service(service_id);
-                    if (!svc.has_value() || !svc->allow_eval) {
-                        on_complete({}, "Service eval is not permitted"_string);
-                        return;
-                    }
-                    auto view = find_or_adopt_service_view(*svc);
-                    if (!view.has_value()) {
-                        on_complete({}, "Service tab is not open"_string);
-                        return;
-                    }
-                    if (!AppManifest::is_service_origin_allowed(*svc, view->url())) {
-                        on_complete({}, "Service tab navigated outside allowed origins"_string);
+                    Optional<String> error;
+                    auto binding = authorize_app_service_document(service_id, AppServicePermission::Eval, error);
+                    if (!binding.has_value()) {
+                        on_complete({}, move(error));
                         return;
                     }
 
                     auto payload = build_async_eval_payload(move(script), 10000);
-                    enqueue_automation_webdriver_command(view->view_id(), "execute_async_script"_string, move(payload), {}, false, [on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
+                    enqueue_app_service_webdriver_command(*binding, "execute_async_script"_string, move(payload), {}, [on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
                         if (response.is_error()) {
                             auto const& message = response.error().message;
                             on_complete({}, message.is_empty() ? "Service script evaluation failed"_string : message);
@@ -1365,7 +1368,8 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         on_done({}, "Service 'flows' permission is disabled or service undeclared"_string);
                         return;
                     }
-                    auto view = find_or_adopt_service_view(*svc);
+                    auto view = find_mapped_service_view(*svc);
+                    bool opened_service_tab = false;
                     if (!view.has_value()) {
                         if (!open_if_closed) {
                             on_done({}, "Service tab is not open"_string);
@@ -1377,6 +1381,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                             return;
                         }
                         m_app_service_tabs.set(svc->id, view->view_id());
+                        opened_service_tab = true;
                         bool first_is_open = false;
                         if (inline_flow.has_value() && !inline_flow->steps.is_empty())
                             first_is_open = inline_flow->steps[0].action == FlowStep::Action::Open;
@@ -1403,6 +1408,12 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     };
                     auto shared_done = adopt_ref(*new SharedDone);
                     shared_done->fn = move(on_done);
+                    auto service_key = svc->id;
+                    auto service_tab_id = view->view_id();
+                    if (auto error = validate_app_service_flow_authorization(service_key, service_tab_id, !opened_service_tab, false); error.has_value()) {
+                        shared_done->invoke({}, move(error));
+                        return;
+                    }
 
                     FlowRunRequest req;
                     req.flow_id = move(flow_id);
@@ -1418,10 +1429,17 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     req.require_mcp_permission = false;
                     req.open_new_tab = false;
                     req.close_tab_on_finish = close_on_finish;
+                    req.authorization_guard = [this, service_key, service_tab_id](bool require_allowed_document, bool require_eval, Optional<URL::URL> const& target_url) {
+                        return validate_app_service_flow_authorization(service_key, service_tab_id, require_allowed_document, require_eval, target_url);
+                    };
 
                     Function<void(FlowRunRecord const&)> on_complete;
                     if (wait_for_completion) {
-                        on_complete = [shared_done](FlowRunRecord const& rec) {
+                        on_complete = [this, service_key, service_tab_id, shared_done](FlowRunRecord const& rec) {
+                            if (auto error = validate_app_service_flow_authorization(service_key, service_tab_id, true, false); error.has_value()) {
+                                shared_done->invoke({}, move(error));
+                                return;
+                            }
                             shared_done->invoke(rec, {});
                         };
                     }
@@ -1430,8 +1448,13 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         shared_done->invoke({}, MUST(String::formatted("Failed starting service flow: {}", started.error())));
                         return;
                     }
-                    if (!wait_for_completion)
+                    if (!wait_for_completion) {
+                        if (auto error = validate_app_service_flow_authorization(service_key, service_tab_id, !opened_service_tab, false); error.has_value()) {
+                            shared_done->invoke({}, move(error));
+                            return;
+                        }
                         shared_done->invoke(app_flow_store().get_run(started.value()), {});
+                    }
                 },
                 .on_artifact_read = [this](StringView artifact_id) -> Optional<AppArtifactPayload> {
                     if (!m_app_mode_server)
@@ -5796,13 +5819,78 @@ ErrorOr<void> Application::launch_mcp_server()
     return {};
 }
 
-Optional<ViewImplementation&> Application::find_or_adopt_service_view(AppServiceConfig const& svc, Optional<StringView> preferred_container)
+Optional<ViewImplementation&> Application::find_mapped_service_view(AppServiceConfig const& svc)
 {
     if (auto existing_id = m_app_service_tabs.get(svc.id); existing_id.has_value()) {
-        if (auto existing = ViewImplementation::find_view_by_id(*existing_id); existing.has_value())
+        if (auto existing = ViewImplementation::find_view_by_id(*existing_id); existing.has_value()
+            && !existing->owner_view_id().has_value()
+            && existing->is_private() == IsPrivate::No
+            && existing->container_id() == svc.container)
             return existing;
         m_app_service_tabs.remove(svc.id);
     }
+    return {};
+}
+
+Optional<AppServiceAuthorizationBinding> Application::authorize_app_service_document(StringView service_id, AppServicePermission permission, Optional<String>& out_error)
+{
+    if (!m_app_mode_server) {
+        out_error = "AppMode server is unavailable"_string;
+        return {};
+    }
+    auto binding = m_app_mode_server->authorize_service_document(service_id, permission);
+    if (binding.is_error()) {
+        out_error = MUST(String::formatted("{}", binding.error()));
+        return {};
+    }
+    if (auto error = validate_app_service_authorization(binding.value()); error.has_value()) {
+        out_error = move(error);
+        return {};
+    }
+    return binding.release_value();
+}
+
+Optional<String> Application::validate_app_service_authorization(AppServiceAuthorizationBinding const& binding)
+{
+    if (!m_app_mode_server)
+        return "AppMode server is unavailable"_string;
+    if (auto error = m_app_mode_server->validate_service_document_authorization(binding); error.has_value())
+        return error;
+    auto view = ViewImplementation::find_view_by_id(binding.tab_id);
+    if (!view.has_value() || !view->has_traversable() || view->traversable().active_document().id() != binding.document_id)
+        return "Service tab document changed before the authorized operation completed"_string;
+    if (binding.permission == AppServicePermission::Read || binding.permission == AppServicePermission::WebMCP) {
+        if (is_view_mcp_secret_tainted(binding.tab_id))
+            return "Service tab is quarantined after credential autofill"_string;
+    }
+    return {};
+}
+
+Optional<String> Application::validate_app_service_flow_authorization(StringView service_id, u64 tab_id, bool require_allowed_document, bool require_eval, Optional<URL::URL> const& target_url)
+{
+    if (!m_app_mode_server)
+        return "AppMode server is unavailable"_string;
+    auto service = m_app_mode_server->find_effective_service(service_id);
+    if (!service.has_value() || !service->allow_flows)
+        return "Service 'flows' permission was revoked or service is undeclared"_string;
+    if (require_eval && !service->allow_eval)
+        return "Service 'eval' permission was revoked during flow execution"_string;
+    if (target_url.has_value() && !AppManifest::is_service_origin_allowed(*service, *target_url))
+        return "Service flow target is outside the current configured origins"_string;
+    auto view = find_mapped_service_view(*service);
+    if (!view.has_value() || view->view_id() != tab_id)
+        return "Service flow tab mapping is stale"_string;
+    if (require_allowed_document) {
+        if (!view->has_traversable() || !AppManifest::is_service_origin_allowed(*service, view->url()))
+            return "Service flow tab has no authorized active document"_string;
+    }
+    return {};
+}
+
+Optional<ViewImplementation&> Application::find_or_adopt_service_view(AppServiceConfig const& svc)
+{
+    if (auto existing = find_mapped_service_view(svc); existing.has_value())
+        return existing;
 
     HashTable<u64> claimed_view_ids;
     for (auto const& [other_svc_id, mapped_view_id] : m_app_service_tabs) {
@@ -5810,9 +5898,7 @@ Optional<ViewImplementation&> Application::find_or_adopt_service_view(AppService
             claimed_view_ids.set(mapped_view_id);
     }
 
-    StringView desired_container = preferred_container.value_or(svc.container.bytes_as_string_view());
     Optional<u64> exact_id;
-    Optional<u64> fallback_id;
 
     ViewImplementation::for_each_view([&](ViewImplementation& view) {
         if (view.owner_view_id().has_value() || view.is_private() == IsPrivate::Yes)
@@ -5821,19 +5907,16 @@ Optional<ViewImplementation&> Application::find_or_adopt_service_view(AppService
             return IterationDecision::Continue;
         if (!AppManifest::is_service_origin_allowed(svc, view.url()))
             return IterationDecision::Continue;
-        if (view.container_id() == desired_container) {
+        if (view.container_id() == svc.container) {
             exact_id = view.view_id();
             return IterationDecision::Break;
         }
-        if (desired_container.is_empty() && !fallback_id.has_value())
-            fallback_id = view.view_id();
         return IterationDecision::Continue;
     });
 
-    if (exact_id.has_value() || fallback_id.has_value()) {
-        auto chosen_id = exact_id.value_or(*fallback_id);
-        m_app_service_tabs.set(svc.id, chosen_id);
-        return ViewImplementation::find_view_by_id(chosen_id);
+    if (exact_id.has_value()) {
+        m_app_service_tabs.set(svc.id, *exact_id);
+        return ViewImplementation::find_view_by_id(*exact_id);
     }
     return {};
 }
@@ -6435,6 +6518,9 @@ void Application::did_close_mcp_view(u64 view_id)
         m_flow_runner->did_close_view(view_id);
     if (m_app_flow_runner)
         m_app_flow_runner->did_close_view(view_id);
+    m_app_service_tabs.remove_all_matching([view_id](auto const&, auto mapped_view_id) {
+        return mapped_view_id == view_id;
+    });
     m_app_service_inflight_requests.remove(view_id);
     fail_mcp_requests_for_view(view_id, "Tab closed"sv);
     clear_view_mcp_secret_taint(view_id);
@@ -6464,6 +6550,7 @@ void Application::fail_mcp_requests_for_view(u64 view_id, StringView message)
             if (auto view = ViewImplementation::find_view_by_id(view_id); view.has_value())
                 view->cancel_webdriver_content_command(cancelled_id);
         }
+        queue.in_flight_authorization_guard = nullptr;
         if (auto callback = move(queue.in_flight_callback)) {
             auto queued = move(queue.queued);
             callback(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, String::from_utf8_without_validation(message.bytes())));
@@ -6553,15 +6640,36 @@ void Application::enqueue_mcp_webdriver_command(u64 view_id, String name, JsonVa
     enqueue_automation_webdriver_command(view_id, move(name), move(payload), move(arguments), true, move(on_complete));
 }
 
-void Application::enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete)
+void Application::enqueue_app_service_webdriver_command(AppServiceAuthorizationBinding const& binding, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete)
+{
+    if (payload.is_object()) {
+        auto payload_object = payload.as_object();
+        JsonObject document_id;
+        document_id.set("namespace_id"sv, binding.document_id.namespace_id);
+        document_id.set("local_id"sv, binding.document_id.local_id);
+        payload_object.set("expected_document_id"sv, move(document_id));
+        payload = JsonValue { move(payload_object) };
+    }
+    enqueue_automation_webdriver_command(binding.tab_id, move(name), move(payload), move(arguments), false, move(on_complete), [this, binding] {
+        return validate_app_service_authorization(binding);
+    });
+}
+
+void Application::enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete, Function<Optional<String>()> authorization_guard)
 {
     if (!find_automation_view(view_id, require_mcp_permission).has_value()) {
         on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, String::from_utf8_without_validation(mcp_denied_message.bytes())));
         return;
     }
+    if (authorization_guard) {
+        if (auto error = authorization_guard(); error.has_value()) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error));
+            return;
+        }
+    }
 
     auto& queue = m_mcp_content_queues.ensure(view_id, [] { return make<MCPViewQueue>(); });
-    queue->queued.append({ move(name), move(payload), move(arguments), require_mcp_permission, move(on_complete) });
+    queue->queued.append({ move(name), move(payload), move(arguments), require_mcp_permission, move(on_complete), move(authorization_guard) });
     if (!queue->in_flight_command_id.has_value())
         dispatch_next_mcp_content_command(view_id);
 }
@@ -6581,10 +6689,18 @@ void Application::dispatch_next_mcp_content_command(u64 view_id)
                 command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, String::from_utf8_without_validation(mcp_denied_message.bytes())));
             continue;
         }
+        if (command.authorization_guard) {
+            if (auto error = command.authorization_guard(); error.has_value()) {
+                if (command.on_complete)
+                    command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error));
+                continue;
+            }
+        }
 
         auto command_id = m_next_mcp_command_id++;
         queue.in_flight_command_id = command_id;
         queue.in_flight_callback = move(command.on_complete);
+        queue.in_flight_authorization_guard = move(command.authorization_guard);
         m_mcp_command_to_view.set(command_id, view_id);
 
         queue.in_flight_timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(35), [this, view_id, command_id] {
@@ -6597,6 +6713,7 @@ void Application::dispatch_next_mcp_content_command(u64 view_id)
             m_mcp_command_to_view.remove(command_id);
             q.in_flight_timer.clear();
             q.in_flight_command_id.clear();
+            q.in_flight_authorization_guard = nullptr;
             if (auto view = ViewImplementation::find_view_by_id(view_id); view.has_value())
                 view->cancel_webdriver_content_command(command_id);
             if (auto cb = move(q.in_flight_callback))
@@ -6632,6 +6749,12 @@ bool Application::did_complete_mcp_content_command(u64 command_id, Web::WebDrive
         queue.in_flight_timer.clear();
     }
     queue.in_flight_command_id.clear();
+
+    if (queue.in_flight_authorization_guard) {
+        if (auto error = queue.in_flight_authorization_guard(); error.has_value())
+            response = Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error);
+    }
+    queue.in_flight_authorization_guard = nullptr;
 
     if (auto callback = move(queue.in_flight_callback))
         callback(move(response));
@@ -8155,6 +8278,7 @@ void Application::record_app_service_network_started(u64 view_id, u64 request_id
 {
     if (!m_app_mode_server)
         return;
+    auto view = ViewImplementation::find_view_by_id(view_id);
     auto& inflight = m_app_service_inflight_requests.ensure(view_id, [] { return HashMap<u64, ServiceInFlightRequest> {}; });
     if (inflight.size() >= 256)
         inflight.clear();
@@ -8163,6 +8287,7 @@ void Application::record_app_service_network_started(u64 view_id, u64 request_id
         .method = MUST(String::from_byte_string(method)),
         .initiator_type = initiator_type,
         .status_code = {},
+        .document_id = view.has_value() ? active_document_id(*view) : Optional<Web::HTML::CrossProcessId> {},
     });
 }
 
@@ -8189,6 +8314,8 @@ void Application::record_app_service_network_finished(u64 view_id, u64 request_i
         return;
     auto view = ViewImplementation::find_view_by_id(view_id);
     if (!view.has_value() || view->is_private() == IsPrivate::Yes)
+        return;
+    if (!entry->document_id.has_value() || !view->has_traversable() || view->traversable().active_document().id() != *entry->document_id)
         return;
     Optional<StringView> initiator_view;
     if (entry->initiator_type.has_value())
@@ -12853,56 +12980,11 @@ static JsonValue scrub_app_service_json(Application const& app, JsonValue value)
     return JsonValue { move(scrubbed) };
 }
 
-static Optional<ViewImplementation&> resolve_authorized_service_view(
-    Application& app,
-    AppModeServer* server,
-    Function<Optional<ViewImplementation&>(AppServiceConfig const&)>& finder,
-    StringView service_id,
-    bool require_read,
-    bool require_webmcp,
-    Optional<String>& out_error)
-{
-    if (!server) {
-        out_error = "AppMode server is unavailable"_string;
-        return {};
-    }
-    auto svc = server->find_effective_service(service_id);
-    if (!svc.has_value()) {
-        out_error = "Service is undeclared"_string;
-        return {};
-    }
-    if (require_read && !svc->allow_read) {
-        out_error = "Service 'read' permission is disabled"_string;
-        return {};
-    }
-    if (require_webmcp && !svc->allow_webmcp) {
-        out_error = "Service 'webmcp' permission is disabled"_string;
-        return {};
-    }
-    auto view = finder(*svc);
-    if (!view.has_value()) {
-        out_error = "Service tab is not open"_string;
-        return {};
-    }
-    if (!AppManifest::is_service_origin_allowed(*svc, view->url())) {
-        out_error = "Service tab navigated outside allowed origins"_string;
-        return {};
-    }
-    if (app.is_view_mcp_secret_tainted(view->view_id())) {
-        out_error = "Service tab is quarantined after credential autofill"_string;
-        return {};
-    }
-    return view;
-}
-
 void Application::app_service_read_markdown(StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete)
 {
     Optional<String> err;
-    Function<Optional<ViewImplementation&>(AppServiceConfig const&)> finder = [this](AppServiceConfig const& svc) {
-        return find_or_adopt_service_view(svc);
-    };
-    auto view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), finder, service_id, true, false, err);
-    if (!view.has_value()) {
+    auto binding = authorize_app_service_document(service_id, AppServicePermission::Read, err);
+    if (!binding.has_value()) {
         on_complete({}, move(err));
         return;
     }
@@ -12921,8 +13003,8 @@ void Application::app_service_read_markdown(StringView service_id, Optional<Stri
     payload.set("script"sv, MUST(String::from_utf8(mcp_page_markdown_js.bytes())));
     payload.set("args"sv, move(args));
 
-    u64 tab_id = view->view_id();
-    enqueue_automation_webdriver_command(tab_id, "execute_script"_string, move(payload), {}, false, [this, tab_id, on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
+    u64 tab_id = binding->tab_id;
+    enqueue_app_service_webdriver_command(*binding, "execute_script"_string, move(payload), {}, [this, tab_id, on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
         if (response.is_error()) {
             auto const& msg = response.error().message;
             on_complete({}, msg.is_empty() ? "Service markdown extraction failed"_string : scrub_mcp_secrets(msg));
@@ -12945,16 +13027,13 @@ void Application::app_service_read_markdown(StringView service_id, Optional<Stri
 void Application::app_service_list_tools(StringView service_id, bool include_declarative, Function<void(Optional<JsonValue>, Optional<String>)> on_complete)
 {
     Optional<String> err;
-    Function<Optional<ViewImplementation&>(AppServiceConfig const&)> finder = [this](AppServiceConfig const& svc) {
-        return find_or_adopt_service_view(svc);
-    };
-    auto view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), finder, service_id, false, true, err);
-    if (!view.has_value()) {
+    auto binding = authorize_app_service_document(service_id, AppServicePermission::WebMCP, err);
+    if (!binding.has_value()) {
         on_complete({}, move(err));
         return;
     }
 
-    u64 tab_id = view->view_id();
+    u64 tab_id = binding->tab_id;
     JsonObject cfg;
     cfg.set("tab_id"sv, tab_id);
     cfg.set("include_declarative"sv, include_declarative);
@@ -12973,7 +13052,7 @@ return Object.assign({ tab_id: cfg.tab_id }, res);
     payload.set("script"sv, MUST(js.to_string()));
     payload.set("args"sv, move(args));
 
-    enqueue_automation_webdriver_command(tab_id, "execute_script"_string, move(payload), {}, false, [this, on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
+    enqueue_app_service_webdriver_command(*binding, "execute_script"_string, move(payload), {}, [this, on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
         if (response.is_error()) {
             auto const& msg = response.error().message;
             on_complete({}, msg.is_empty() ? "Service WebMCP listing failed"_string : scrub_mcp_secrets(msg));
@@ -12993,25 +13072,18 @@ return Object.assign({ tab_id: cfg.tab_id }, res);
 void Application::app_service_call_tool(StringView service_id, String tool_name, JsonObject arguments, Function<void(Optional<JsonValue>, Optional<String>)> on_complete)
 {
     Optional<String> err;
-    Function<Optional<ViewImplementation&>(AppServiceConfig const&)> finder = [this](AppServiceConfig const& svc) {
-        return find_or_adopt_service_view(svc);
-    };
-    auto view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), finder, service_id, false, true, err);
-    if (!view.has_value()) {
+    auto binding = authorize_app_service_document(service_id, AppServicePermission::WebMCP, err);
+    if (!binding.has_value()) {
         on_complete({}, move(err));
         return;
     }
-    if (!view->has_traversable()) {
-        on_complete({}, "Service tab document is unavailable"_string);
-        return;
-    }
 
-    u64 tab_id = view->view_id();
-    auto expected_document_id = view->traversable().active_document().id();
+    u64 tab_id = binding->tab_id;
+    auto expected_document_id = binding->document_id;
     auto inspection_ticket = generate_random_uuid();
     auto service_key = MUST(String::from_utf8(service_id));
 
-    auto execute_tool = [this, tab_id, expected_document_id, inspection_ticket](String t_name, JsonObject t_args, bool approved_consequential, Function<void(Optional<JsonValue>, Optional<String>)> cb) {
+    auto execute_tool = [this, binding = *binding, tab_id, inspection_ticket](String t_name, JsonObject t_args, bool approved_consequential, Function<void(Optional<JsonValue>, Optional<String>)> cb) {
         JsonObject cfg;
         cfg.set("tab_id"sv, tab_id);
         cfg.set("tool_name"sv, move(t_name));
@@ -13037,15 +13109,11 @@ void Application::app_service_call_tool(StringView service_id, String tool_name,
 
         JsonArray args;
         args.must_append(move(cfg));
-        JsonObject document_id;
-        document_id.set("namespace_id"sv, expected_document_id.namespace_id);
-        document_id.set("local_id"sv, expected_document_id.local_id);
         JsonObject payload;
         payload.set("script"sv, MUST(js.to_string()));
         payload.set("args"sv, move(args));
-        payload.set("expected_document_id"sv, move(document_id));
 
-        enqueue_automation_webdriver_command(tab_id, "execute_async_script"_string, move(payload), {}, false, [this, tab_id, cb = move(cb)](Web::WebDriver::Response response) mutable {
+        enqueue_app_service_webdriver_command(binding, "execute_async_script"_string, move(payload), {}, [this, tab_id, cb = move(cb)](Web::WebDriver::Response response) mutable {
             if (response.is_error()) {
                 auto const& msg = response.error().message;
                 cb({}, msg.is_empty() ? "Service WebMCP call failed"_string : scrub_mcp_secrets(msg));
@@ -13083,7 +13151,7 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
     inspect_payload.set("script"sv, MUST(inspect_js.to_string()));
     inspect_payload.set("args"sv, move(inspect_args));
 
-    enqueue_automation_webdriver_command(tab_id, "execute_script"_string, move(inspect_payload), {}, false, [this, service_key = move(service_key), tab_id, expected_document_id, tool_name = move(tool_name), arguments = move(arguments), execute_tool = move(execute_tool), on_complete = move(on_complete)](Web::WebDriver::Response inspect_resp) mutable {
+    enqueue_app_service_webdriver_command(*binding, "execute_script"_string, move(inspect_payload), {}, [this, binding = *binding, service_key = move(service_key), tab_id, expected_document_id, tool_name = move(tool_name), arguments = move(arguments), execute_tool = move(execute_tool), on_complete = move(on_complete)](Web::WebDriver::Response inspect_resp) mutable {
         if (inspect_resp.is_error()) {
             auto const& msg = inspect_resp.error().message;
             on_complete({}, msg.is_empty() ? "Service WebMCP inspection failed"_string : scrub_mcp_secrets(msg));
@@ -13106,16 +13174,12 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
         }
         auto description = obj.get_string("description"sv).value_or(String {});
 
-        Optional<String> err;
-        Function<Optional<ViewImplementation&>(AppServiceConfig const&)> finder = [this](AppServiceConfig const& svc) {
-            return find_or_adopt_service_view(svc);
-        };
-        auto cur_view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), finder, service_key, false, true, err);
-        if (!cur_view.has_value()) {
-            on_complete({}, move(err));
+        if (auto error = validate_app_service_authorization(binding); error.has_value()) {
+            on_complete({}, move(error));
             return;
         }
-        if (cur_view->view_id() != tab_id || !cur_view->has_traversable() || cur_view->traversable().active_document().id() != expected_document_id) {
+        auto cur_view = ViewImplementation::find_view_by_id(tab_id);
+        if (!cur_view.has_value() || !cur_view->has_traversable() || cur_view->traversable().active_document().id() != expected_document_id) {
             on_complete({}, "Service tab document changed during WebMCP tool inspection"_string);
             return;
         }
@@ -13129,21 +13193,17 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
             auto details = description.is_empty()
                 ? JsonValue { arguments }.serialized()
                 : MUST(String::formatted("{}\nArguments: {}", description, JsonValue { arguments }.serialized()));
-            request_mcp_approval_on_view(*cur_view, tab_id, "app_service_tool"_string, move(summary), move(details), [this, service_key = move(service_key), tab_id, expected_document_id, expected_href = move(expected_href), tool_name = move(tool_name), arguments = move(arguments), execute_tool = move(execute_tool), on_complete = move(on_complete)](bool approved) mutable {
+            request_mcp_approval_on_view(*cur_view, tab_id, "app_service_tool"_string, move(summary), move(details), [this, binding = move(binding), tab_id, expected_document_id, expected_href = move(expected_href), tool_name = move(tool_name), arguments = move(arguments), execute_tool = move(execute_tool), on_complete = move(on_complete)](bool approved) mutable {
                 if (!approved) {
                     on_complete({}, "Consequential service tool call rejected by user"_string);
                     return;
                 }
-                Optional<String> recheck_err;
-                Function<Optional<ViewImplementation&>(AppServiceConfig const&)> recheck_finder = [this](AppServiceConfig const& svc) {
-                    return find_or_adopt_service_view(svc);
-                };
-                auto verified_view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), recheck_finder, service_key, false, true, recheck_err);
-                if (!verified_view.has_value()) {
-                    on_complete({}, move(recheck_err));
+                if (auto error = validate_app_service_authorization(binding); error.has_value()) {
+                    on_complete({}, move(error));
                     return;
                 }
-                if (verified_view->view_id() != tab_id || !verified_view->has_traversable()
+                auto verified_view = ViewImplementation::find_view_by_id(tab_id);
+                if (!verified_view.has_value() || !verified_view->has_traversable()
                     || verified_view->traversable().active_document().id() != expected_document_id
                     || verified_view->url().to_string() != expected_href) {
                     on_complete({}, "Service tab document changed during tool approval prompt"_string);

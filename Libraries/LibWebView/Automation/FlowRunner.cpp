@@ -135,6 +135,10 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
             return Error::from_string_literal("Cannot run automation flow inside an internal about: page; select a web tab or open a new tab");
         if (request.allowed_origins.has_value() && view->url() != URL::about_blank() && !is_url_allowed_by_origins(view->url(), *request.allowed_origins))
             return Error::from_string_literal("Target tab is outside allowed service origins");
+        if (request.authorization_guard) {
+            if (auto error = request.authorization_guard(view->url() != URL::about_blank(), false, {}); error.has_value())
+                return Error::from_string_view(error->bytes_as_string_view());
+        }
         resolved_tab_id = view->view_id();
     } else if (request.open_new_tab) {
         auto view = m_application.open_automation_tab(Web::HTML::ActivateTab::Yes, request.require_mcp_permission);
@@ -156,6 +160,7 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
     active->require_mcp_permission = request.require_mcp_permission;
     active->opened_tab = opened_tab;
     active->close_tab_on_finish = request.close_tab_on_finish;
+    active->authorization_guard = move(request.authorization_guard);
     active->on_complete = move(on_complete);
 
     for (auto const& [k, v] : active->flow.variables)
@@ -247,6 +252,18 @@ void FlowRunner::run_next_step(String const& run_id)
         return;
 
     if (run.step_index >= run.flow.steps.size()) {
+        if (run.authorization_guard) {
+            auto last_action = run.flow.steps.last().action;
+            bool require_allowed_document = last_action != FlowStep::Action::Sleep;
+            if (last_action == FlowStep::Action::Open) {
+                auto view = m_application.find_automation_view(run.tab_id, run.require_mcp_permission);
+                require_allowed_document = view.has_value() && view->url() != URL::about_blank();
+            }
+            if (auto error = run.authorization_guard(require_allowed_document, last_action == FlowStep::Action::Eval, {}); error.has_value()) {
+                fail_run(run_id, move(*error));
+                return;
+            }
+        }
         finish_run_success(run_id);
         return;
     }
@@ -264,6 +281,13 @@ void FlowRunner::run_next_step(String const& run_id)
 
     auto const idx = run.step_index;
     auto const& step = run.flow.steps[idx];
+    if (run.authorization_guard) {
+        bool require_allowed_document = step.action != FlowStep::Action::Open && step.action != FlowStep::Action::Sleep;
+        if (auto error = run.authorization_guard(require_allowed_document, step.action == FlowStep::Action::Eval, {}); error.has_value()) {
+            fail_run(run_id, move(*error));
+            return;
+        }
+    }
     if (run.allowed_origins.has_value() && step.action != FlowStep::Action::Open && step.action != FlowStep::Action::Sleep) {
         if (!is_url_allowed_by_origins(view->url(), *run.allowed_origins)) {
             fail_run(run_id, "Service flow blocked: tab navigated outside allowed service origins"_string);
@@ -290,6 +314,12 @@ void FlowRunner::run_next_step(String const& run_id)
             return;
         }
         auto url = parsed.release_value();
+        if (run.authorization_guard) {
+            if (auto error = run.authorization_guard(false, false, url); error.has_value()) {
+                fail_run(run_id, move(*error));
+                return;
+            }
+        }
         if (uses_tainted_var(*step.url, run.tainted_runtime_vars)) {
             if (view->url().scheme().is_one_of("http"sv, "https"sv) && !view->url().origin().is_opaque() && !url.origin().is_same_origin(view->url().origin())) {
                 fail_run(run_id, "Refusing cross-origin navigation derived from untrusted page-extracted variable"_string);
@@ -607,10 +637,10 @@ void FlowRunner::run_next_step(String const& run_id)
         payload.set("script"sv, *step.script);
         payload.set("args"sv, move(args));
 
-        auto run_eval = [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id = run.tab_id, require_mcp = run.require_mcp_permission, payload = move(payload)]() mutable {
+        auto run_eval = [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, payload = move(payload)]() mutable {
             if (!weak_self)
                 return;
-            weak_self->m_application.enqueue_automation_webdriver_command(tab_id, "execute_script"_string, move(payload), {}, require_mcp, [weak_self, run_id, idx](Web::WebDriver::Response response) {
+            weak_self->enqueue_run_webdriver_command(run_id, idx, "execute_script"_string, move(payload), {}, [weak_self, run_id, idx](Web::WebDriver::Response response) {
                 if (!weak_self)
                     return;
                 if (response.is_error()) {
@@ -647,7 +677,7 @@ void FlowRunner::run_next_step(String const& run_id)
             }
             m_application.record_mcp_sensitive_read(*view);
         }
-        m_application.enqueue_automation_webdriver_command(run.tab_id, "take_screenshot"_string, JsonValue {}, {}, run.require_mcp_permission, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx](Web::WebDriver::Response response) {
+        enqueue_run_webdriver_command(run_id, idx, "take_screenshot"_string, JsonValue {}, {}, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx](Web::WebDriver::Response response) {
             if (!weak_self)
                 return;
             if (response.is_error()) {
@@ -815,6 +845,51 @@ void FlowRunner::run_mcp_egress_gated_action(String const& run_id, size_t step_i
     });
 }
 
+Optional<String> FlowRunner::validate_run_document_authorization(String const& run_id, size_t step_index, Web::HTML::CrossProcessId expected_document_id)
+{
+    auto entry = m_active_runs.get(run_id);
+    if (!entry.has_value() || entry.value()->finished || entry.value()->step_index != step_index)
+        return "Flow authorization is no longer active"_string;
+    auto& run = *entry.value();
+    if (run.authorization_guard) {
+        bool require_eval = run.flow.steps[step_index].action == FlowStep::Action::Eval;
+        if (auto error = run.authorization_guard(true, require_eval, {}); error.has_value())
+            return error;
+    }
+    auto view = m_application.find_automation_view(run.tab_id, run.require_mcp_permission);
+    if (!view.has_value() || !view->has_traversable() || view->traversable().active_document().id() != expected_document_id)
+        return "Flow target document changed before the authorized command completed"_string;
+    return {};
+}
+
+void FlowRunner::enqueue_run_webdriver_command(String const& run_id, size_t step_index, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete)
+{
+    auto entry = m_active_runs.get(run_id);
+    if (!entry.has_value() || entry.value()->finished || entry.value()->step_index != step_index)
+        return;
+    auto& run = *entry.value();
+    auto view = m_application.find_automation_view(run.tab_id, run.require_mcp_permission);
+    if (!view.has_value() || !view->has_traversable()) {
+        on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, "Flow target document is unavailable"sv));
+        return;
+    }
+    auto expected_document_id = view->traversable().active_document().id();
+    JsonObject payload_object;
+    if (payload.is_object())
+        payload_object = payload.as_object();
+    JsonObject document_id;
+    document_id.set("namespace_id"sv, expected_document_id.namespace_id);
+    document_id.set("local_id"sv, expected_document_id.local_id);
+    payload_object.set("expected_document_id"sv, move(document_id));
+
+    auto authorization_guard = [weak_self = make_weak_ptr<FlowRunner>(), run_id, step_index, expected_document_id]() -> Optional<String> {
+        if (!weak_self)
+            return "Flow runner is unavailable"_string;
+        return weak_self->validate_run_document_authorization(run_id, step_index, expected_document_id);
+    };
+    m_application.enqueue_automation_webdriver_command(run.tab_id, move(name), JsonValue { move(payload_object) }, move(arguments), run.require_mcp_permission, move(on_complete), move(authorization_guard));
+}
+
 void FlowRunner::execute_upload_step_attempt(String const& run_id, size_t step_index, String script, Vector<String> validated_paths, u32 timeout_ms)
 {
     auto entry = m_active_runs.get(run_id);
@@ -828,7 +903,7 @@ void FlowRunner::execute_upload_step_attempt(String const& run_id, size_t step_i
     payload.set("script"sv, script);
     payload.set("args"sv, JsonArray {});
 
-    m_application.enqueue_automation_webdriver_command(run.tab_id, "execute_script"_string, move(payload), {}, run.require_mcp_permission, [weak_self = make_weak_ptr<FlowRunner>(), run_id, step_index, script = move(script), validated_paths = move(validated_paths), timeout_ms](Web::WebDriver::Response response) mutable {
+    enqueue_run_webdriver_command(run_id, step_index, "execute_script"_string, move(payload), {}, [weak_self = make_weak_ptr<FlowRunner>(), run_id, step_index, script = move(script), validated_paths = move(validated_paths), timeout_ms](Web::WebDriver::Response response) mutable {
         if (!weak_self)
             return;
         auto active = weak_self->m_active_runs.get(run_id);
@@ -876,7 +951,7 @@ void FlowRunner::execute_upload_step_attempt(String const& run_id, size_t step_i
             args.append(*element_id);
 
             auto file_count = validated_paths.size();
-            weak_self->m_application.enqueue_automation_webdriver_command(run.tab_id, "element_send_keys"_string, move(send_payload), move(args), run.require_mcp_permission, [weak_self, run_id, step_index, file_count, paths_array = move(paths_array)](Web::WebDriver::Response send_resp) mutable {
+            weak_self->enqueue_run_webdriver_command(run_id, step_index, "element_send_keys"_string, move(send_payload), move(args), [weak_self, run_id, step_index, file_count, paths_array = move(paths_array)](Web::WebDriver::Response send_resp) mutable {
                 if (!weak_self)
                     return;
                 if (send_resp.is_error()) {
@@ -921,7 +996,7 @@ void FlowRunner::execute_locator_step_attempt(String const& run_id, size_t step_
     payload.set("script"sv, script);
     payload.set("args"sv, JsonArray {});
 
-    m_application.enqueue_automation_webdriver_command(run.tab_id, "execute_script"_string, move(payload), {}, run.require_mcp_permission, [weak_self = make_weak_ptr<FlowRunner>(), run_id, step_index, script = move(script), timeout_ms](Web::WebDriver::Response response) mutable {
+    enqueue_run_webdriver_command(run_id, step_index, "execute_script"_string, move(payload), {}, [weak_self = make_weak_ptr<FlowRunner>(), run_id, step_index, script = move(script), timeout_ms](Web::WebDriver::Response response) mutable {
         if (!weak_self)
             return;
         auto active = weak_self->m_active_runs.get(run_id);
@@ -975,6 +1050,12 @@ void FlowRunner::poll_assert_url(String const& run_id, size_t step_index, Option
     auto& run = *entry.value();
     if (run.finished || run.step_index != step_index)
         return;
+    if (run.authorization_guard) {
+        if (auto error = run.authorization_guard(true, false, {}); error.has_value()) {
+            fail_run(run_id, move(*error));
+            return;
+        }
+    }
 
     if (run.require_mcp_permission) {
         if (m_application.mcp_paused()) {
@@ -1027,9 +1108,21 @@ void FlowRunner::complete_current_step(String const& run_id, size_t step_index, 
     if (run.finished || run.step_index != step_index)
         return;
 
+    auto const& step_def = run.flow.steps[step_index];
+    if (run.authorization_guard) {
+        bool require_allowed_document = step_def.action != FlowStep::Action::Open && step_def.action != FlowStep::Action::Sleep;
+        if (step_def.action == FlowStep::Action::Open) {
+            if (auto view = m_application.find_automation_view(run.tab_id, run.require_mcp_permission); view.has_value())
+                require_allowed_document = view->url() != URL::about_blank();
+        }
+        if (auto error = run.authorization_guard(require_allowed_document, step_def.action == FlowStep::Action::Eval, {}); error.has_value()) {
+            fail_run(run_id, move(*error));
+            return;
+        }
+    }
+
     cleanup_run_timers(run);
 
-    auto const& step_def = run.flow.steps[step_index];
     auto& step_res = run.record.steps[step_index];
     step_res.status = "passed"_string;
     step_res.duration_ms = (MonotonicTime::now() - run.step_started_at).to_milliseconds();

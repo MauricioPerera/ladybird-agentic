@@ -18,6 +18,9 @@
 #include <AK/Weakable.h>
 #include <AK/kmalloc.h>
 #include <LibCore/Timer.h>
+#include <LibURL/URL.h>
+#include <LibWebCommon/HTML/CrossProcessId.h>
+#include <LibWebCommon/WebDriver/Response.h>
 #include <LibWebView/Automation/FlowStore.h>
 #include <LibWebView/Automation/FlowTypes.h>
 #include <LibWebView/Forward.h>
@@ -35,6 +38,7 @@ struct WEBVIEW_API FlowRunRequest {
     bool require_mcp_permission { false };
     bool open_new_tab { true };
     bool close_tab_on_finish { false };
+    Function<Optional<String>(bool require_allowed_document, bool require_eval, Optional<URL::URL> const& target_url)> authorization_guard;
 };
 
 class WEBVIEW_API FlowRunner final : public Weakable<FlowRunner> {
@@ -67,6 +71,7 @@ private:
         bool require_mcp_permission { false };
         bool opened_tab { false };
         bool close_tab_on_finish { false };
+        Function<Optional<String>(bool require_allowed_document, bool require_eval, Optional<URL::URL> const& target_url)> authorization_guard;
         size_t step_index { 0 };
         MonotonicTime step_started_at;
         RefPtr<Core::Timer> step_timer;
@@ -79,6 +84,8 @@ private:
     void run_mcp_egress_gated_action(String const& run_id, size_t step_index, ViewImplementation const& view, String action_kind, String summary, String details, Function<void()> on_approved);
     void execute_locator_step_attempt(String const& run_id, size_t step_index, String script, u32 timeout_ms);
     void execute_upload_step_attempt(String const& run_id, size_t step_index, String script, Vector<String> validated_paths, u32 timeout_ms);
+    void enqueue_run_webdriver_command(String const& run_id, size_t step_index, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete);
+    Optional<String> validate_run_document_authorization(String const& run_id, size_t step_index, Web::HTML::CrossProcessId expected_document_id);
     void poll_assert_url(String const& run_id, size_t step_index, Optional<String> contains, Optional<String> equals, u32 timeout_ms);
     void complete_current_step(String const& run_id, size_t step_index, JsonValue output = {}, Optional<String> screenshot_path = {});
     void fail_run(String const& run_id, String error, StringView terminal_status = "failed"sv);

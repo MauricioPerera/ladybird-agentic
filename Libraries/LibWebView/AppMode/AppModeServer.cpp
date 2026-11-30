@@ -233,6 +233,34 @@ static JsonObject service_tab_state_to_json(AppServiceConfig const& cfg, Optiona
     return obj;
 }
 
+static bool is_bound_service_tab(AppServiceConfig const& service, u64 tab_id, Vector<AppServiceTabState> const& live_states)
+{
+    for (auto const& state : live_states) {
+        if (state.service_id == service.id
+            && state.tab_id == tab_id
+            && state.open
+            && state.container == service.container
+            && state.origin_allowed)
+            return true;
+    }
+    return false;
+}
+
+static bool service_has_permission(AppServiceConfig const& service, AppServicePermission permission)
+{
+    switch (permission) {
+    case AppServicePermission::Eval:
+        return service.allow_eval;
+    case AppServicePermission::Read:
+        return service.allow_read;
+    case AppServicePermission::WebMCP:
+        return service.allow_webmcp;
+    case AppServicePermission::Flows:
+        return service.allow_flows;
+    }
+    VERIFY_NOT_REACHED();
+}
+
 static JsonObject trigger_to_json(AppTriggerConfig const& trigger)
 {
     JsonObject obj;
@@ -2091,7 +2119,6 @@ private:
                     return;
                 }
             }
-            Optional<String> container_override;
             if (args.has("container"sv) && !args.get("container"sv)->is_null()) {
                 auto raw_container = args.get_string("container"sv);
                 if (!raw_container.has_value()) {
@@ -2102,14 +2129,17 @@ private:
                     send_ipc_error(400, "Invalid 'container' argument"sv);
                     return;
                 }
-                container_override = *raw_container;
+                if (*raw_container != svc->container) {
+                    send_ipc_error(403, "Forbidden: 'container' must match the service's configured container"sv);
+                    return;
+                }
             }
             bool activate = !args.get_bool("background"sv).value_or(false);
             if (args.has("activate"sv) && !args.get("activate"sv)->is_null())
                 activate = args.get_bool("activate"sv).value_or(activate);
             bool reuse = args.get_bool("reuse"sv).value_or(true);
 
-            auto opened = m_server->open_service_tab(*service_id, move(parsed_url), activate, reuse, move(container_override));
+            auto opened = m_server->open_service_tab(*service_id, move(parsed_url), activate, reuse);
             if (opened.is_error()) {
                 send_ipc_error(501, opened.error().string_literal());
                 return;
@@ -3116,10 +3146,15 @@ void AppModeServer::append_service_event(StringView type, StringView service_id,
 
 void AppModeServer::push_service_notification(StringView origin, Optional<u64> tab_id, StringView event_type, StringView title, StringView body, StringView tag, i64 timestamp_ms)
 {
+    if (!tab_id.has_value())
+        return;
+    auto live_states = list_service_tabs();
     for (auto const& svc : effective_services()) {
         if (!svc.allow_notifications)
             continue;
         if (!AppManifest::is_service_origin_allowed(svc, origin))
+            continue;
+        if (!is_bound_service_tab(svc, *tab_id, live_states))
             continue;
         while (m_service_notifications.size() >= MAX_SERVICE_NOTIFICATIONS)
             m_service_notifications.take_first();
@@ -3164,10 +3199,13 @@ void AppModeServer::push_service_notification(StringView origin, Optional<u64> t
 
 void AppModeServer::push_service_network_event(u64 tab_id, URL::URL const& tab_url, u64 request_id, StringView request_url, StringView method, Optional<StringView> initiator_type, Optional<u32> status_code, u64 body_size, Optional<StringView> error, i64 timestamp_ms)
 {
+    auto live_states = list_service_tabs();
     for (auto const& svc : effective_services()) {
         if (!svc.allow_network)
             continue;
         if (!AppManifest::is_service_origin_allowed(svc, tab_url))
+            continue;
+        if (!is_bound_service_tab(svc, tab_id, live_states))
             continue;
         while (m_service_network_events.size() >= MAX_SERVICE_NETWORK_EVENTS)
             m_service_network_events.take_first();
@@ -3224,8 +3262,11 @@ void AppModeServer::push_service_network_event(u64 tab_id, URL::URL const& tab_u
 void AppModeServer::push_service_navigation_event(u64 tab_id, URL::URL const& url, StringView title, i64 timestamp_ms)
 {
     auto url_str = url.to_string();
+    auto live_states = list_service_tabs();
     for (auto const& svc : effective_services()) {
         if (!AppManifest::is_service_origin_allowed(svc, url))
+            continue;
+        if (!is_bound_service_tab(svc, tab_id, live_states))
             continue;
         JsonObject ev_data;
         ev_data.set("url"sv, url_str);
@@ -3747,11 +3788,11 @@ void AppModeServer::save_dynamic_services_to_disk() const
         (void)file.value()->write_until_depleted(serialized.bytes());
 }
 
-ErrorOr<AppServiceTabState> AppModeServer::open_service_tab(StringView service_id, Optional<URL::URL> url, bool activate, bool reuse, Optional<String> container_override)
+ErrorOr<AppServiceTabState> AppModeServer::open_service_tab(StringView service_id, Optional<URL::URL> url, bool activate, bool reuse)
 {
     if (!m_on_service_open)
         return Error::from_string_literal("Service tabs are unavailable in this runtime");
-    return m_on_service_open(service_id, move(url), activate, reuse, move(container_override));
+    return m_on_service_open(service_id, move(url), activate, reuse);
 }
 
 ErrorOr<AppServiceTabState> AppModeServer::focus_service_tab(StringView service_id)
@@ -3780,6 +3821,48 @@ Vector<AppServiceTabState> AppModeServer::list_service_tabs() const
     if (!m_on_service_list)
         return {};
     return m_on_service_list();
+}
+
+ErrorOr<AppServiceAuthorizationBinding> AppModeServer::authorize_service_document(StringView service_id, AppServicePermission permission) const
+{
+    auto service = find_effective_service(service_id);
+    if (!service.has_value() || !service_has_permission(*service, permission))
+        return Error::from_string_literal("Service permission is disabled or service is undeclared");
+
+    for (auto const& state : list_service_tabs()) {
+        if (state.service_id != service_id
+            || !state.open
+            || state.container != service->container
+            || !state.origin_allowed
+            || !state.document_id.has_value())
+            continue;
+        return AppServiceAuthorizationBinding {
+            .service_id = TRY(String::from_utf8(service_id)),
+            .tab_id = state.tab_id,
+            .document_id = *state.document_id,
+            .permission = permission,
+        };
+    }
+    return Error::from_string_literal("Service tab has no authorized active document");
+}
+
+Optional<String> AppModeServer::validate_service_document_authorization(AppServiceAuthorizationBinding const& binding) const
+{
+    auto service = find_effective_service(binding.service_id);
+    if (!service.has_value() || !service_has_permission(*service, binding.permission))
+        return "Service permission was revoked or service is undeclared"_string;
+
+    for (auto const& state : list_service_tabs()) {
+        if (state.service_id == binding.service_id
+            && state.tab_id == binding.tab_id
+            && state.open
+            && state.container == service->container
+            && state.origin_allowed
+            && state.document_id.has_value()
+            && *state.document_id == binding.document_id)
+            return {};
+    }
+    return "Service tab authorization is stale for the active document"_string;
 }
 
 void AppModeServer::eval_service_tab(StringView service_id, String script, Function<void(Optional<JsonValue> value, Optional<String> error)> on_complete)
