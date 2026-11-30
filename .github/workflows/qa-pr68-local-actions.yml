@@ -1,0 +1,88 @@
+name: QA PR 68 Local Actions offline
+on:
+  push:
+    branches: ['qa/local-actions-pr68-aac11345f27-877307427c9']
+permissions:
+  contents: read
+jobs:
+  local-actions-offline:
+    name: Local Actions offline on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CANDIDATE: 'b87853bfe57326fbba103808f1767a6467f57015'
+      MAIN_BASE: 'aac11345f27541295cbb1580d595cae7a54e9a12'
+      PR_HEAD: '877307427c98cb5e053a150b39161db3efef5c56'
+      BROWSER_RELEASE_SHA: '2107abe56fe791585d6308acd7bc622b9dc248fa'
+      BROWSER_RELEASE_TAG: 'linux-ubuntu-2404-v0.1.0-agentic-2107abe56fe791585d6308acd7bc622b9dc248fa-appimage-and-deb'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'b87853bfe57326fbba103808f1767a6467f57015'
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.16.0'
+
+      - name: Verify source and install the checksummed browser fixture
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git show -s --format=%P HEAD)" = "$MAIN_BASE $PR_HEAD"
+          . /etc/os-release
+          test "$ID" = ubuntu && test "$VERSION_ID" = 24.04 && test "$(uname -m)" = x86_64
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$BROWSER_RELEASE_TAG" --jq .sha)" = "$BROWSER_RELEASE_SHA"
+          work="$RUNNER_TEMP/pr68-local-actions"
+          mkdir -p "$work/evidence" "$work/download"
+          printf '%s\n' "$CANDIDATE" "$MAIN_BASE" "$PR_HEAD" "$BROWSER_RELEASE_SHA" > "$work/evidence/sources.txt"
+          cd "$work/download"
+          deb=ladybird_0.1.0-agentic-1.ubuntu24.04_amd64.deb
+          manifest=SHA256SUMS-linux-ubuntu-2404.txt
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$BROWSER_RELEASE_TAG"
+          for name in "$deb" "$manifest"; do
+            curl --retry 4 --max-time 240 -fLsS --output "$name" "$url/$name"
+          done
+          awk -v file="$deb" '$2 == file { print }' "$manifest" > "$work/evidence/browser-deb.sha256"
+          test "$(wc -l < "$work/evidence/browser-deb.sha256")" -eq 1
+          sha256sum -c --strict "$work/evidence/browser-deb.sha256" | tee "$work/evidence/fixture-verification.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends "./$deb"
+          test "$(dpkg-query -W -f='${Status}' ladybird)" = 'install ok installed'
+          test -x /opt/ladybird/bin/Ladybird
+          dpkg-query -S /opt/ladybird/bin/Ladybird | tee -a "$work/evidence/fixture-verification.txt"
+
+      - name: Provision Unkernel before isolating the runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix Tools/UnkernelSandboxMCP ci --no-audit --no-fund
+          npm --prefix Tools/UnkernelSandboxMCP run setup:alpine-python -- \
+            --out "$RUNNER_TEMP/pr68-local-actions/alpine-python.img"
+
+      - name: Run the PR's Local Actions acceptance test with loopback only
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/pr68-local-actions"
+          sudo unshare --net -- bash -c '
+            set -euo pipefail
+            ip link set lo up
+            exec runuser -u "$1" -- env -u LADYBIRD_SOURCE_DIR -u LADYBIRD_MAIN_SOURCE_DIR HOME="$2" PATH="$3" \
+              python3 -B -u "$4" --ladybird /opt/ladybird/bin/Ladybird --disk "$5" --output "$6" --require-offline
+          ' bash "$USER" "$HOME" "$PATH" "$GITHUB_WORKSPACE/Tools/LocalActions/test_offline.py" \
+            "$work/alpine-python.img" "$work/evidence" 2>&1 | tee "$work/evidence/acceptance.txt"
+          grep -Fx 'Network namespace has only loopback and no IPv4 routes' "$work/evidence/acceptance.txt"
+          grep -Fx 'LOCAL_ACTIONS_E2E_PASSED' "$work/evidence/acceptance.txt"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pr68-local-actions-offline
+          path: ${{ runner.temp }}/pr68-local-actions/evidence
+          if-no-files-found: ignore
+          retention-days: 10
