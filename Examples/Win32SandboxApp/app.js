@@ -316,6 +316,7 @@ function registerWebMcpTools() {
   if (!ctx || typeof ctx.registerTool !== "function") {
     return;
   }
+  window.removeEventListener("ladybird:webmcp-ready", registerWebMcpTools);
 
   ctx.registerTool({
     name: "get_win32_inspector_status",
@@ -523,6 +524,7 @@ document.getElementById("btn-clear").addEventListener("click", () => {
 });
 
 updateIsolationBadges();
+window.addEventListener("ladybird:webmcp-ready", registerWebMcpTools);
 registerWebMcpTools();
 
 void (async () => {
