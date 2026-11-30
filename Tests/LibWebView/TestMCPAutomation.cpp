@@ -4032,6 +4032,27 @@ TEST_CASE(mcp_container_policies_parsing_and_enforcement)
     EXPECT_EQ(auto_resolve.value(), "work"sv);
 }
 
+TEST_CASE(mcp_same_origin_boundary_matching)
+{
+    auto pinned_url = URL::Parser::basic_parse("https://example.com/start"sv).release_value();
+    Optional<URL::Origin> pinned_origin = pinned_url.origin();
+
+    EXPECT(WebView::mcp_url_is_within_same_origin_boundary(
+        URL::Parser::basic_parse("https://example.com/next"sv).release_value(), pinned_origin));
+    EXPECT(WebView::mcp_url_is_within_same_origin_boundary(URL::about_blank(), pinned_origin));
+
+    EXPECT(!WebView::mcp_url_is_within_same_origin_boundary(
+        URL::Parser::basic_parse("https://attacker.example/"sv).release_value(), pinned_origin));
+    EXPECT(!WebView::mcp_url_is_within_same_origin_boundary(
+        URL::Parser::basic_parse("http://example.com/"sv).release_value(), pinned_origin));
+    EXPECT(!WebView::mcp_url_is_within_same_origin_boundary(
+        URL::Parser::basic_parse("https://example.com:444/"sv).release_value(), pinned_origin));
+
+    EXPECT(WebView::mcp_url_is_within_same_origin_boundary(URL::about_blank(), Optional<URL::Origin> {}));
+    EXPECT(!WebView::mcp_url_is_within_same_origin_boundary(
+        URL::Parser::basic_parse("https://example.com/"sv).release_value(), Optional<URL::Origin> {}));
+}
+
 TEST_CASE(mcp_artifact_reference_resolution)
 {
     JsonObject inner;

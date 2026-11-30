@@ -261,6 +261,17 @@ void FlowRunner::cancel_all_runs(StringView reason)
         fail_run(id, String::from_utf8_without_validation(reason.bytes()), "cancelled"sv);
 }
 
+void FlowRunner::did_revoke_mcp_access_for_view(u64 view_id)
+{
+    Vector<String> ids;
+    for (auto const& [id, run] : m_active_runs) {
+        if (run->tab_id == view_id && run->require_mcp_permission)
+            ids.append(id);
+    }
+    for (auto const& id : ids)
+        fail_run(id, "MCP access to the target tab was revoked"_string, "cancelled"sv);
+}
+
 void FlowRunner::did_close_view(u64 view_id)
 {
     Vector<String> ids;

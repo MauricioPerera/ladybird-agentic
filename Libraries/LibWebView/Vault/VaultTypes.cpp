@@ -490,6 +490,15 @@ ErrorOr<void> mcp_validate_url_against_policy(URL::URL const& url, MCPSecurityPo
     return {};
 }
 
+bool mcp_url_is_within_same_origin_boundary(URL::URL const& url, Optional<URL::Origin> const& pinned_origin)
+{
+    if (url == URL::about_blank())
+        return true;
+    if (!pinned_origin.has_value() || pinned_origin->is_opaque())
+        return false;
+    return url.origin().is_same_origin(*pinned_origin);
+}
+
 static Optional<StringView> normalize_mcp_container_policy_mode(StringView mode)
 {
     auto trimmed = mode.trim_whitespace();
