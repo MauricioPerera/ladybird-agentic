@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "manifest": "Examples/Win32SandboxApp/ladybird-app.json",
+  "required": ["name", "version"],
+  "reconciliation": true
+}

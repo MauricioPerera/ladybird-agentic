@@ -13,13 +13,14 @@ export function validDownloadPlan(plan) {
     }) && plan.orders_filename.toLowerCase() !== plan.payments_filename.toLowerCase();
 }
 
-export function connectSourceBrowser(connection) {
+export function connectSourceBrowser(connection, { signal } = {}) {
     const { url, token } = connection;
     let sequence = 0;
     let initialized;
 
     async function rpc(method, params, notification = false) {
         const id = ++sequence;
+        const timeout = AbortSignal.timeout(method === "tools/call" && params.name === "run_flow" ? 60000 : 20000);
         const response = await fetch(url + "/mcp", {
             method: "POST", redirect: "error",
             headers: {
@@ -29,7 +30,7 @@ export function connectSourceBrowser(connection) {
                 ...(connection.sessionId ? { "Mcp-Session-Id": connection.sessionId } : {}),
             },
             body: JSON.stringify({ jsonrpc: "2.0", method, params, ...(notification ? {} : { id }) }),
-            signal: AbortSignal.timeout(method === "tools/call" && params.name === "run_flow" ? 60000 : 20000),
+            signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         if (!response.ok)
             throw new Error("El MCP de origen no aceptó la conexión. Revisa el token y la sesión.");

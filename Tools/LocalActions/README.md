@@ -13,7 +13,7 @@ npm --prefix Tools/UnkernelSandboxMCP run setup:alpine-python
 
 The setup command prints the image path. In the shell that will run the checks or Git pushes, set `UNKERNEL_DATA_DISK` to that path and `LADYBIRD_MCP_URL` and `LADYBIRD_MCP_TOKEN` to the local browser's endpoint and token. Set `LADYBIRD_MCP_SESSION_ID` only if the browser connection uses a session. The worker requires HTTP on `127.0.0.1`, disables downloads and leaves the optional host directory mount unset. [Unkernel setup](../UnkernelSandboxMCP/README.md)
 
-## Enable a check in a Git repository
+## Enable checks in a Git repository
 
 Commit `.ladybird/workflows.json` with a `version` of 1, a relative JSON `manifest` path and a list of required nonempty string fields. This example validates an app manifest.
 
@@ -24,6 +24,12 @@ Commit `.ladybird/workflows.json` with a `version` of 1, a relative JSON `manife
   "required": ["name", "version"]
 }
 ```
+
+Set `"reconciliation": true` in that workflow to add the Reconciliation App loopback test. Set `LADYBIRD_LOCAL_ACTIONS_BINARY` to the absolute path of a local Ladybird executable with Artifact Bus support. The test opens temporary Ladybird profiles and serves the two committed synthetic fixtures at `Examples/ReconciliationApp/tests/fixtures/pedidos.csv` and `pagos.csv` on `127.0.0.1`. It expects the five known reconciliation outcomes in those fixtures. The test uses the application and test harness from the trusted checkout that installed Local Actions.
+
+Both checks must pass for an opted-in commit. Local Actions saves the combined JSON at `results/<sha>/<run-id>.json` under its directory in Git metadata. The result includes the exact pushed SHA, the workflow and checker revisions, both CSV paths and SHA-256 hashes, and the verified report and its provenance. The JSON stays available after the temporary browser profiles close.
+
+Browser startup and connection errors allow a retry for the same SHA on the next push. A failed assertion records a failed check for that SHA and checker revision.
 
 Install the hooks from a trusted Ladybird checkout.
 
@@ -51,3 +57,5 @@ python3 -B Tools/LocalActions/test_offline.py \
   --output /tmp/local-actions-evidence \
   --require-offline
 ```
+
+Run `test_reconciliation.py` with the same `--ladybird`, `--disk`, and `--output` arguments to check both workflow stages against a temporary bare remote. It saves the JSON for a browser startup error, an accepted retry of the same SHA, and a push rejected by reconciliation.

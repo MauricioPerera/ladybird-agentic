@@ -37,14 +37,14 @@ function readInput(value) {
         Buffer.from(value.text).toString("utf8") === value.text;
 }
 
-export async function startServer({ artifactBus } = {}) {
+export async function startServer({ artifactBus, signal } = {}) {
     if (artifactBus) {
         artifactBus = { ...artifactBus, url: validateLadybirdMcpUrl(artifactBus.url) };
         if (!artifactBus.token?.trim())
             throw new Error("Configura LADYBIRD_MCP_TOKEN para conectar al bus de artefactos.");
     }
     const prefix = "/" + randomBytes(24).toString("hex") + "/";
-    const browser = artifactBus && connectSourceBrowser(artifactBus);
+    const browser = artifactBus && connectSourceBrowser(artifactBus, { signal });
     const runs = new Map();
     let active = false;
     let origin;
@@ -52,7 +52,7 @@ export async function startServer({ artifactBus } = {}) {
     async function reconcileRun(run, orders, payments, plan) {
         const downloads = plan ? await captureDownloads(browser, plan) : null;
         run.phase = "reconciling";
-        const report = await reconcile(...(downloads ?? [orders, payments]), artifactBus);
+        const report = await reconcile(...(downloads ?? [orders, payments]), artifactBus, { signal });
         if (downloads) {
             for (let index = 0; index < downloads.length; index++)
                 report.inputs[index].download_id = downloads[index].download_id;

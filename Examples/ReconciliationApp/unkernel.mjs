@@ -19,7 +19,8 @@ function knownLineage(lineage, runId, expectedInputs) {
             actual.inline_path === expected.inline_path && actual.sha256 === expected.sha256).length === 1);
 }
 
-export async function reconcile(orders, payments, artifactBus) {
+export async function reconcile(orders, payments, artifactBus, { signal } = {}) {
+    signal?.throwIfAborted();
     const fromBus = Boolean(orders.artifact_id);
     const env = { ...process.env, UNKERNEL_DISTRO: "base", UNKERNEL_ALLOW_DISTRO_DOWNLOAD: "0" };
     delete env.UNKERNEL_INPUT_DIR;
@@ -31,7 +32,7 @@ export async function reconcile(orders, payments, artifactBus) {
         env.LADYBIRD_MCP_SESSION_ID = artifactBus.sessionId || "";
     }
     const child = spawn(process.execPath, ["--experimental-wasm-jspi", entry], {
-        env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
+        env, signal, stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
     });
     let spawnError;
     child.on("error", error => { spawnError = error; });
@@ -45,6 +46,7 @@ export async function reconcile(orders, payments, artifactBus) {
         const requestId = ++id;
         child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, method, params }) + "\n");
         const { value, done } = await lines.next();
+        signal?.throwIfAborted();
         if (done)
             throw new Error(spawnError ? "No se pudo iniciar Unkernel MCP." : "Unkernel MCP terminó antes de responder.");
         const response = JSON.parse(value);

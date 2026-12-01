@@ -8,18 +8,20 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-export async function eventually(check, label) {
+export async function eventually(check, label, { signal } = {}) {
     const deadline = Date.now() + 20000;
     while (Date.now() < deadline) {
+        signal?.throwIfAborted();
         const result = await check();
         if (result)
             return result;
-        await delay(150);
+        await delay(150, undefined, { signal });
     }
     throw new Error("Se agotó la espera de " + label);
 }
 
-export async function startBrowser(binary, url, { app = false } = {}) {
+export async function startBrowser(binary, url, { app = false, signal } = {}) {
+    signal?.throwIfAborted();
     const listener = createServer();
     listener.listen(0, "127.0.0.1");
     await once(listener, "listening");
@@ -50,20 +52,23 @@ export async function startBrowser(binary, url, { app = false } = {}) {
     }
 
     async function rpc(method, params, notification = false) {
+        const timeout = AbortSignal.timeout(12000);
         const response = await fetch(endpoint + "/mcp", {
-            method: "POST",
+            method: "POST", redirect: "error",
             headers: { ...auth(), "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
             body: JSON.stringify({ jsonrpc: "2.0", ...(notification ? {} : { id: ++sequence }), method, params }),
-            signal: AbortSignal.timeout(12000),
+            signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
-        assert.equal(response.ok, true, "HTTP del MCP del navegador " + response.status);
+        if (!response.ok)
+            throw new Error("HTTP del MCP del navegador " + response.status);
         sessionId = response.headers.get("Mcp-Session-Id") || sessionId;
         const text = await response.text();
         if (notification && !text.trim())
             return;
         const line = text.split("\n").find(line => line.startsWith("data:"));
         const message = JSON.parse(line ? line.slice(5) : text);
-        assert.equal(message.error, undefined, method);
+        if (message.error !== undefined)
+            throw new Error("El MCP de Ladybird rechazó " + method);
         return message.result;
     }
 
@@ -99,22 +104,22 @@ export async function startBrowser(binary, url, { app = false } = {}) {
                     return null;
                 throw error;
             }
-        }, "MCP de Ladybird");
+        }, "MCP de Ladybird", { signal });
         await rpc("notifications/initialized", {}, true);
         const tab = await eventually(async () => {
             const { tabs } = await tool("list_tabs");
             return tabs.find(tab => tab.url === url);
-        }, "pestaña de prueba");
+        }, "pestaña de prueba", { signal });
         const tab_id = tab.tab_id ?? tab.id;
         return {
             tool, tab_id, close,
             evaluate: async script => (await tool("eval_js", { tab_id, script })).value,
             page: (name, args = {}) => tool("call_page_tool", { tab_id, name, arguments: args }),
             artifactBus: { url: endpoint, token, sessionId },
-            getArtifact: id => fetch(endpoint + "/mcp/artifacts/" + encodeURIComponent(id), { headers: auth() }),
+            getArtifact: id => fetch(endpoint + "/mcp/artifacts/" + encodeURIComponent(id), { headers: auth(), signal, redirect: "error" }),
         };
     } catch (error) {
         await close();
-        throw error;
+        throw new Error("No se pudo iniciar el navegador de prueba: " + error.message, { cause: error });
     }
 }
