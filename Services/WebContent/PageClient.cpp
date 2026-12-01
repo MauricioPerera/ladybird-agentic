@@ -2610,21 +2610,28 @@ void PageClient::page_did_block_resource(URL::URL const& url, StringView kind)
     client().async_did_block_resource(id(), url, MUST(String::from_utf8(kind)));
 }
 
-void PageClient::page_did_start_network_request(u64 request_id, URL::URL const& url, ByteString const& method, Vector<HTTP::Header> const& request_headers, ReadonlyBytes request_body, Optional<String> initiator_type, String const& referrer_policy, bool is_navigation_request, Web::Fetch::Infrastructure::Request::Priority priority)
+void PageClient::page_did_start_network_request(u64 request_id, u64 transport_epoch, URL::URL const& url, ByteString const& method, Vector<HTTP::Header> const& request_headers, ReadonlyBytes request_body, Optional<String> initiator_type, Optional<URL::Origin> initiator_origin, Optional<Web::HTML::EnvironmentId> initiator_environment_id, Optional<Web::HTML::CrossProcessId> initiator_top_level_document_id, String const& referrer_policy, bool is_navigation_request, Web::Fetch::Infrastructure::Request::Priority priority)
 {
-    client().async_did_start_network_request(m_id, request_id, url, method, request_headers, request_body, move(initiator_type), referrer_policy, is_navigation_request, priority);
+    client().async_did_start_network_request(m_id, request_id, transport_epoch, url, method, request_headers, request_body, move(initiator_type), move(initiator_origin), move(initiator_environment_id), move(initiator_top_level_document_id), referrer_policy, is_navigation_request, priority);
 }
 
-void PageClient::page_did_receive_network_response_headers(u64 request_id, u32 status_code, Optional<String> reason_phrase, Vector<HTTP::Header> const& response_headers, Requests::CacheState cache_state)
+void PageClient::page_did_receive_network_response_headers(u64 request_id, u64 transport_epoch, u32 status_code, Optional<String> reason_phrase, Vector<HTTP::Header> const& response_headers, Requests::CacheState cache_state)
 {
-    client().async_did_receive_network_response_headers(m_id, request_id, status_code, move(reason_phrase), response_headers, cache_state);
+    client().async_did_receive_network_response_headers(m_id, request_id, transport_epoch, status_code, move(reason_phrase), response_headers, cache_state);
 }
 
-void PageClient::page_did_receive_network_response_body(u64 request_id, ReadonlyBytes data)
+void PageClient::page_did_receive_network_response_body(u64 request_id, u64 transport_epoch, ReadonlyBytes data)
 {
     if (!has_devtools_client())
         return;
-    client().async_did_receive_network_response_body(m_id, request_id, data);
+    client().async_did_receive_network_response_body(m_id, request_id, transport_epoch, data);
+}
+
+void PageClient::page_did_complete_network_response_body(u64 request_id, u64 transport_epoch)
+{
+    if (!has_devtools_client())
+        return;
+    client().async_did_complete_network_response_body(m_id, request_id, transport_epoch);
 }
 
 void PageClient::set_has_devtools_client(bool has_devtools_client)
@@ -2698,9 +2705,9 @@ void PageClient::for_each_devtools_console_client(Function<void(DevToolsConsoleC
     }
 }
 
-void PageClient::page_did_finish_network_request(u64 request_id, u64 body_size, Requests::RequestTimingInfo const& timing_info, Optional<Requests::NetworkError> const& network_error)
+void PageClient::page_did_finish_network_request(u64 request_id, u64 transport_epoch, u64 body_size, Requests::RequestTimingInfo const& timing_info, Optional<Requests::NetworkError> const& network_error)
 {
-    client().async_did_finish_network_request(m_id, request_id, body_size, timing_info, network_error);
+    client().async_did_finish_network_request(m_id, request_id, transport_epoch, body_size, timing_info, network_error);
 }
 
 void PageClient::initialize_js_console(Web::DOM::Document& document)

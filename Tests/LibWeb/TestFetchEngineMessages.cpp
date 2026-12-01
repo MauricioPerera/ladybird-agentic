@@ -144,12 +144,16 @@ TEST_CASE(events_round_trip_their_payloads)
     events.append(Event::RequestBodySentFromSource {});
     events.append(Event::NetworkActivity {
         .request_id = RequestId(8),
+        .transport_epoch = TransportEpoch(13),
         .activity = Event::NetworkActivity::RequestStarted {
             .url = URL::Parser::basic_parse("https://example.com/upload"sv).release_value(),
             .method = "POST",
             .headers = { { "Accept"sv, "*/*"sv } },
             .body = Core::ImmutableBytes::adopt(MUST(ByteBuffer::copy("request"sv.bytes()))),
             .initiator_type = "fetch"_string,
+            .initiator_origin = URL::Parser::basic_parse("https://example.com/"sv).value().origin(),
+            .initiator_environment_id = Web::HTML::EnvironmentId::generate(),
+            .initiator_top_level_document_id = Web::HTML::CrossProcessId { 9, 4 },
             .referrer_policy = Web::ReferrerPolicy::ReferrerPolicy::NoReferrer,
             .is_navigation_request = true,
             .priority = Web::Fetch::Infrastructure::RequestPriority::High,
@@ -157,6 +161,7 @@ TEST_CASE(events_round_trip_their_payloads)
     });
     events.append(Event::NetworkActivity {
         .request_id = RequestId(9),
+        .transport_epoch = TransportEpoch(13),
         .activity = Event::NetworkActivity::ResponseHeaders {
             .status_code = 203,
             .reason_phrase = "Non-Authoritative"_string,
@@ -166,10 +171,17 @@ TEST_CASE(events_round_trip_their_payloads)
     });
     events.append(Event::NetworkActivity {
         .request_id = RequestId(10),
+        .transport_epoch = TransportEpoch(13),
         .activity = Event::NetworkActivity::ResponseBodyBytes { Core::ImmutableBytes::adopt(MUST(ByteBuffer::copy("response"sv.bytes()))) },
     });
     events.append(Event::NetworkActivity {
         .request_id = RequestId(11),
+        .transport_epoch = TransportEpoch(13),
+        .activity = Event::NetworkActivity::ResponseBodyCompleted {},
+    });
+    events.append(Event::NetworkActivity {
+        .request_id = RequestId(12),
+        .transport_epoch = TransportEpoch(13),
         .activity = Event::NetworkActivity::RequestFinished {
             .total_size = 8,
             .timing_info = { .request_start_microseconds = 40, .encoded_body_size = 8 },
@@ -234,6 +246,9 @@ TEST_CASE(events_round_trip_their_payloads)
                         EXPECT_EQ(started.headers[0].value, "*/*"sv);
                         EXPECT_EQ(started.body.bytes(), "request"sv.bytes());
                         EXPECT_EQ(started.initiator_type, "fetch"sv);
+                        EXPECT_EQ(started.initiator_origin->serialize(), "https://example.com"sv);
+                        EXPECT(started.initiator_environment_id.has_value());
+                        EXPECT_EQ(started.initiator_top_level_document_id, (Web::HTML::CrossProcessId { 9, 4 }));
                         EXPECT_EQ(started.referrer_policy, Web::ReferrerPolicy::ReferrerPolicy::NoReferrer);
                         EXPECT(started.is_navigation_request);
                         EXPECT_EQ(started.priority, Web::Fetch::Infrastructure::RequestPriority::High);
@@ -248,17 +263,19 @@ TEST_CASE(events_round_trip_their_payloads)
                     [&](Event::NetworkActivity::ResponseBodyBytes const& body_bytes) {
                         EXPECT_EQ(body_bytes.bytes.bytes(), "response"sv.bytes());
                     },
+                    [&](Event::NetworkActivity::ResponseBodyCompleted const&) { },
                     [&](Event::NetworkActivity::RequestFinished const& finished) {
                         EXPECT_EQ(finished.total_size, 8u);
                         EXPECT_EQ(finished.timing_info.request_start_microseconds, 40);
                         EXPECT_EQ(finished.timing_info.encoded_body_size, 8);
                         EXPECT(finished.network_error == Requests::NetworkError::IncompleteContent);
                     });
+                EXPECT_EQ(network_activity.transport_epoch, TransportEpoch(13));
                 seen_network_request_ids.append(network_activity.request_id.value());
             });
     }
     EXPECT_EQ(seen_ids, (Vector<u64> { 1, 2, 3, 4, 5, 6 }));
     EXPECT(seen_network_phases);
     EXPECT_EQ(seen_request_body_events, (Vector<StringView> { "progress"sv, "end of body"sv, "read stream"sv, "sent from source"sv }));
-    EXPECT_EQ(seen_network_request_ids, (Vector<u64> { 8, 9, 10, 11 }));
+    EXPECT_EQ(seen_network_request_ids, (Vector<u64> { 8, 9, 10, 11, 12 }));
 }

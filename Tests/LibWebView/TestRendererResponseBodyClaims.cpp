@@ -5,6 +5,7 @@
  */
 
 #include "HeadlessTest.h"
+#include <AK/JsonObject.h>
 #include <AK/LexicalPath.h>
 #include <AK/Random.h>
 #include <LibCore/Environment.h>
@@ -62,9 +63,9 @@ public:
 
 class TestFixture {
 public:
-    TestFixture()
+    explicit TestFixture(ReadonlySpan<StringView> extra_arguments = {})
         : m_environment("TestRendererResponseBodyClaims"sv)
-        , m_application(MUST(m_environment.create_application<TestApplication>()))
+        , m_application(MUST(m_environment.create_application<TestApplication>(extra_arguments)))
         , m_theme(MUST(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string())))
     {
     }
@@ -79,6 +80,124 @@ private:
     NonnullOwnPtr<TestApplication> m_application;
     Core::AnonymousBuffer m_theme;
 };
+
+class MCPNetworkCaptureServer {
+public:
+    MCPNetworkCaptureServer()
+    {
+        m_server = MUST(Core::TCPServer::try_create());
+        MUST(m_server->listen(IPv4Address { 127, 0, 0, 1 }, 0));
+        m_server->on_ready_to_accept = [this] {
+            auto socket = MUST(m_server->accept());
+            MUST(socket->set_blocking(false));
+            m_connections.append(make<Connection>(move(socket)));
+            auto& connection = *m_connections.last();
+            connection.socket->on_ready_to_read = [this, &connection] { read_from(connection); };
+        };
+    }
+
+    URL::URL url(StringView path) const
+    {
+        return URL::Parser::basic_parse(ByteString::formatted("http://127.0.0.1:{}{}", *m_server->local_port(), path)).release_value();
+    }
+
+    bool inactive_response_started() const { return m_inactive_connection != nullptr; }
+
+    void finish_inactive_response()
+    {
+        VERIFY(m_inactive_connection);
+        auto rest = inactive_body.substring_view(1);
+        (void)m_inactive_connection->socket->write_until_depleted(rest.bytes());
+        m_inactive_connection->socket->close();
+        m_inactive_connection = nullptr;
+    }
+
+    static constexpr auto allowed_body = "eligible final fixture"sv;
+    static constexpr auto integrity_body = "integrity rejected fixture"sv;
+    static constexpr auto inactive_body = "inactive document fixture"sv;
+
+private:
+    struct Connection {
+        AK_ALLOC_WITH_KMALLOC;
+
+        NonnullOwnPtr<Core::TCPSocket> socket;
+        ByteBuffer data;
+    };
+
+    void send_response(Connection& connection, StringView content_type, StringView body)
+    {
+        auto response = ByteString::formatted("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}", content_type, body.length(), body);
+        MUST(connection.socket->write_until_depleted(response.bytes()));
+        connection.socket->close();
+    }
+
+    void read_from(Connection& connection)
+    {
+        auto buffer = MUST(ByteBuffer::create_uninitialized(16 * KiB));
+        auto received = connection.socket->read_some(buffer);
+        if (received.is_error() || received.value().is_empty()) {
+            connection.socket->on_ready_to_read = nullptr;
+            return;
+        }
+        connection.data.append(received.value());
+        auto request = StringView { connection.data.bytes() };
+        if (!request.contains("\r\n\r\n"sv))
+            return;
+
+        connection.socket->on_ready_to_read = nullptr;
+        auto path = request.split_view("\r\n"sv)[0].split_view(' ')[1];
+        if (path == "/allowed"sv) {
+            send_response(connection, "text/plain"sv, allowed_body);
+        } else if (path == "/integrity"sv) {
+            send_response(connection, "text/plain"sv, integrity_body);
+        } else if (path == "/inactive"sv) {
+            auto headers = ByteString::formatted("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}", inactive_body.length(), inactive_body.substring_view(0, 1));
+            MUST(connection.socket->write_until_depleted(headers.bytes()));
+            m_inactive_connection = &connection;
+        } else {
+            auto page = path == "/replacement"sv
+                ? "<!doctype html><title>replacement</title>"sv
+                : "<!doctype html><title>ready</title>"sv;
+            send_response(connection, "text/html"sv, page);
+        }
+    }
+
+    RefPtr<Core::TCPServer> m_server;
+    Vector<NonnullOwnPtr<Connection>> m_connections;
+    Connection* m_inactive_connection { nullptr };
+};
+
+MCP::ToolCallResult capture_network_response(TestApplication& application, WebView::HeadlessWebView const& view, StringView url_contains)
+{
+    Optional<MCP::ToolCallResult> result;
+    application.capture_network_response(view.view_id(), {}, String::from_utf8_without_validation(url_contains.bytes()), "GET"_string, {}, true, [&](MCP::ToolCallResult completed) {
+        result = move(completed);
+    });
+    VERIFY(result.has_value());
+    return result.release_value();
+}
+
+bool buffered_network_response_has_body(TestApplication& application, WebView::HeadlessWebView const& view, StringView url_contains)
+{
+    Optional<MCP::ToolCallResult> result;
+    application.get_network_requests(view.view_id(), 128, false, false, [&](MCP::ToolCallResult completed) {
+        result = move(completed);
+    });
+    VERIFY(result.has_value());
+    if (result->is_error)
+        return false;
+
+    auto payload = MUST(JsonValue::from_string(result->text)).as_object();
+    auto requests = payload.get_array("requests"sv);
+    VERIFY(requests);
+    for (auto const& request : *requests) {
+        auto const& request_object = request.as_object();
+        if (request_object.get_string("url"sv).value_or({}).contains(url_contains)
+            && request_object.get_bool("has_body"sv).value_or(false))
+            return true;
+    }
+    return false;
+}
 
 // Sends every connection a response up to the given length of its body. The request stays in flight, and leased, until
 // the test sends the rest. RequestServer passes on a response's headers once its body starts.
@@ -870,4 +989,50 @@ TEST_CASE(download_from_a_replaced_connection_that_is_still_open)
         EXPECT_EQ(StringView { contents }, s_response_body);
         EXPECT(host_client->is_open());
     }
+}
+
+// MCP publishes only a final Fetch body that remains associated with the initiating active document. Integrity
+// rejection and replacement of that document leave no capturable response, even though transport bytes arrived.
+TEST_CASE(mcp_network_capture_requires_final_active_document_fetch_response)
+{
+    Array arguments { "--mcp-allow-private-network"sv };
+    TestFixture fixture { arguments };
+    MCPNetworkCaptureServer server;
+    auto view = fixture.create_view();
+
+    load_page(*view, server.url("/page"sv));
+    view->set_mcp_access_mode(WebView::MCPAccessMode::SameOrigin);
+    view->did_connect_devtools_client();
+
+    view->run_javascript("fetch('/allowed').then(response => response.text()).then(text => document.title = text)"_string);
+    Core::EventLoop::current().spin_until([&] { return view->title() == MCPNetworkCaptureServer::allowed_body; });
+
+    // A fragment navigation retains the active Document and therefore the completed Fetch remains eligible.
+    view->run_javascript("location.hash = 'same-document'"_string);
+    Core::EventLoop::current().spin_until([&] { return view->url().fragment() == "same-document"sv; });
+    auto allowed = capture_network_response(fixture.application(), *view, "/allowed"sv);
+    EXPECT(!allowed.is_error);
+    auto allowed_metadata = MUST(JsonValue::from_string(allowed.text)).as_object();
+    auto allowed_artifact_id = allowed_metadata.get_string("artifact_id"sv);
+    VERIFY(allowed_artifact_id.has_value());
+    auto allowed_artifact = fixture.application().read_tab_artifact(*allowed_artifact_id);
+    EXPECT_EQ(allowed_artifact.http_status, 200u);
+    VERIFY(allowed_artifact.payload.has_value());
+    EXPECT_EQ(StringView { allowed_artifact.payload->bytes }, MCPNetworkCaptureServer::allowed_body);
+
+    view->run_javascript(R"js(
+        fetch('/integrity', { integrity: 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' })
+            .then(() => document.title = 'integrity unexpectedly accepted')
+            .catch(() => document.title = 'integrity rejected');
+    )js"_string);
+    Core::EventLoop::current().spin_until([&] { return view->title() == "integrity rejected"sv; });
+    EXPECT(capture_network_response(fixture.application(), *view, "/integrity"sv).is_error);
+
+    view->run_javascript("fetch('/inactive').then(response => response.text()).then(text => document.title = text)"_string);
+    Core::EventLoop::current().spin_until([&] { return server.inactive_response_started(); });
+    Core::EventLoop::current().spin_until([&] { return buffered_network_response_has_body(fixture.application(), *view, "/inactive"sv); });
+    load_page(*view, server.url("/replacement"sv));
+    server.finish_inactive_response();
+    Core::EventLoop::current().spin_until([&] { return view->title() == "replacement"sv; });
+    EXPECT(capture_network_response(fixture.application(), *view, "/inactive"sv).is_error);
 }
