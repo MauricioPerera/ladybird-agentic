@@ -226,6 +226,7 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
     active->expected_origin = move(initial_origin);
     active->allowed_origins = move(request.allowed_origins);
     active->download_container_scope = move(download_container_scope);
+    active->app_service_id = move(request.app_service_id);
     active->allow_eval = request.allow_eval;
     active->require_mcp_permission = request.require_mcp_permission;
     active->opened_tab = opened_tab;
@@ -384,6 +385,26 @@ void FlowRunner::run_next_step(String const& run_id)
             fail_run(run_id, "Service flow blocked: tab navigated outside allowed service origins"_string);
             return;
         }
+    }
+    run.app_service_document_id.clear();
+    run.app_service_origin.clear();
+    run.app_service_container.clear();
+    if (run.app_service_id.has_value() && step.action != FlowStep::Action::Open && step.action != FlowStep::Action::Sleep) {
+        if (!view->has_traversable()) {
+            fail_run(run_id, "Service flow blocked: tab document is unavailable"_string);
+            return;
+        }
+        auto expected_document_id = view->traversable().active_document().id();
+        auto expected_origin = view->url().origin().is_opaque() ? String {} : view->url().origin().serialize();
+        auto expected_container = view->container_id();
+        auto capability = step.action == FlowStep::Action::Eval ? AppServiceAutomationCapability::FlowEval : AppServiceAutomationCapability::Flows;
+        if (auto error = m_application.app_service_automation_authorization_error(*run.app_service_id, capability, run.tab_id, expected_document_id, expected_origin, expected_container); error.has_value()) {
+            fail_run(run_id, *error);
+            return;
+        }
+        run.app_service_document_id = expected_document_id;
+        run.app_service_origin = move(expected_origin);
+        run.app_service_container = move(expected_container);
     }
     auto const timeout_ms = step.timeout_ms.value_or(run.flow.default_timeout_ms);
     run.step_started_at = MonotonicTime::now();
@@ -779,7 +800,7 @@ void FlowRunner::run_next_step(String const& run_id)
         payload.set("args"sv, move(args));
         payload.set("expected_document_id"sv, move(expected_document_id));
 
-        auto run_eval = [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id = run.tab_id, require_mcp = run.require_mcp_permission, payload = move(payload)]() mutable {
+        auto run_eval = [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id = run.tab_id, require_mcp = run.require_mcp_permission, payload = move(payload), app_service_id = run.app_service_id, expected_document_id = run.app_service_document_id, expected_origin = run.app_service_origin, expected_container = run.app_service_container, app_service_capability = run.app_service_id.has_value() ? Optional<AppServiceAutomationCapability> { AppServiceAutomationCapability::FlowEval } : Optional<AppServiceAutomationCapability> {}]() mutable {
             if (!weak_self)
                 return;
             weak_self->m_application.enqueue_automation_webdriver_command(tab_id, "execute_script"_string, move(payload), {}, require_mcp, [weak_self, run_id, idx](Web::WebDriver::Response response) {
@@ -790,7 +811,7 @@ void FlowRunner::run_next_step(String const& run_id)
                     return;
                 }
                 weak_self->complete_current_step(run_id, idx, response.value());
-            });
+            }, {}, move(app_service_id), expected_document_id, move(expected_origin), move(expected_container), app_service_capability);
         };
         if (run.require_mcp_permission) {
             auto origin_label = view->url().origin().is_opaque() ? view->url().to_string() : view->url().origin().serialize();
@@ -853,7 +874,7 @@ void FlowRunner::run_next_step(String const& run_id)
             }
             auto path_str = String::from_utf8_without_validation(full_path.bytes());
             weak_self->complete_current_step(run_id, idx, JsonValue { path_str }, path_str);
-        });
+        }, {}, run.app_service_id, run.app_service_document_id, run.app_service_origin, run.app_service_container, run.app_service_id.has_value() ? Optional<AppServiceAutomationCapability> { AppServiceAutomationCapability::Flows } : Optional<AppServiceAutomationCapability> {});
         return;
     }
 
@@ -1400,7 +1421,7 @@ void FlowRunner::execute_upload_step_attempt(String const& run_id, size_t step_i
                 output.set("file_count"sv, static_cast<u64>(file_count));
                 output.set("paths"sv, move(paths_array));
                 weak_self->complete_current_step(run_id, step_index, JsonValue { move(output) });
-            }, move(approved_files));
+            }, move(approved_files), run.app_service_id, run.app_service_document_id, run.app_service_origin, run.app_service_container, run.app_service_id.has_value() ? Optional<AppServiceAutomationCapability> { AppServiceAutomationCapability::Flows } : Optional<AppServiceAutomationCapability> {});
             return;
         }
 
@@ -1417,7 +1438,7 @@ void FlowRunner::execute_upload_step_attempt(String const& run_id, size_t step_i
                 weak_self->execute_upload_step_attempt(run_id, step_index, move(script), move(validated_paths), move(approved_files), timeout_ms);
         });
         run.step_timer->start();
-    });
+    }, {}, run.app_service_id, run.app_service_document_id, run.app_service_origin, run.app_service_container, run.app_service_id.has_value() ? Optional<AppServiceAutomationCapability> { AppServiceAutomationCapability::Flows } : Optional<AppServiceAutomationCapability> {});
 }
 
 void FlowRunner::execute_locator_step_attempt(String const& run_id, size_t step_index, String script, u32 timeout_ms)
@@ -1476,7 +1497,7 @@ void FlowRunner::execute_locator_step_attempt(String const& run_id, size_t step_
                 weak_self->execute_locator_step_attempt(run_id, step_index, move(script), timeout_ms);
         });
         run.step_timer->start();
-    });
+    }, {}, run.app_service_id, run.app_service_document_id, run.app_service_origin, run.app_service_container, run.app_service_id.has_value() ? Optional<AppServiceAutomationCapability> { AppServiceAutomationCapability::Flows } : Optional<AppServiceAutomationCapability> {});
 }
 
 void FlowRunner::poll_assert_url(String const& run_id, size_t step_index, Optional<String> contains, Optional<String> equals, u32 timeout_ms)
