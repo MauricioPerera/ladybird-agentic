@@ -1253,6 +1253,23 @@ void ViewImplementation::did_finish_history_traversal(Web::HTML::CrossProcessId 
     dump_session_history("webcontent-history-traversal-complete"sv);
 }
 
+Optional<ViewImplementation::SessionHistoryTraversalItem> ViewImplementation::history_traversal_target(int delta) const
+{
+    VERIFY(delta == -1 || delta == 1);
+
+    auto const& session_history = traversable().session_history();
+    auto used_steps = session_history.used_steps();
+    auto target_step_index = static_cast<i64>(traversable().effective_current_session_history_step_index()) + delta;
+    if (target_step_index < 0 || static_cast<size_t>(target_step_index) >= used_steps.size())
+        return {};
+
+    auto target_step = used_steps[static_cast<size_t>(target_step_index)];
+    auto const* target_entry = session_history.top_level_entry_for_step(target_step);
+    if (!target_entry)
+        return {};
+    return SessionHistoryTraversalItem { target_step, target_entry->url };
+}
+
 Vector<ViewImplementation::SessionHistoryTraversalItem> ViewImplementation::session_history_traversal_items(int direction) const
 {
     VERIFY(direction == -1 || direction == 1);

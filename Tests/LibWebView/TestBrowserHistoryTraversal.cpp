@@ -170,6 +170,11 @@ TEST_CASE(browser_history_traversal)
     VERIFY(back_menu_items[0].step == 2);
     VERIFY(back_menu_items[1].step == 1);
     VERIFY(back_menu_items[2].step == 0);
+    auto back_target = view->history_traversal_target(-1);
+    VERIFY(back_target.has_value());
+    VERIFY(back_target->step == back_menu_items[0].step);
+    VERIFY(back_target->url == url_c);
+    VERIFY(!view->history_traversal_target(1).has_value());
 
     view->traverse_the_history_by_delta(-1);
     wait_until_at(url_c);

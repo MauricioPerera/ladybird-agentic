@@ -5705,14 +5705,20 @@ static void run_mcp_egress_gated_mutation(
     });
 }
 
+static ErrorOr<void> validate_mcp_navigation_target(URL::URL const& url)
+{
+    if (url.scheme() == "http"sv || url.scheme() == "https"sv || url == URL::about_blank())
+        return {};
+    return Error::from_string_literal("Only http:, https:, and about:blank URLs are allowed");
+}
+
 static ErrorOr<URL::URL> validate_mcp_url(StringView raw_url)
 {
     auto parsed = URL::Parser::basic_parse(raw_url);
     if (!parsed.has_value())
         return Error::from_string_literal("Invalid URL");
-    if (parsed->scheme() == "http"sv || parsed->scheme() == "https"sv || *parsed == URL::about_blank())
-        return parsed.release_value();
-    return Error::from_string_literal("Only http:, https:, and about:blank URLs are allowed");
+    TRY(validate_mcp_navigation_target(*parsed));
+    return parsed.release_value();
 }
 
 static StringView mcp_access_mode_name(MCPAccessMode mode)
@@ -6476,6 +6482,117 @@ Optional<String> Application::check_mcp_mutation_allowed(u64 tab_id, StringView 
         }
     }
     return {};
+}
+
+void Application::authorize_mcp_navigation(u64 tab_id, String action_description, URL::URL target_url, Function<void(Optional<String>, bool)> on_complete)
+{
+    if (auto target_check = validate_mcp_navigation_target(target_url); target_check.is_error()) {
+        on_complete(MUST(String::formatted("{}", target_check.error())), false);
+        return;
+    }
+    if (auto policy_check = mcp_validate_url_against_policy(target_url, mcp_security_policy()); policy_check.is_error()) {
+        on_complete(MUST(String::formatted("{}", policy_check.error())), false);
+        return;
+    }
+    if (auto err = check_mcp_mutation_allowed(tab_id, action_description, target_url); err.has_value()) {
+        on_complete(*err, false);
+        return;
+    }
+
+    auto view = find_allowed_mcp_view(tab_id);
+    if (!view.has_value()) {
+        on_complete(String::from_utf8_without_validation(mcp_denied_message.bytes()), false);
+        return;
+    }
+
+    bool needs_egress_approval = mcp_egress_requires_approval(target_url, view->url());
+    bool needs_cross_origin_approval = !needs_egress_approval
+        && !is_agent_isolated_container_id(view->container_id())
+        && view->url().scheme().is_one_of("http"sv, "https"sv)
+        && target_url.scheme().is_one_of("http"sv, "https"sv)
+        && !target_url.origin().is_same_origin(view->url().origin())
+        && !m_mcp_egress_allowed_origins.contains(target_url.origin().serialize());
+    if (!needs_egress_approval && !needs_cross_origin_approval) {
+        on_complete({}, false);
+        return;
+    }
+
+    auto destination_origin = target_url.origin().serialize();
+    auto expected_origin = view->url().origin().is_opaque() ? String {} : view->url().origin().serialize();
+    auto kind = needs_egress_approval ? "egress_navigation"_string : "cross_origin_navigation"_string;
+    auto summary = needs_egress_approval
+        ? MUST(String::formatted("Navigate to {} (egress guard active)", destination_origin))
+        : MUST(String::formatted("Cross-origin navigate on '{}' tab to {}", view->container_id(), destination_origin));
+    auto details = MUST(String::formatted("Tab ID: {}\nCurrent URL: {}\nDestination URL: {}", tab_id, view->url().to_string(), target_url.to_string()));
+    request_mcp_user_approval(tab_id, move(kind), move(summary), move(details), [this, tab_id, expected_origin = move(expected_origin), action_description = move(action_description), target_url = move(target_url), on_complete = move(on_complete)](bool approved) mutable {
+        if (!approved) {
+            on_complete("Cross-origin navigation rejected by user (egress guard / container isolation)"_string, false);
+            return;
+        }
+        if (auto err = check_mcp_mutation_allowed(tab_id, action_description, target_url); err.has_value()) {
+            on_complete(*err, false);
+            return;
+        }
+        auto current_view = find_allowed_mcp_view(tab_id);
+        if (!current_view.has_value()) {
+            on_complete(String::from_utf8_without_validation(mcp_denied_message.bytes()), false);
+            return;
+        }
+        auto current_origin = current_view->url().origin().is_opaque() ? String {} : current_view->url().origin().serialize();
+        if (current_origin != expected_origin) {
+            on_complete("Tab origin changed during navigation approval prompt (aborting for safety)"_string, false);
+            return;
+        }
+        on_complete({}, true);
+    });
+}
+
+void Application::traverse_mcp_history(u64 tab_id, int delta, String action_description, Function<void(Optional<String>)> on_complete)
+{
+    VERIFY(delta == -1 || delta == 1);
+
+    auto view = find_allowed_mcp_view(tab_id);
+    if (!view.has_value()) {
+        on_complete(String::from_utf8_without_validation(mcp_denied_message.bytes()));
+        return;
+    }
+    auto target = view->history_traversal_target(delta);
+    if (!target.has_value()) {
+        on_complete(MUST(String::formatted("History traversal blocked: no target entry is available to {}", action_description)));
+        return;
+    }
+
+    auto expected_target = target.release_value();
+    auto authorization_action = action_description;
+    auto authorization_target_url = expected_target.url;
+    authorize_mcp_navigation(tab_id, move(authorization_action), move(authorization_target_url), [this, tab_id, delta, action_description = move(action_description), expected_target = move(expected_target), on_complete = move(on_complete)](Optional<String> error, bool approve_target_origin) mutable {
+        if (error.has_value()) {
+            on_complete(error.release_value());
+            return;
+        }
+
+        auto current_view = find_allowed_mcp_view(tab_id);
+        if (!current_view.has_value()) {
+            on_complete(String::from_utf8_without_validation(mcp_denied_message.bytes()));
+            return;
+        }
+        auto current_target = current_view->history_traversal_target(delta);
+        if (!current_target.has_value()
+            || current_target->step != expected_target.step
+            || current_target->url != expected_target.url) {
+            on_complete("History traversal target changed during navigation authorization (aborting for safety)"_string);
+            return;
+        }
+        if (auto err = check_mcp_mutation_allowed(tab_id, action_description, current_target->url); err.has_value()) {
+            on_complete(*err);
+            return;
+        }
+
+        if (approve_target_origin)
+            approve_mcp_egress_origin(expected_target.url);
+        current_view->traverse_the_history_to_step(expected_target.step);
+        on_complete({});
+    });
 }
 
 void Application::request_mcp_user_approval(u64 tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback)
@@ -7896,14 +8013,6 @@ void Application::navigate_tab(u64 tab_id, String url, bool wait_for_load, MCP::
         return;
     }
     auto parsed_url = maybe_url.release_value();
-    if (auto policy_check = mcp_validate_url_against_policy(parsed_url, mcp_security_policy()); policy_check.is_error()) {
-        on_complete(mcp_error_result(policy_check.error().string_literal()));
-        return;
-    }
-    if (auto err = check_mcp_mutation_allowed(tab_id, "navigate tab"sv, parsed_url); err.has_value()) {
-        on_complete(mcp_error_result(*err));
-        return;
-    }
 
     auto perform_navigate = [this, tab_id, parsed_url, wait_for_load](MCP::OnToolCallComplete cb) mutable {
         if (auto err = check_mcp_mutation_allowed(tab_id, "navigate tab"sv, parsed_url); err.has_value()) {
@@ -7942,48 +8051,15 @@ void Application::navigate_tab(u64 tab_id, String url, bool wait_for_load, MCP::
         cb(mcp_ok_json(JsonValue { move(result) }));
     };
 
-    bool needs_egress_approval = mcp_egress_requires_approval(parsed_url, view->url());
-    bool needs_cross_origin_approval = !needs_egress_approval
-        && !is_agent_isolated_container_id(view->container_id())
-        && view->url().scheme().is_one_of("http"sv, "https"sv)
-        && parsed_url.scheme().is_one_of("http"sv, "https"sv)
-        && !parsed_url.origin().is_same_origin(view->url().origin())
-        && !m_mcp_egress_allowed_origins.contains(parsed_url.origin().serialize());
-
-    if (needs_egress_approval || needs_cross_origin_approval) {
-        auto dest_origin = parsed_url.origin().serialize();
-        auto expected_origin = view->url().origin().is_opaque() ? String {} : view->url().origin().serialize();
-        auto kind = needs_egress_approval ? "egress_navigation"_string : "cross_origin_navigation"_string;
-        auto summary = needs_egress_approval
-            ? MUST(String::formatted("Navigate to {} (egress guard active)", dest_origin))
-            : MUST(String::formatted("Cross-origin navigate on '{}' tab to {}", view->container_id(), dest_origin));
-        auto details = MUST(String::formatted("Tab ID: {}\nCurrent URL: {}\nDestination URL: {}", tab_id, view->url().to_string(), parsed_url.to_string()));
-        request_mcp_user_approval(tab_id, move(kind), move(summary), move(details), [this, tab_id, expected_origin = move(expected_origin), parsed_url, perform_navigate = move(perform_navigate), on_complete = move(on_complete)](bool approved) mutable {
-            if (!approved) {
-                on_complete(mcp_error_result("Cross-origin navigation rejected by user (egress guard / container isolation)"sv));
-                return;
-            }
-            if (auto err = check_mcp_mutation_allowed(tab_id, "navigate tab"sv, parsed_url); err.has_value()) {
-                on_complete(mcp_error_result(*err));
-                return;
-            }
-            auto cur_view = find_allowed_mcp_view(tab_id);
-            if (!cur_view.has_value()) {
-                on_complete(mcp_error_result(mcp_denied_message));
-                return;
-            }
-            auto cur_origin = cur_view->url().origin().is_opaque() ? String {} : cur_view->url().origin().serialize();
-            if (cur_origin != expected_origin) {
-                on_complete(mcp_error_result("Tab origin changed during navigation approval prompt (aborting for safety)"sv));
-                return;
-            }
+    authorize_mcp_navigation(tab_id, "navigate tab"_string, parsed_url, [this, parsed_url, perform_navigate = move(perform_navigate), on_complete = move(on_complete)](Optional<String> error, bool approve_target_origin) mutable {
+        if (error.has_value()) {
+            on_complete(mcp_error_result(*error));
+            return;
+        }
+        if (approve_target_origin)
             approve_mcp_egress_origin(parsed_url);
-            perform_navigate(move(on_complete));
-        });
-        return;
-    }
-
-    perform_navigate(move(on_complete));
+        perform_navigate(move(on_complete));
+    });
 }
 
 void Application::reload_tab(u64 tab_id, bool wait_for_load, MCP::OnToolCallComplete on_complete)
@@ -8013,40 +8089,30 @@ void Application::reload_tab(u64 tab_id, bool wait_for_load, MCP::OnToolCallComp
 
 void Application::go_back(u64 tab_id, MCP::OnToolCallComplete on_complete)
 {
-    if (auto err = check_mcp_mutation_allowed(tab_id, "navigate back"sv); err.has_value()) {
-        on_complete(mcp_error_result(*err));
-        return;
-    }
-    auto view = find_allowed_mcp_view(tab_id);
-    if (!view.has_value()) {
-        on_complete(mcp_error_result(mcp_denied_message));
-        return;
-    }
-
-    view->traverse_the_history_by_delta(-1);
-    JsonObject result;
-    result.set("ok"sv, true);
-    result.set("tab_id"sv, tab_id);
-    on_complete(mcp_ok_json(JsonValue { move(result) }));
+    traverse_mcp_history(tab_id, -1, "navigate back"_string, [tab_id, on_complete = move(on_complete)](Optional<String> error) mutable {
+        if (error.has_value()) {
+            on_complete(mcp_error_result(*error));
+            return;
+        }
+        JsonObject result;
+        result.set("ok"sv, true);
+        result.set("tab_id"sv, tab_id);
+        on_complete(mcp_ok_json(JsonValue { move(result) }));
+    });
 }
 
 void Application::go_forward(u64 tab_id, MCP::OnToolCallComplete on_complete)
 {
-    if (auto err = check_mcp_mutation_allowed(tab_id, "navigate forward"sv); err.has_value()) {
-        on_complete(mcp_error_result(*err));
-        return;
-    }
-    auto view = find_allowed_mcp_view(tab_id);
-    if (!view.has_value()) {
-        on_complete(mcp_error_result(mcp_denied_message));
-        return;
-    }
-
-    view->traverse_the_history_by_delta(1);
-    JsonObject result;
-    result.set("ok"sv, true);
-    result.set("tab_id"sv, tab_id);
-    on_complete(mcp_ok_json(JsonValue { move(result) }));
+    traverse_mcp_history(tab_id, 1, "navigate forward"_string, [tab_id, on_complete = move(on_complete)](Optional<String> error) mutable {
+        if (error.has_value()) {
+            on_complete(mcp_error_result(*error));
+            return;
+        }
+        JsonObject result;
+        result.set("ok"sv, true);
+        result.set("tab_id"sv, tab_id);
+        on_complete(mcp_ok_json(JsonValue { move(result) }));
+    });
 }
 
 static constexpr auto mcp_vault_quarantine_message = "Blocked by credential vault quarantine: read/eval tools are disabled on this tab until navigation commits to a new document."sv;
