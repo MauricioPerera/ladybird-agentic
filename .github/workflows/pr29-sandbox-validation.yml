@@ -1,0 +1,142 @@
+name: PR 29 Sandbox MCP validation
+
+on:
+  push:
+    branches:
+      - codex-validation/pr-29-sandbox
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox:
+    if: github.repository == 'MauricioPerera/ladybird-agentic' && !github.event.repository.private
+    name: Linux sandbox quotas and guest smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      EXPECTED_SOURCE_SHA: 0a3843334cf2c5a35605ced70a204adbd6ee707f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the integration candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/pr29-sandbox-validation.yml'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24.16.0'
+          package-manager-cache: false
+      - name: Run sandbox unit tests
+        working-directory: Tools/UnkernelSandboxMCP
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+      - name: Boot and reset the guest through MCP
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module - Tools/UnkernelSandboxMCP/server.mjs <<'JS'
+          import assert from "node:assert/strict";
+          import { spawn } from "node:child_process";
+          import { createInterface } from "node:readline";
+          import { resolve } from "node:path";
+
+          const serverPath = resolve(process.argv[2] ?? "Tools/UnkernelSandboxMCP/server.mjs");
+          const server = spawn(process.execPath, ["--experimental-wasm-jspi", serverPath], {
+            stdio: ["pipe", "pipe", "pipe"],
+            env: {
+              ...process.env,
+              NODE_OPTIONS: "",
+              UNKERNEL_DISTRO: "base",
+              UNKERNEL_ALLOW_DISTRO_DOWNLOAD: "0",
+              UNKERNEL_INPUT_DIR: "",
+              UNKERNEL_DATA_DISK: "",
+              LADYBIRD_MCP_URL: "",
+              LADYBIRD_MCP_TOKEN: "",
+              LADYBIRD_MCP_SESSION_ID: "",
+            },
+          });
+          server.stderr.resume();
+          const exited = new Promise((done) => server.once("close", (code, signal) => done({ code, signal })));
+          const reader = createInterface({ input: server.stdout, crlfDelay: Infinity });
+          const replies = reader[Symbol.asyncIterator]();
+          const timeout = setTimeout(() => server.kill("SIGKILL"), 90_000);
+          let id = 0;
+
+          async function request(method, params) {
+            const current = ++id;
+            server.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, id: current, params }) + "\n");
+            const line = await replies.next();
+            assert.equal(line.done, false, `The MCP server stopped during ${method}`);
+            const reply = JSON.parse(line.value);
+            assert.equal(reply.id, current);
+            assert.equal(reply.error, undefined, JSON.stringify(reply.error));
+            return reply.result;
+          }
+
+          async function tool(name, args = {}) {
+            const result = await request("tools/call", { name, arguments: args });
+            assert.equal(result.isError, false, `${name}: ${result.content[0].text}`);
+            return JSON.parse(result.content[0].text);
+          }
+
+          try {
+            const info = await request("initialize", {
+              protocolVersion: "2025-11-25",
+              capabilities: {},
+              clientInfo: { name: "sandbox-regression", version: "1" },
+            });
+            assert.ok(info.serverInfo?.name);
+            const initial = await tool("sandbox_status");
+            assert.equal(initial.jspi_available, true);
+            assert.equal(initial.running, false);
+            assert.equal(initial.network_enabled, false);
+            assert.equal(initial.host_fs_enabled, false);
+            assert.deepEqual(initial.out_limits, {
+              max_bytes: 64 * 1024 * 1024,
+              max_entries: 512,
+              max_files_in_inventory: 256,
+              max_inventory_bytes: 64 * 1024,
+            });
+            console.log("PASS: MCP reports configured output limits and an isolated guest");
+
+            const run = await tool("sandbox_exec", {
+              cmd: "/bin/sh",
+              args: ["-c", "printf '%s\\n' 'fictional sandbox sample' > /mnt/out/report.txt"],
+              timeout_ms: 25_000,
+            });
+            const expected = "fictional sandbox sample\n";
+            assert.equal(run.exit_code, 0, run.stderr);
+            assert.deepEqual(run.out_files, [{ path: "report.txt", size: Buffer.byteLength(expected) }]);
+            const captured = await tool("sandbox_read_output", { path: "report.txt" });
+            assert.equal(captured.content, expected);
+            console.log("PASS: real guest boot, bounded output inventory, and exact output read");
+
+            const live = await tool("sandbox_status");
+            assert.equal(live.running, true);
+            assert.equal(live.network_enabled, false);
+            assert.equal(live.host_fs_enabled, false);
+            assert.ok(live.boot_ms >= 0);
+            const reset = await tool("sandbox_reset");
+            assert.equal(reset.reset, true);
+            const stopped = await tool("sandbox_status");
+            assert.equal(stopped.running, false);
+            assert.deepEqual(stopped.out_files, []);
+            assert.deepEqual(stopped.out_limits, initial.out_limits);
+            console.log("PASS: reset cleared the output and preserved the configured limits");
+          } finally {
+            server.stdin.end();
+            const result = await exited;
+            clearTimeout(timeout);
+            reader.close();
+            assert.deepEqual(result, { code: 0, signal: null });
+          }
+          JS
