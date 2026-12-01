@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { startServer } from "../server.mjs";
 import { eventually, startBrowser } from "./browser.mjs";
 
@@ -11,11 +12,12 @@ const binary = process.argv[2];
 if (!binary)
     throw new Error("Uso: node tests/artifact-bus-e2e.mjs <Ladybird> [directorio de resultados]");
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
-const filenames = ["pedidos.csv", "pagos.csv"];
-const files = new Map(await Promise.all(filenames.map(async name =>
-    [name, await readFile(new URL("fixtures/" + name, import.meta.url))])));
+const filenames = ["pedidos-semana.csv", "pedidos.csv"];
+const fixtureNames = ["pedidos.csv", "pagos.csv"];
+const files = new Map(await Promise.all(filenames.map(async (name, index) =>
+    [name, await readFile(new URL("fixtures/" + fixtureNames[index], import.meta.url))])));
 const requests = new Map();
-const fixture = createServer((request, response) => {
+const fixture = createServer(async (request, response) => {
     if (request.method !== "GET") {
         response.writeHead(405).end();
         return;
@@ -33,6 +35,9 @@ const fixture = createServer((request, response) => {
         return;
     }
     requests.set(name, (requests.get(name) ?? 0) + 1);
+    // The second download must still be pending when its wait sees the completed first download.
+    if (name === filenames[1])
+        await delay(500);
     response.writeHead(200, { "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": `attachment; filename="${name}"`, "Content-Length": file.length });
     response.end(file);
@@ -128,8 +133,8 @@ try {
 
     const plan = {
         tab_id: browser.tab_id,
-        orders_href: "/pedidos.csv", orders_filename: "pedidos.csv",
-        payments_href: "/pagos.csv", payments_filename: "pagos.csv",
+        orders_href: "/" + filenames[0], orders_filename: filenames[0],
+        payments_href: "/" + filenames[1], payments_filename: filenames[1],
     };
     const before = filenames.map(name => requests.get(name));
     const singleReply = await app.page("download_and_reconcile", plan);

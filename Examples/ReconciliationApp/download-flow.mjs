@@ -95,28 +95,30 @@ export async function captureDownloads(call, plan) {
     if (downloads[0].url === downloads[1].url)
         throw new Error("Los dos enlaces deben identificar descargas distintas.");
 
-    const flow = await call("run_flow", {
-        tab_id: plan.tab_id, open_new_tab: false, wait: true,
-        flow: {
-            schema_version: 1, id: "reconciliation-downloads", name: "Descargar CSV de conciliación",
-            default_timeout_ms: 10000,
-            steps: downloads.flatMap(({ role, selector, filename }) => [
-                { action: "assert_url", equals: tab.url },
-                { action: "click", locator: { kind: "css", value: selector } },
-                { action: "wait_for_download", filename_contains: filename.slice(0, -4), save_as: role, timeout_ms: 18000 },
-            ]),
-        },
-    });
-    if (flow.status !== "passed" || flow.tab_id !== plan.tab_id || !Number.isSafeInteger(flow.started_at_ms))
-        throw new Error("El flujo de descargas de Ladybird no terminó correctamente.");
-    const downloadIds = downloads.map(({ role, url, filename }) => {
+    const downloadIds = [];
+    for (const { role, selector, url, filename } of downloads) {
+        // Each wait uses its flow's start time to exclude earlier downloads with overlapping names.
+        const flow = await call("run_flow", {
+            tab_id: plan.tab_id, open_new_tab: false, wait: true,
+            flow: {
+                schema_version: 1, id: "reconciliation-download-" + role, name: "Descargar CSV de conciliación",
+                default_timeout_ms: 10000,
+                steps: [
+                    { action: "assert_url", equals: tab.url },
+                    { action: "click", locator: { kind: "css", value: selector } },
+                    { action: "wait_for_download", filename_contains: filename.slice(0, -4), save_as: role, timeout_ms: 18000 },
+                ],
+            },
+        });
+        if (flow.status !== "passed" || flow.tab_id !== plan.tab_id || !Number.isSafeInteger(flow.started_at_ms))
+            throw new Error("El flujo de descargas de Ladybird no terminó correctamente.");
         const result = flow.outputs?.[role];
         if (result?.status !== "completed" || result.url !== url || !matchesFilename(result.filename, filename) ||
             !Number.isSafeInteger(result.download_id) || result.download_id < 1 ||
             !Number.isSafeInteger(result.created_at_ms) || result.created_at_ms < flow.started_at_ms)
             throw new Error("La descarga observada no corresponde al enlace y archivo solicitados.");
-        return result.download_id;
-    });
+        downloadIds.push(result.download_id);
+    }
     if (downloadIds[0] === downloadIds[1])
         throw new Error("Ladybird devolvió la misma descarga para los dos archivos.");
 
