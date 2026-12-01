@@ -3681,6 +3681,7 @@ Tab* TabWidget::replace_tab(int index, Tab* widget)
         m_stacked_widget->setCurrentIndex(m_tab_bar->currentIndex());
     m_tab_bar->did_replace_tab(*old_widget, *widget);
 
+    m_tab_bar->update_agent_indicators();
     m_tab_bar->update();
     m_tab_bar->update_loading_ring_animation();
     return old_widget;
