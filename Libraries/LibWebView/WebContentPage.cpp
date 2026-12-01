@@ -1836,6 +1836,19 @@ void WebContentPage::for_each_navigable_with_a_hosted_active_document(Function<I
     });
 }
 
+bool WebContentPage::hosts_active_document_with_id(Web::HTML::CrossProcessId document_id) const
+{
+    if (!has_traversable())
+        return false;
+
+    bool found = false;
+    for_each_navigable_with_a_hosted_active_document([&](CanonicalNavigable const& navigable) {
+        found = navigable.active_document().id() == document_id;
+        return found ? IterationDecision::Break : IterationDecision::Continue;
+    });
+    return found;
+}
+
 // Notifications has no policy-controlled feature, so the frame check is ours: only a document whose origin is the
 // top-level origin, the site the user sees in the location bar, gets to ask for it or to show one.
 static bool permission_reaches_document(Web::Permissions::PermissionName name, CanonicalDocument const& document, URL::Origin const& top_level_origin)
@@ -2228,9 +2241,15 @@ void WebContentPage::did_stop_geolocation_position_watch(u64 request_id)
         view().on_stop_geolocation_position_watch(*this, request_id);
 }
 
-void WebContentPage::did_request_file_picker(Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files)
+void WebContentPage::did_request_file_picker(Web::HTML::CrossProcessId requesting_document_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files)
 {
-    view().did_request_file_picker({}, *this, accepted_file_types, allow_multiple_files);
+    // A file picker needs and consumes the activation of the user's input. Trust only the active document and input
+    // that the UI process tracks; a compromised renderer can forge both this request and its own activation state.
+    if (!hosts_active_document_with_id(requesting_document_id) || !consume_transient_user_activation()) {
+        async_file_picker_closed({});
+        return;
+    }
+    view().did_request_file_picker({}, *this, requesting_document_id, accepted_file_types, allow_multiple_files);
 }
 
 void WebContentPage::did_finish_handling_input_event(u64 event_id, Web::EventResult event_result)
