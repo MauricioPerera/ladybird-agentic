@@ -37,7 +37,7 @@ struct PreparedNavigationDescriptor {
     NavigationSourceSnapshot source_snapshot_params;
     URL::Origin initiator_origin_snapshot;
     URL::URL initiator_base_url_snapshot;
-    Optional<NavigationURLPolicy> navigation_url_policy;
+    Optional<NavigationURLPolicy> navigation_url_policy {};
 };
 
 }

@@ -18,11 +18,11 @@ namespace Web::HTML {
 
 // A browser-supplied policy carried by an automation-initiated navigation request.
 struct NavigationURLPolicy {
-    Vector<String> allowed_domains;
-    Vector<String> blocked_domains;
+    Vector<String> allowed_domains {};
+    Vector<String> blocked_domains {};
     bool allow_private_network { false };
     bool require_redirect_origin_approval { false };
-    Vector<String> approved_redirect_origins;
+    Vector<String> approved_redirect_origins {};
 };
 
 enum class NavigationURLPolicyError {
