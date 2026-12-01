@@ -219,7 +219,7 @@ GC::Ref<GC::Timer> execute_async_script(HTML::BrowsingContext const& browsing_co
         arguments.append(resolving_functions.resolve);
 
         // 3. Let scriptResult be the result of calling execute a function body, with arguments body and arguments.
-        auto script_result = execute_a_function_body(browsing_context, body, arguments);
+        auto script_result = execute_a_function_body(browsing_context, realm, body, arguments);
 
         // 4. If scriptResult.[[Type]] is not normal, then reject promise with value scriptResult.[[Value]], and abort these steps.
         // NOTE: Prior revisions of this specification did not recognize the return value of the provided script.
