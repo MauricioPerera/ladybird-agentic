@@ -1,5 +1,7 @@
 # Ladybird Win32 Sandbox MCP Sidecar (`vgrichina/berrry-wine`)
 
+See the [shared Artifact Bus contract](../ArtifactBus/README.md) for mount validation and runtime provenance.
+
 Optional stdio **Model Context Protocol (MCP)** sidecar exposing an **air-gapped Win32/Win16 x86 WebAssembly sandbox** powered by MIT-licensed [Berrry Wine](https://github.com/vgrichina/berrry-wine), paired directly with Ladybird's loopback Artifact Bus (`GET/POST /mcp/artifacts`) and `sensitive_source` taint provenance.
 
 It serves as the Windows legacy counterpart to `Tools/UnkernelSandboxMCP/` (Alpine Linux `aarch64` Wasm):
@@ -59,10 +61,12 @@ You can also point to an existing checkout via `BERRRY_WINE_DIR=/path/to/berrry-
 | :--- | :--- |
 | `win32_status` | Reports runtime readiness, `wasm_ready`, `sensitive_tainted`, mounted `C:\in\` artifacts, inline files, and `C:\out\` outputs. |
 | `win32_mount_ladybird_artifacts` | Fetches `art-*` items over loopback `GET /mcp/artifacts/<id>`, validates SHA-256, tracks `sensitive_source`, and stages them under `C:\in\`. |
-| `win32_run` | Executes a Win32/Win16 PE (`exe` confined inside `C:\in\` or a bundled `app` ID) with bounded batches/timeout, `--no-build`, overlay `C:\out\` export, and optional `--png` frame capture. |
-| `win32_read_output` | Reads a generated file strictly inside `C:\out\` (`utf8` or `base64`), exposing `sensitive_tainted`. |
-| `win32_publish_output` | Publishes a `C:\out\` file (<= 3 MiB) to Ladybird via `POST /mcp/artifacts` with `X-Ladybird-Artifact-Sensitive` provenance, returning an `artifact_id` for `open_artifact_preview`. |
+| `win32_run` | Executes a Win32/Win16 PE (`exe` confined inside `C:\in\` or a bundled `app` ID) with bounded batches and timeout, exports `C:\out\`, and returns `sandbox_run_id`. PNG capture is optional. |
+| `win32_read_output` | Reads a generated file strictly inside `C:\out\` (`utf8` or `base64`). Set `include_lineage` to return `sandbox_lineage` with the complete file. |
+| `win32_publish_output` | Publishes a `C:\out\` file (up to 3 MiB) to Ladybird with `sandbox_runtime: "berrry-wine"`, `sandbox_lineage`, and sensitivity. Returns an `artifact_id` for `open_artifact_preview`. |
 | `win32_reset` | Stops any active run, deletes the ephemeral jail directory, clears mounted/output metadata, and resets `sensitive_tainted`. |
+
+For each new or changed output, `sandbox_lineage` records the producing `run_id`, every mounted artifact ID and its SHA-256, and each staged inline path and its SHA-256. The inventory covers the files explicitly staged for the run. A retained output whose bytes are unchanged keeps its original lineage after later runs. Ladybird keeps the lineage on the published artifact after a sidecar reset.
 
 ## End-to-end Win32 inspector smoke test
 

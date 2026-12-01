@@ -95,6 +95,8 @@ if (saveVfs) {
     cwd: getArg("cwd"),
     input_preview: inputText,
   }));
+  const note = path.join(vfsTree, "in", "inline", "notes.ini");
+  if (fs.existsSync(note)) fs.copyFileSync(note, path.join(saveVfs, "notes-copy.txt"));
 }
 if (pngOut) {
   fs.mkdirSync(path.dirname(pngOut), { recursive: true });
@@ -127,7 +129,7 @@ test("a run that exits before capturing does not reuse a PNG from an earlier run
   assert.throws(() => sandbox.readOutput(renderPng), /does not exist/);
 });
 
-test("Artifact Bus mount, SHA-256 verify, sensitive taint propagation, confined execution, publish, and reset", async () => {
+test("loopback Artifact Bus preserves each output's run and input hashes through publication", async () => {
   const tmpFake = fs.mkdtempSync(path.join(os.tmpdir(), "fake-berrry-"));
   createFakeBerrryDir(tmpFake);
 
@@ -136,6 +138,7 @@ test("Artifact Bus mount, SHA-256 verify, sensitive taint propagation, confined 
   const exeSha = crypto.createHash("sha256").update(exePayload).digest("hex");
   const txtPayload = Buffer.from("sensitive portal row");
   const txtSha = crypto.createHash("sha256").update(txtPayload).digest("hex");
+  let txtLabel = "payload.txt";
 
   const server = http.createServer((req, res) => {
     if (req.headers.authorization !== "Bearer test-token-win32") {
@@ -146,6 +149,7 @@ test("Artifact Bus mount, SHA-256 verify, sensitive taint propagation, confined 
     if (req.method === "GET" && req.url === "/mcp/artifacts/art-exe-1") {
       res.writeHead(200, {
         "Content-Type": "application/x-msdownload",
+        "X-Ladybird-Artifact-Id": "art-exe-1",
         "X-Ladybird-Artifact-Kind": "download",
         "X-Ladybird-Artifact-Label": "legacy.exe",
         "X-Ladybird-Artifact-Container": "agent",
@@ -158,8 +162,9 @@ test("Artifact Bus mount, SHA-256 verify, sensitive taint propagation, confined 
     if (req.method === "GET" && req.url === "/mcp/artifacts/art-sens-2") {
       res.writeHead(200, {
         "Content-Type": "text/plain; charset=utf-8",
+        "X-Ladybird-Artifact-Id": "art-sens-2",
         "X-Ladybird-Artifact-Kind": "text",
-        "X-Ladybird-Artifact-Label": "payload.txt",
+        "X-Ladybird-Artifact-Label": txtLabel,
         "X-Ladybird-Artifact-Container": "banking",
         "X-Ladybird-Artifact-Origin": "https://bank.example",
         "X-Ladybird-Artifact-Sha256": txtSha,
@@ -226,12 +231,57 @@ test("Artifact Bus mount, SHA-256 verify, sensitive taint propagation, confined 
     assert.equal(parsedSummary.exe_basename, "legacy.exe");
     assert.equal(parsedSummary.input_preview, "sensitive portal row");
 
+    const next = await sb.run({
+      exe: "by-label/legacy.exe",
+      renderPng: "next.png",
+      files: { "NOTES.INI": "changed" },
+    });
+    assert.notEqual(runRes.sandbox_run_id, next.sandbox_run_id);
+
     const pubRes = await sb.publishOutput("summary.json", { label: "win32_report.json" });
     assert.equal(pubRes.artifact_id, "art-out-99");
     assert.equal(pubRes.sensitive_source, true);
     assert.equal(published.length, 1);
     assert.equal(published[0].headers["x-ladybird-artifact-kind"], "sandbox_output");
+    assert.equal(published[0].headers["x-ladybird-artifact-runtime"], "berrry-wine");
     assert.equal(published[0].headers["x-ladybird-artifact-sensitive"], "true");
+    const first = JSON.parse(Buffer.from(published[0].headers["x-ladybird-artifact-lineage"], "base64").toString());
+    assert.deepEqual(first, {
+      run_id: runRes.sandbox_run_id,
+      inputs: [
+        { artifact_id: "art-exe-1", sha256: exeSha },
+        { artifact_id: "art-sens-2", sha256: txtSha },
+        {
+          inline_path: "C:\\in\\inline\\notes.ini",
+          sha256: crypto.createHash("sha256").update("[win32]\nmode=safe\n").digest("hex"),
+        },
+      ],
+    });
+    const outputName = process.platform === "win32" ? "SUMMARY.JSON" : "summary.json";
+    assert.deepEqual(sb.readOutput(outputName, { includeLineage: true }).sandbox_lineage, first);
+    assert.throws(() => sb.readOutput("summary.json", { includeLineage: true, maxBytes: 1 }), /complete file/);
+    await sb.publishOutput("next.png");
+    const second = JSON.parse(Buffer.from(published[1].headers["x-ladybird-artifact-lineage"], "base64").toString());
+    assert.deepEqual(second, {
+      run_id: next.sandbox_run_id,
+      inputs: [
+        ...first.inputs.slice(0, 2),
+        { inline_path: first.inputs[2].inline_path, sha256: crypto.createHash("sha256").update("changed").digest("hex") },
+      ],
+    });
+    const changed = sb.readOutput("notes-copy.txt", { includeLineage: true });
+    assert.equal(changed.content, "changed");
+    assert.deepEqual(changed.sandbox_lineage, second);
+
+    const { inDir, outDir } = sb.ensureJail();
+    fs.writeFileSync(path.join(outDir, "summary.json"), "modified after the run");
+    await assert.rejects(() => sb.publishOutput("summary.json"), /no matching run provenance/);
+    assert.equal(published.length, 2);
+
+    txtLabel = "renamed.txt";
+    await sb.mountLadybirdArtifacts(["art-sens-2"]);
+    assert.equal(fs.existsSync(path.join(inDir, "by-label", "payload.txt")), false);
+    assert.deepEqual(fs.readFileSync(path.join(inDir, "by-label", txtLabel)), txtPayload);
 
     const jailDir = sb.jailDir;
     const resetRes = await sb.reset();
