@@ -15,11 +15,15 @@ import { parseArgs } from "node:util";
 
 const workflowPath = ".ladybird/workflows.json";
 const maxArchiveBytes = 3 * 1024 * 1024;
+const maxCsvBytes = 64 * 1024;
 const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const zeroOid = /^0+$/;
 const checkerRevision = digest(fs.readFileSync(new URL("./validate-manifest.py", import.meta.url)));
 const self = fileURLToPath(import.meta.url);
 const worker = fileURLToPath(new URL("./run-check.mjs", import.meta.url));
+const reconciliationRoot = new URL("../../Examples/ReconciliationApp/", import.meta.url);
+const reconciliationTest = new URL("tests/artifact-bus-e2e.mjs", reconciliationRoot);
+let reconciliationRevision;
 
 function digest(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -160,17 +164,36 @@ function openHistory(repo) {
 
 function context(repo, sha) {
   if (!oidPattern.test(sha) || zeroOid.test(sha)) throw new Error("Invalid commit object ID");
+  let bytes;
   try {
-    const bytes = git(repo.root, ["cat-file", "blob", sha + ":" + workflowPath], { encoding: null });
-    return { sha, revision: digest(bytes), bytes };
+    bytes = git(repo.root, ["cat-file", "blob", sha + ":" + workflowPath], { encoding: null });
   } catch {
-    return { sha, revision: "unavailable", bytes: null };
+    return { sha, revision: "unavailable", workflowError: "The commit does not contain a readable " + workflowPath, checkerRevision };
   }
+  const revision = digest(bytes);
+  let workflow;
+  try {
+    workflow = workflowFromCommit(bytes);
+  } catch (error) {
+    return { sha, revision, workflowError: error.message, checkerRevision };
+  }
+  if (workflow.reconciliation && !reconciliationRevision) {
+    const check = createHash("sha256");
+    const sources = [new URL(import.meta.url), new URL("./run-check.mjs", import.meta.url),
+      ...["app.js", "index.html", "styles.css", "server.mjs", "download-flow.mjs", "unkernel.mjs", "reconcile.awk",
+        "tests/browser.mjs", "tests/artifact-bus-e2e.mjs"].map((file) => new URL(file, reconciliationRoot)),
+      ...["../ArtifactBus/client.mjs", "../ArtifactBus/lineage.mjs", "../UnkernelSandboxMCP/package-lock.json",
+        "../UnkernelSandboxMCP/sandbox.mjs", "../UnkernelSandboxMCP/server.mjs"].map((file) => new URL(file, import.meta.url)),
+    ];
+    check.update(checkerRevision);
+    for (const source of sources) check.update(digest(fs.readFileSync(source)));
+    reconciliationRevision = check.digest("hex");
+  }
+  return { sha, revision, workflow, checkerRevision: workflow.reconciliation ? reconciliationRevision : checkerRevision };
 }
 
-function workflowFromCommit(input) {
-  if (!input.bytes) throw new Error("The commit does not contain a readable " + workflowPath);
-  const workflow = JSON.parse(input.bytes);
+function workflowFromCommit(bytes) {
+  const workflow = JSON.parse(bytes);
   const manifest = workflow?.manifest;
   const required = workflow?.required;
   if (workflow?.version !== 1 ||
@@ -179,7 +202,9 @@ function workflowFromCommit(input) {
       !Array.isArray(required) || required.length === 0 || required.length > 32 ||
       required.some((key) => typeof key !== "string" || !/^[A-Za-z0-9_.-]{1,80}$/.test(key)))
     throw new Error("Expected workflow version 1, a relative JSON manifest path and 1–32 required field names");
-  return { manifest, required };
+  if (workflow.reconciliation !== undefined && typeof workflow.reconciliation !== "boolean")
+    throw new Error("The optional reconciliation check must be true or false");
+  return { manifest, required, reconciliation: workflow.reconciliation === true };
 }
 
 function enqueue(db, input, trigger) {
@@ -187,7 +212,7 @@ function enqueue(db, input, trigger) {
   db.prepare(`
     INSERT INTO runs (id, sha, workflow_revision, checker_revision, trigger, state, created_ms)
     VALUES (?, ?, ?, ?, ?, 'queued', ?)
-  `).run(id, input.sha, input.revision, checkerRevision, trigger, Date.now());
+  `).run(id, input.sha, input.revision, input.checkerRevision, trigger, Date.now());
   return id;
 }
 
@@ -197,7 +222,7 @@ function latestRun(db, input) {
     const row = db.prepare(`
       SELECT id, state FROM runs WHERE sha = ? AND workflow_revision = ? AND checker_revision = ?
       ORDER BY created_ms DESC, rowid DESC LIMIT 1
-    `).get(input.sha, input.revision, checkerRevision);
+    `).get(input.sha, input.revision, input.checkerRevision);
     const id = !row || row.state === "error" ? enqueue(db, input, "pre-push") : row.id;
     db.exec("COMMIT");
     return id;
@@ -213,43 +238,110 @@ function finishRun(db, id, state, log, artifactId = null) {
   `).run(state, Date.now(), log, artifactId, id);
 }
 
-function runOne(repo, db, row, input, deadline) {
+function committedFileSize(repo, sha, file) {
+  const mode = git(repo.root, ["--literal-pathspecs", "ls-tree", "--format=%(objectmode)", sha, "--", file]).trim();
+  return ["100644", "100755"].includes(mode)
+    ? Number(git(repo.root, ["cat-file", "-s", sha + ":" + file])) : null;
+}
+
+function runManifest(repo, id, input, deadline) {
+  const { manifest, required } = input.workflow;
+  const size = committedFileSize(repo, input.sha, manifest);
+  if (size === null || size > 256 * 1024)
+    return { state: "failed", message: "The committed manifest must be a regular file of at most 256 KiB" };
+
+  const archive = git(repo.root, ["--literal-pathspecs", "archive", "--format=tar", input.sha, "--", manifest], {
+    encoding: null, maxBuffer: maxArchiveBytes, timeout: Math.max(1, Math.min(5000, deadline - Date.now())),
+  });
+  const job = JSON.stringify({ id, sha: input.sha, revision: input.revision, manifest, required });
+  const result = spawnSync(process.execPath, ["--experimental-wasm-jspi", worker, job], {
+    input: archive, encoding: "utf8", timeout: Math.max(1, deadline - Date.now()), maxBuffer: 128 * 1024, windowsHide: true,
+  });
+  if (result.error) throw new Error(result.error.code === "ETIMEDOUT" ? "Check deadline expired" : "Could not start the Unkernel worker");
+  if (result.status !== 0) throw new Error(result.stderr.trim() || "Unkernel worker stopped with status " + result.status);
+  const verdict = JSON.parse(result.stdout);
+  if (verdict.sha !== input.sha || verdict.run_id !== id || verdict.workflow_revision !== input.revision ||
+      !["passed", "failed"].includes(verdict.state))
+    throw new Error("Unkernel returned an invalid result");
+  return verdict;
+}
+
+async function runReconciliation(repo, sha, deadline) {
+  const binary = process.env.LADYBIRD_LOCAL_ACTIONS_BINARY;
+  if (!binary || !path.isAbsolute(binary) || !fs.statSync(binary, { throwIfNoEntry: false })?.isFile())
+    return { state: "error", message: "Set LADYBIRD_LOCAL_ACTIONS_BINARY to the absolute path of a local Ladybird executable" };
+  if (Date.now() >= deadline) return { state: "error", message: "Check deadline expired" };
+  const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+  const { fixtureNames, runArtifactBusE2E } = await import(reconciliationTest);
+  const paths = fixtureNames.map((name) => "Examples/ReconciliationApp/tests/fixtures/" + name);
+  const inputs = [];
+  const fixtures = [];
+  for (const file of paths) {
+    const size = committedFileSize(repo, sha, file);
+    if (!size || size > maxCsvBytes)
+      return { state: "failed", message: `The committed fixture ${file} must be a regular CSV of 1–65536 bytes` };
+    const bytes = git(repo.root, ["cat-file", "blob", sha + ":" + file], { encoding: null, maxBuffer: maxCsvBytes });
+    inputs.push({ path: file, sha256: digest(bytes) });
+    fixtures.push(bytes);
+  }
+  try {
+    const { results, payload } = await runArtifactBusE2E(binary, fixtures, { signal });
+    signal.throwIfAborted();
+    if (!results.pass || results.inputs.length !== inputs.length ||
+        !inputs.every(({ sha256 }, index) => sha256 === results.inputs[index].sha256) ||
+        digest(payload) !== results.report_sha256)
+      throw new Error("The loopback evidence does not match the committed CSVs and report bytes");
+    return { state: "passed", fixtures: inputs, evidence: results, report_json: payload.toString("utf8") };
+  } catch (error) {
+    return { state: signal.aborted ? "error" : "failed", fixtures: inputs,
+      message: signal.aborted ? "Check deadline expired" : error.message };
+  }
+}
+
+function saveResult(repo, result) {
+  const directory = path.join(repo.stateDir, "results", result.sha);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const file = path.join(directory, result.run_id + ".json");
+  const staged = file + "." + randomUUID();
+  try {
+    fs.writeFileSync(staged, JSON.stringify(result, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    fs.renameSync(staged, file);
+  } finally {
+    fs.rmSync(staged, { force: true });
+  }
+  return file;
+}
+
+async function runOne(repo, db, row, input, deadline) {
   const now = Date.now();
   if (now >= deadline) return;
   const claim = db.prepare(`
-    UPDATE runs SET state = 'running', started_ms = ?, lease_until_ms = ? WHERE id = ? AND state = 'queued'
-  `).run(now, deadline, row.id);
+    UPDATE runs SET state = 'running', started_ms = ?, lease_until_ms = ?, checker_revision = ? WHERE id = ? AND state = 'queued'
+  `).run(now, deadline, input.checkerRevision, row.id);
   if (!claim.changes) return;
   try {
-    let workflow;
-    try {
-      workflow = workflowFromCommit(input);
-    } catch (error) {
-      finishRun(db, row.id, "failed", "Workflow validation failed: " + error.message);
+    if (input.workflowError) {
+      finishRun(db, row.id, "failed", "Workflow validation failed: " + input.workflowError);
       return;
     }
-    const mode = git(repo.root, [
-      "--literal-pathspecs", "ls-tree", "--format=%(objectmode)", input.sha, "--", workflow.manifest,
-    ]).trim();
-    if (!["100644", "100755"].includes(mode) ||
-        Number(git(repo.root, ["cat-file", "-s", input.sha + ":" + workflow.manifest])) > 256 * 1024) {
-      finishRun(db, row.id, "failed", "The committed manifest must be a regular file of at most 256 KiB");
+    if (!input.workflow.reconciliation) {
+      const manifest = runManifest(repo, row.id, input, deadline);
+      finishRun(db, row.id, manifest.state, manifest.run_id ? JSON.stringify(manifest) : manifest.message, manifest.artifact_id);
       return;
     }
-    const archive = git(repo.root, ["--literal-pathspecs", "archive", "--format=tar", input.sha, "--", workflow.manifest], {
-      encoding: null, maxBuffer: maxArchiveBytes, timeout: Math.max(1, Math.min(5000, deadline - Date.now())),
-    });
-    const job = JSON.stringify({ id: row.id, sha: input.sha, revision: input.revision, ...workflow });
-    const result = spawnSync(process.execPath, ["--experimental-wasm-jspi", worker, job], {
-      input: archive, encoding: "utf8", timeout: Math.max(1, deadline - Date.now()), maxBuffer: 128 * 1024, windowsHide: true,
-    });
-    if (result.error) throw new Error(result.error.code === "ETIMEDOUT" ? "Check deadline expired" : "Could not start the Unkernel worker");
-    if (result.status !== 0) throw new Error(result.stderr.trim() || "Unkernel worker stopped with status " + result.status);
-    const verdict = JSON.parse(result.stdout);
-    if (verdict.sha !== input.sha || verdict.run_id !== row.id || verdict.workflow_revision !== input.revision ||
-        !["passed", "failed"].includes(verdict.state))
-      throw new Error("Unkernel returned an invalid result");
-    finishRun(db, row.id, verdict.state, JSON.stringify(verdict), verdict.artifact_id);
+    let manifest;
+    try { manifest = runManifest(repo, row.id, input, deadline); }
+    catch (error) { manifest = { state: "error", message: error.message }; }
+    let reconciliation;
+    try { reconciliation = await runReconciliation(repo, input.sha, deadline); }
+    catch (error) { reconciliation = { state: "error", message: error.message }; }
+    const checks = { manifest, reconciliation };
+    const states = Object.values(checks).map(({ state }) => state);
+    const state = states.includes("failed") ? "failed" : states.includes("error") ? "error" : "passed";
+    const report = { run_id: row.id, sha: input.sha, workflow_revision: input.revision,
+      checker_revision: input.checkerRevision, state, checks };
+    const evidence_path = saveResult(repo, report);
+    finishRun(db, row.id, state, JSON.stringify({ ...report, evidence_path }), manifest.artifact_id);
   } catch (error) {
     finishRun(db, row.id, "error", error.message);
   }
@@ -259,7 +351,7 @@ async function check(repo, db, id, input, deadline) {
   while (Date.now() < deadline) {
     let row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id);
     if (row.state === "queued") {
-      runOne(repo, db, row, input, deadline);
+      await runOne(repo, db, row, input, deadline);
       row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id);
     }
     if (row.state === "running" && row.lease_until_ms <= Date.now()) {
