@@ -1,0 +1,354 @@
+#!/usr/bin/env node
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
+const workflowPath = ".ladybird/workflows.json";
+const maxArchiveBytes = 3 * 1024 * 1024;
+const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const zeroOid = /^0+$/;
+const checkerRevision = digest(fs.readFileSync(new URL("./validate-manifest.py", import.meta.url)));
+const self = fileURLToPath(import.meta.url);
+const worker = fileURLToPath(new URL("./run-check.mjs", import.meta.url));
+
+function digest(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function git(repo, args, options = {}) {
+  return execFileSync("git", ["-C", repo, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    maxBuffer: 256 * 1024,
+    timeout: 5000,
+    ...options,
+    env: { ...(options.env ?? process.env), GIT_NO_REPLACE_OBJECTS: "1" },
+  });
+}
+
+function repository(directory) {
+  const root = fs.realpathSync(git(directory, ["rev-parse", "--show-toplevel"]).trim());
+  const gitDir = fs.realpathSync(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim());
+  return { root, gitDir, stateDir: path.join(gitDir, "ladybird-local-actions") };
+}
+
+function isWithin(root, target) {
+  const relative = path.relative(root, target);
+  return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
+
+function resolvedThroughExistingParent(target) {
+  if (fs.existsSync(target)) return fs.realpathSync(target);
+  const parent = path.dirname(target);
+  if (parent === target) throw new Error("Hooks directory is not on an available filesystem");
+  return path.join(resolvedThroughExistingParent(parent), path.basename(target));
+}
+
+function quoteShell(value) {
+  return "'" + value.replaceAll("'", "'\"'\"'") + "'";
+}
+
+function hookSource(hook) {
+  const command = [process.execPath, self].map((file) => quoteShell(file.split(path.sep).join("/"))).join(" ");
+  const header = "#!/bin/sh\n# Managed by Ladybird Local Actions\nprevious=\"$0.ladybird-local-actions-original\"\n";
+  if (hook === "post-commit")
+    return header + command + " post-commit\nstatus=$?\n" +
+      'if [ -x "$previous" ]; then "$previous" "$@" || exit $?; fi\nexit "$status"\n';
+
+  return header + 'if [ ! -x "$previous" ]; then exec ' + command + ' pre-push; fi\n' +
+    'input=$(mktemp) || exit 1\n' +
+    "trap 'rm -f -- \"$input\"' EXIT\n" +
+    "trap 'exit 1' HUP INT TERM\n" +
+    'cat > "$input" || exit 1\n"$previous" "$@" < "$input" || exit $?\n' +
+    command + ' pre-push < "$input"\n';
+}
+
+function existingFile(target) {
+  try { return fs.lstatSync(target); }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  }
+}
+
+function install(repo, branches, timeoutSeconds) {
+  if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 5 || timeoutSeconds > 180)
+    throw new Error("--timeout must be an integer from 5 to 180 seconds");
+  for (const branch of branches) {
+    if (!branch.startsWith("refs/heads/")) throw new Error("--branch must be a full refs/heads/ name");
+    git(repo.root, ["check-ref-format", branch]);
+  }
+  const configured = git(repo.root, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"]).trim();
+  const hooks = resolvedThroughExistingParent(path.resolve(repo.root, configured));
+  if (!isWithin(repo.root, hooks) && !isWithin(repo.gitDir, hooks))
+    throw new Error("The effective hooks directory is shared or outside this repository. Set a repository-local core.hooksPath first.");
+  const plans = ["post-commit", "pre-push"].map((hook) => {
+    const file = path.join(hooks, hook);
+    const backup = file + ".ladybird-local-actions-original";
+    const source = hookSource(hook);
+    const previous = existingFile(file);
+    if (previous && !previous.isFile() && !previous.isSymbolicLink())
+      throw new Error("The existing Git hook is not a file: " + file);
+    const managed = previous?.isFile() && fs.readFileSync(file, "utf8") === source;
+    if (!managed && existingFile(backup))
+      throw new Error("A previous Local Actions hook backup already exists: " + backup);
+    return { file, backup, source, previous, managed };
+  });
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.mkdirSync(repo.stateDir, { recursive: true, mode: 0o700 });
+  const policyFile = path.join(repo.stateDir, "policy.json");
+  const stagedPolicy = policyFile + "." + randomUUID();
+  const pending = plans.filter((plan) => !plan.managed).map((plan) => ({
+    ...plan, staged: plan.file + "." + randomUUID(),
+  }));
+  const installed = [];
+  try {
+    fs.writeFileSync(stagedPolicy, JSON.stringify({ branches, timeoutSeconds }) + "\n", { mode: 0o600, flag: "wx" });
+    for (const plan of pending) fs.writeFileSync(plan.staged, plan.source, { mode: 0o755, flag: "wx" });
+    for (const plan of pending) {
+      if (plan.previous) fs.renameSync(plan.file, plan.backup);
+      installed.push(plan);
+      fs.renameSync(plan.staged, plan.file);
+    }
+    fs.renameSync(stagedPolicy, policyFile);
+  } catch (error) {
+    for (const plan of installed.reverse()) {
+      if (existingFile(plan.file)) fs.rmSync(plan.file);
+      if (plan.previous) fs.renameSync(plan.backup, plan.file);
+    }
+    throw error;
+  } finally {
+    for (const plan of pending) fs.rmSync(plan.staged, { force: true });
+    fs.rmSync(stagedPolicy, { force: true });
+  }
+  console.log("Installed Local Actions hooks in " + hooks);
+}
+
+function openHistory(repo) {
+  if (!fs.existsSync(path.join(repo.stateDir, "policy.json"))) throw new Error("Run install in this repository first");
+  const db = new DatabaseSync(path.join(repo.stateDir, "runs.db"), { timeout: 3000 });
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS runs (
+      id TEXT PRIMARY KEY,
+      sha TEXT NOT NULL,
+      workflow_revision TEXT NOT NULL,
+      checker_revision TEXT NOT NULL,
+      trigger TEXT NOT NULL,
+      state TEXT NOT NULL,
+      created_ms INTEGER NOT NULL,
+      started_ms INTEGER,
+      lease_until_ms INTEGER,
+      finished_ms INTEGER,
+      log TEXT,
+      artifact_id TEXT
+    );
+    CREATE INDEX IF NOT EXISTS find_runs ON runs (sha, workflow_revision, checker_revision, created_ms);
+  `);
+  return db;
+}
+
+function context(repo, sha) {
+  if (!oidPattern.test(sha) || zeroOid.test(sha)) throw new Error("Invalid commit object ID");
+  try {
+    const bytes = git(repo.root, ["cat-file", "blob", sha + ":" + workflowPath], { encoding: null });
+    return { sha, revision: digest(bytes), bytes };
+  } catch {
+    return { sha, revision: "unavailable", bytes: null };
+  }
+}
+
+function workflowFromCommit(input) {
+  if (!input.bytes) throw new Error("The commit does not contain a readable " + workflowPath);
+  const workflow = JSON.parse(input.bytes);
+  const manifest = workflow?.manifest;
+  const required = workflow?.required;
+  if (workflow?.version !== 1 ||
+      typeof manifest !== "string" || !/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.json$/.test(manifest) ||
+      manifest.split("/").some((part) => part === "." || part === "..") ||
+      !Array.isArray(required) || required.length === 0 || required.length > 32 ||
+      required.some((key) => typeof key !== "string" || !/^[A-Za-z0-9_.-]{1,80}$/.test(key)))
+    throw new Error("Expected workflow version 1, a relative JSON manifest path and 1–32 required field names");
+  return { manifest, required };
+}
+
+function enqueue(db, input, trigger) {
+  const id = randomUUID();
+  db.prepare(`
+    INSERT INTO runs (id, sha, workflow_revision, checker_revision, trigger, state, created_ms)
+    VALUES (?, ?, ?, ?, ?, 'queued', ?)
+  `).run(id, input.sha, input.revision, checkerRevision, trigger, Date.now());
+  return id;
+}
+
+function latestRun(db, input) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const row = db.prepare(`
+      SELECT id, state FROM runs WHERE sha = ? AND workflow_revision = ? AND checker_revision = ?
+      ORDER BY created_ms DESC, rowid DESC LIMIT 1
+    `).get(input.sha, input.revision, checkerRevision);
+    const id = !row || row.state === "error" ? enqueue(db, input, "pre-push") : row.id;
+    db.exec("COMMIT");
+    return id;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function finishRun(db, id, state, log, artifactId = null) {
+  db.prepare(`
+    UPDATE runs SET state = ?, finished_ms = ?, log = ?, artifact_id = ? WHERE id = ? AND state = 'running'
+  `).run(state, Date.now(), log, artifactId, id);
+}
+
+function runOne(repo, db, row, input, deadline) {
+  const now = Date.now();
+  if (now >= deadline) return;
+  const claim = db.prepare(`
+    UPDATE runs SET state = 'running', started_ms = ?, lease_until_ms = ? WHERE id = ? AND state = 'queued'
+  `).run(now, deadline, row.id);
+  if (!claim.changes) return;
+  try {
+    let workflow;
+    try {
+      workflow = workflowFromCommit(input);
+    } catch (error) {
+      finishRun(db, row.id, "failed", "Workflow validation failed: " + error.message);
+      return;
+    }
+    const mode = git(repo.root, [
+      "--literal-pathspecs", "ls-tree", "--format=%(objectmode)", input.sha, "--", workflow.manifest,
+    ]).trim();
+    if (!["100644", "100755"].includes(mode) ||
+        Number(git(repo.root, ["cat-file", "-s", input.sha + ":" + workflow.manifest])) > 256 * 1024) {
+      finishRun(db, row.id, "failed", "The committed manifest must be a regular file of at most 256 KiB");
+      return;
+    }
+    const archive = git(repo.root, ["--literal-pathspecs", "archive", "--format=tar", input.sha, "--", workflow.manifest], {
+      encoding: null, maxBuffer: maxArchiveBytes, timeout: Math.max(1, Math.min(5000, deadline - Date.now())),
+    });
+    const job = JSON.stringify({ id: row.id, sha: input.sha, revision: input.revision, ...workflow });
+    const result = spawnSync(process.execPath, ["--experimental-wasm-jspi", worker, job], {
+      input: archive, encoding: "utf8", timeout: Math.max(1, deadline - Date.now()), maxBuffer: 128 * 1024, windowsHide: true,
+    });
+    if (result.error) throw new Error(result.error.code === "ETIMEDOUT" ? "Check deadline expired" : "Could not start the Unkernel worker");
+    if (result.status !== 0) throw new Error(result.stderr.trim() || "Unkernel worker stopped with status " + result.status);
+    const verdict = JSON.parse(result.stdout);
+    if (verdict.sha !== input.sha || verdict.run_id !== row.id || verdict.workflow_revision !== input.revision ||
+        !["passed", "failed"].includes(verdict.state))
+      throw new Error("Unkernel returned an invalid result");
+    finishRun(db, row.id, verdict.state, JSON.stringify(verdict), verdict.artifact_id);
+  } catch (error) {
+    finishRun(db, row.id, "error", error.message);
+  }
+}
+
+async function check(repo, db, id, input, deadline) {
+  while (Date.now() < deadline) {
+    let row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id);
+    if (row.state === "queued") {
+      runOne(repo, db, row, input, deadline);
+      row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id);
+    }
+    if (row.state === "running" && row.lease_until_ms <= Date.now()) {
+      db.prepare(`
+        UPDATE runs SET state = 'error', finished_ms = ?, log = 'The runner stopped or its deadline expired'
+        WHERE id = ? AND state = 'running' AND lease_until_ms <= ?
+      `).run(Date.now(), id, Date.now());
+      row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id);
+    }
+    if (!["queued", "running"].includes(row.state)) return row;
+    await delay(100);
+  }
+  const row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id);
+  if (["failed", "passed", "error"].includes(row.state)) return row;
+  return { ...row, state: "error", log: "Timed out waiting for the exact commit check" };
+}
+
+function readPushRefs(policy, input) {
+  const shas = new Set();
+  for (const line of input.split(/\r?\n/).filter(Boolean)) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length !== 4 || !oidPattern.test(fields[1]) || !oidPattern.test(fields[3]))
+      throw new Error("Invalid pre-push ref update on standard input");
+    const [, sha, remoteRef] = fields;
+    if (!remoteRef.startsWith("refs/heads/") || zeroOid.test(sha)) continue;
+    if (!policy.branches.length || policy.branches.includes(remoteRef)) shas.add(sha);
+  }
+  return shas;
+}
+
+async function main() {
+  const { positionals, values } = parseArgs({
+    allowPositionals: true,
+    options: {
+      repo: { type: "string", default: "." },
+      branch: { type: "string", multiple: true, default: [] },
+      timeout: { type: "string", default: "60" },
+    },
+  });
+  const [command, runId, ...extra] = positionals;
+  if (!["install", "post-commit", "pre-push", "run", "history"].includes(command) ||
+      extra.length || (runId && command !== "run"))
+    throw new Error("Usage: local-actions.mjs [--repo PATH] install|post-commit|pre-push|run [RUN_ID]|history");
+  const repo = repository(values.repo);
+  if (command === "install") return install(repo, values.branch, Number(values.timeout));
+  const db = openHistory(repo);
+  try {
+    const policy = JSON.parse(fs.readFileSync(path.join(repo.stateDir, "policy.json"), "utf8"));
+    if (command === "post-commit") {
+      const sha = git(repo.root, ["rev-parse", "--verify", "HEAD^{commit}"]).trim();
+      const id = enqueue(db, context(repo, sha), command);
+      console.log("Local Actions queued " + sha + " (" + id + ")");
+      return;
+    }
+    if (command === "history") {
+      console.log(JSON.stringify({ repository: repo.root, runs: db.prepare("SELECT * FROM runs ORDER BY created_ms DESC, rowid DESC").all() }, null, 2));
+      return;
+    }
+    const deadline = Date.now() + policy.timeoutSeconds * 1000;
+    const targets = [];
+    if (command === "pre-push") {
+      for (const sha of readPushRefs(policy, fs.readFileSync(0, "utf8"))) {
+        const input = context(repo, sha);
+        targets.push([latestRun(db, input), input]);
+      }
+    } else {
+      const rows = runId
+        ? [db.prepare("SELECT id, sha FROM runs WHERE id = ?").get(runId)]
+        : db.prepare("SELECT id, sha FROM runs WHERE state = 'queued' ORDER BY created_ms, rowid").all();
+      if (rows.includes(undefined)) throw new Error("Unknown Local Actions run " + runId);
+      for (const row of rows) targets.push([row.id, context(repo, row.sha)]);
+    }
+    let exitCode = 0;
+    for (const [id, input] of targets) {
+      const result = await check(repo, db, id, input, deadline);
+      const line = "Local Actions " + result.state + " " + input.sha + " (" + id + ")";
+      if (result.state === "passed") console.log(line);
+      else {
+        console.error(line + "\n" + (result.log || "Check unavailable"));
+        exitCode = Math.max(exitCode, result.state === "failed" ? 1 : 2);
+      }
+    }
+    process.exitCode = exitCode;
+  } finally {
+    db.close();
+  }
+}
+
+main().catch((error) => {
+  console.error("Local Actions error: " + error.message);
+  process.exitCode = 2;
+});

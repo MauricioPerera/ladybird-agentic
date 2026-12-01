@@ -89,9 +89,10 @@ private:
         URL::URL origin_url;
         WeakPtr<CanonicalTraversable> traversable;
         Utf16String tag;
-        // Tag replacement and the per-origin cap never reach across sessions, so a private window's notification
-        // can't close a normal window's and the other way around.
+        // Tag replacement and the per-origin cap never reach across sessions, so one container's notification can't
+        // close another container's, nor can a private window's close a normal window's.
         IsPrivate is_private { IsPrivate::No };
+        String container_id;
         Optional<u64> tab_id;
         String title;
         String body;

@@ -221,8 +221,8 @@ public:
     // A click on a notification brought its page's tab into focus (the page's click handler didn't cancel it).
     virtual void focus_page_from_notification(WebContentPage&) { }
     // A click on a notification whose page is gone: Open the URL in a new foreground tab of that window, if it's
-    // still open, or of the active window.
-    virtual void open_url_in_new_tab_from_notification(URL::URL const&, [[maybe_unused]] Web::PageId originating_page, CanonicalTraversable*, IsPrivate) { }
+    // still open, or of the active window, while preserving its browsing session/container.
+    virtual void open_url_in_new_tab_from_notification(URL::URL const&, [[maybe_unused]] Web::PageId originating_page, CanonicalTraversable*, IsPrivate, String const&) { }
 
     void appearance_changed(Badge<ApplicationSettingsObserver>);
     void tab_settings_changed(Badge<ApplicationSettingsObserver>);
@@ -510,6 +510,8 @@ public:
     void did_start_load_for_extensions(ViewImplementation&, URL::URL const&);
     void did_finish_load_for_extensions(ViewImplementation&, URL::URL const&);
     void inject_webmcp_shim_if_needed(ViewImplementation&, URL::URL const&);
+    String const& ensure_webmcp_invocation_token(u64 view_id);
+    String const& ensure_webmcp_invocation_api_name(u64 view_id);
     Optional<ViewImplementation&> find_automation_view(u64 tab_id, bool require_mcp_permission) const;
     Optional<String> check_mcp_read_allowed(u64 tab_id, StringView action_description, bool is_webmcp_operation = false) const;
     Optional<String> check_mcp_mutation_allowed(u64 tab_id, StringView action_description, Optional<URL::URL> const& target_url = {}, bool is_webmcp_operation = false) const;
@@ -637,7 +639,8 @@ private:
     ErrorOr<void> launch_devtools_server();
     ErrorOr<void> launch_mcp_server();
     void ensure_notification_observer();
-    Optional<ViewImplementation&> find_or_adopt_service_view(AppServiceConfig const&, Optional<StringView> preferred_container = {});
+    Optional<ViewImplementation&> find_mapped_service_view(AppServiceConfig const&);
+    Optional<ViewImplementation&> find_or_adopt_service_view(AppServiceConfig const&);
     void app_service_read_markdown(StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
     void app_service_list_tools(StringView service_id, bool include_declarative, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
     void app_service_call_tool(StringView service_id, String tool_name, JsonObject arguments, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
@@ -1038,6 +1041,7 @@ private:
         AK_ALLOC_WITH_KMALLOC;
         Vector<PendingMCPContentCommand> queued;
         Optional<u64> in_flight_command_id;
+        bool in_flight_requires_mcp_permission { true };
         Function<void(Web::WebDriver::Response)> in_flight_callback;
         RefPtr<Core::Timer> in_flight_timer;
     };
@@ -1149,6 +1153,7 @@ private:
     void handle_mcp_download_event(FileDownloader::Download const&);
     void handle_mcp_download_removed(u64 download_id, IsPrivate);
     Optional<StringView> check_mcp_download_container_allowed(StringView container_id, bool require_mutation) const;
+    Optional<String> check_mcp_download_allowed(FileDownloader::Download const&, bool require_mutation) const;
     bool is_container_mcp_secret_tainted(StringView container_id) const;
     static JsonObject mcp_notification_entry_to_json(MCPNotificationEntry const&);
     void cancel_mcp_approvals_for_view(u64 view_id);
@@ -1159,6 +1164,8 @@ private:
     Vector<WeakPtr<PendingMCPApproval>> m_pending_mcp_approvals;
 
     HashMap<u64, OwnPtr<MCPViewQueue>> m_mcp_content_queues;
+    HashMap<u64, String> m_webmcp_invocation_tokens;
+    HashMap<u64, String> m_webmcp_invocation_api_names;
     HashMap<u64, u64> m_mcp_command_to_view;
     HashMap<u64, OwnPtr<PendingMCPNavigationWait>> m_mcp_nav_waits;
     HashMap<u64, OwnPtr<PendingMCPTreeWait>> m_mcp_tree_waits;
@@ -1239,13 +1246,13 @@ private:
     FlowRunner& app_flow_runner();
 
     OwnPtr<AppModeServer> m_app_mode_server;
+    HashMap<String, pid_t> m_app_account_processes;
+    Optional<MonotonicTime> m_last_app_account_launch;
     HashMap<String, u64> m_app_service_tabs;
     HashMap<u64, HashMap<u64, ServiceInFlightRequest>> m_app_service_inflight_requests;
     Optional<ByteString> m_app_runtime_descriptor_path;
     i64 m_app_runtime_started_at_ms { 0 };
 };
-
-WEBVIEW_API StringView webmcp_shim_javascript();
 
 }
 

@@ -59,12 +59,20 @@ public:
         u64 next_offset { 0 };
     };
 
+    struct MCPAuthorizationProvenance {
+        u64 source_tab_id { 0 };
+        URL::Origin source_origin;
+    };
+
     struct WEBVIEW_API Download {
         Optional<double> progress() const;
 
         u64 id { 0 };
         IsPrivate is_private { IsPrivate::No };
         String container_id;
+        // This is intentionally absent for restored or non-tab downloads. MCP access must fail closed when the
+        // originating tab and origin cannot be established.
+        Optional<MCPAuthorizationProvenance> mcp_authorization_provenance {};
         URL::URL url;
         LexicalPath destination;
         DownloadStatus status { DownloadStatus::InProgress };
@@ -90,11 +98,11 @@ public:
         Yes,
     };
 
-    u64 download_file(IsPrivate, URL::URL const&, LexicalPath, MayReplaceDestination = MayReplaceDestination::No, String container_id = {});
+    u64 download_file(IsPrivate, URL::URL const&, LexicalPath, MayReplaceDestination = MayReplaceDestination::No, String container_id = {}, Optional<MCPAuthorizationProvenance> = {});
     using ResponseFinished = Function<void(u64 decoded_body_size, Requests::RequestTimingInfo const*,
         Optional<StringView> error)>;
-    u64 adopt_download(IsPrivate, URL::URL const&, LexicalPath, Optional<u64> total_size, HTTP::Cookie::SameSiteContext, int request_server_client_id, u64 request_server_request_id, int owner_client_id, ReadonlyBytes initial_data = {}, ResponseFinished = {}, String container_id = {});
-    u64 start_download(IsPrivate, URL::URL const&, LexicalPath, Optional<u64> total_size = {}, MayReplaceDestination = MayReplaceDestination::No, String container_id = {});
+    u64 adopt_download(IsPrivate, URL::URL const&, LexicalPath, Optional<u64> total_size, HTTP::Cookie::SameSiteContext, int request_server_client_id, u64 request_server_request_id, int owner_client_id, ReadonlyBytes initial_data = {}, ResponseFinished = {}, String container_id = {}, Optional<MCPAuthorizationProvenance> = {});
+    u64 start_download(IsPrivate, URL::URL const&, LexicalPath, Optional<u64> total_size = {}, MayReplaceDestination = MayReplaceDestination::No, String container_id = {}, Optional<MCPAuthorizationProvenance> = {});
     bool has_active_downloads() const;
     bool has_unresumable_downloads() const;
     void set_cancel_callback(u64 id, Function<void()>);

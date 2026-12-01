@@ -1,0 +1,15 @@
+{
+  "name": "ladybird-win32-sandbox-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Optional air-gapped Win32/Win16 Wasm sandbox MCP sidecar (vgrichina/berrry-wine, MIT) consuming Ladybird browser artifacts",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "setup": "node setup-berrry-wine.mjs",
+    "test": "node --test test/sandbox.test.mjs"
+  }
+}

@@ -151,10 +151,46 @@ namespace WebView {
 
 static constexpr size_t maximum_content_blocker_list_size = 64 * MiB;
 static constexpr size_t maximum_combined_content_blocker_list_size = 256 * MiB;
+static constexpr auto minimum_app_account_launch_interval = AK::Duration::from_seconds(1);
 
 Application* Application::s_the = nullptr;
 
 static constexpr double default_display_refresh_rate = 60.0;
+
+static bool is_app_process_running(pid_t pid)
+{
+    if (pid <= 0)
+        return false;
+#if defined(AK_OS_WINDOWS)
+    auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!handle)
+        return false;
+    DWORD exit_code = 0;
+    bool running = GetExitCodeProcess(handle, &exit_code) && exit_code == STILL_ACTIVE;
+    CloseHandle(handle);
+    return running;
+#else
+    auto result = Core::System::kill(pid, 0);
+    return !result.is_error() || !result.error().is_errno() || result.error().code() != ESRCH;
+#endif
+}
+
+static bool app_runtime_descriptor_is_live(StringView path)
+{
+    auto file = Core::File::open(path, Core::File::OpenMode::Read);
+    if (file.is_error())
+        return false;
+    auto contents = file.value()->read_until_eof();
+    if (contents.is_error())
+        return false;
+    auto json = JsonValue::from_string(contents.value());
+    if (json.is_error() || !json.value().is_object())
+        return false;
+    auto pid = json.value().as_object().get_i64("pid"sv);
+    if (!pid.has_value() || *pid <= 0 || *pid > NumericLimits<pid_t>::max())
+        return false;
+    return is_app_process_running(static_cast<pid_t>(*pid));
+}
 
 static JsonObject build_async_eval_payload(String script, u32 timeout_ms = 10000)
 {
@@ -698,7 +734,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     });
     args_parser.add_option(mcp_token, "Authentication token for the embedded MCP server", "mcp-token", 0, "token");
     args_parser.add_option(mcp_upload_dir, "Restrict MCP upload_file tool to files inside this directory", "mcp-upload-dir", 0, "directory");
-    args_parser.add_option(mcp_allow_extension_install, "Allow installing unpacked extensions via the MCP server", "mcp-allow-extension-install", 0);
+    args_parser.add_option(mcp_allow_extension_install, "Allow registering and enabling unpacked extensions via the MCP server with native approval", "mcp-allow-extension-install", 0);
     args_parser.add_option(mcp_allow_skill_write, "Allow creating, editing, or deleting Agent Skills via the MCP server", "mcp-allow-skill-write", 0);
     args_parser.add_option(mcp_vault_passphrase, "Passphrase for decrypting/encrypting the blind Credential Vault (alternative to OS keychain / LADYBIRD_VAULT_PASSPHRASE)", "mcp-vault-passphrase", 0, "passphrase");
     args_parser.add_option(mcp_allowed_containers_arg, "Comma-separated list of tab container IDs that MCP may open or access", "mcp-allowed-containers", 0, "containers");
@@ -712,7 +748,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     args_parser.add_option(mcp_webmcp_only, "Restrict MCP server to WebMCP-only privacy mode (blocks DOM reads, screenshots, eval_js, navigation, console/network logs; allows only list_tabs, get_active_tab, list_page_tools, call_page_tool)", "mcp-webmcp-only", 0);
     args_parser.add_option(mcp_disable_screenshots, "Disable MCP take_screenshot tool and flow screenshot steps for visual prompt-injection hardening", "mcp-disable-screenshots", 0);
     args_parser.add_option(mcp_redact_screenshot_media, "Automatically redact untrusted visual media (<img>, <video>, <canvas>, <svg>, CSS backgrounds) during MCP screenshots", "mcp-redact-screenshot-media", 0);
-    args_parser.add_option(mcp_auto_approve, "Auto-approve sensitive MCP actions (uploads, blind logins, consequential WebMCP tools, egress decisions, extension installs) without UI prompt in --headless mode only (ignored with GUI)", "mcp-auto-approve", 0);
+    args_parser.add_option(mcp_auto_approve, "Auto-approve sensitive MCP actions (uploads, blind logins, consequential WebMCP tools, egress decisions, extension installs and enabling) without UI prompt in --headless mode only (ignored with GUI)", "mcp-auto-approve", 0);
     args_parser.add_option(mcp_max_tabs, "Maximum concurrent MCP-accessible tabs allowed (default: 16)", "mcp-max-tabs", 0, "count");
     args_parser.add_option(app_manifest_path, "Launch Ladybird in App Mode using the specified ladybird-app.json manifest", "app-manifest", 0, "path");
     args_parser.add_option(app_dir_path, "Launch Ladybird in App Mode serving a local web app directory", "app-dir", 0, "directory");
@@ -948,7 +984,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
 
     // Browsers launched by WebDriver are driven directly and must never join an existing browser process. A browser
     // that logs process statistics must not join one either, since that browser would not sample them.
-    bool coordinate_browser_process = !headless_mode.has_value() && !webdriver_browser_endpoint.has_value() && !m_stats_log && !app_manifest.has_value() && should_coordinate_browser_process();
+    bool coordinate_browser_process = !headless_mode.has_value() && !webdriver_browser_endpoint.has_value() && !m_stats_log && should_coordinate_browser_process();
 
     // Synchronous IPC used to forward URLs to an existing browser process requires an event loop.
     if (coordinate_browser_process)
@@ -1082,10 +1118,34 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                 .accounts_registry_path = move(accounts_registry_path),
                 .disable_sql_database = m_browser_options.disable_sql_database == DisableSQLDatabase::Yes,
                 .enable_webmcp_shim = app_manifest->mcp.enabled && app_manifest->mcp.allow_webmcp && !m_browser_options.mcp_disable_webmcp,
-                .webmcp_shim_token = webmcp_shim_token(),
                 .mcp_port_provider = [this]() -> Optional<u16> { return this->mcp_port(); },
                 .on_quit_requested = [this]() { quit_for_signal(); },
-                .on_launch_account = [target_flag = canonical_app_target_flag, target_value = canonical_app_target_value](StringView target_account_id) -> ErrorOr<void> {
+                .on_launch_account = [this, target_flag = canonical_app_target_flag, target_value = canonical_app_target_value, app_storage_id = app_manifest->storage_id](StringView target_account_id) -> ErrorOr<void> {
+                    auto target_account = TRY(String::from_utf8(target_account_id));
+                    auto runtime_descriptor_path = LexicalPath::join(
+                        m_instance_data_directory,
+                        "AppRuntime"sv,
+                        ByteString::formatted("{}--{}.json", app_storage_id, target_account_id))
+                                                       .string();
+                    if (app_runtime_descriptor_is_live(runtime_descriptor_path))
+                        return {};
+
+                    Vector<String> exited_accounts;
+                    for (auto const& [account_id, pid] : m_app_account_processes) {
+                        if (!is_app_process_running(pid))
+                            exited_accounts.append(account_id);
+                    }
+                    for (auto const& account_id : exited_accounts)
+                        m_app_account_processes.remove(account_id);
+
+                    if (auto pid = m_app_account_processes.get(target_account); pid.has_value())
+                        return {};
+                    if (m_app_account_processes.size() >= AppAccountRegistry::maximum_account_count)
+                        return Error::from_string_literal("Maximum App Mode account process count reached");
+                    auto now = MonotonicTime::now();
+                    if (m_last_app_account_launch.has_value() && now - *m_last_app_account_launch < minimum_app_account_launch_interval)
+                        return Error::from_string_literal("App Mode account launch rate limit reached");
+
                     auto executable = TRY(Core::System::current_executable_path());
                     Vector<ByteString> arguments;
                     if (!target_flag.is_empty() && !target_value.is_empty()) {
@@ -1094,21 +1154,22 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     }
                     arguments.append("--account"sv);
                     arguments.append(ByteString { target_account_id });
-                    TRY(Core::Process::spawn({
+                    auto process = TRY(Core::Process::spawn({
                         .executable = move(executable),
                         .new_process_group = true,
                         .arguments = arguments,
                     }));
+                    m_app_account_processes.set(move(target_account), process.pid());
+                    m_last_app_account_launch = now;
                     return {};
                 },
-                .on_service_open = [this](StringView service_id, Optional<URL::URL> url, bool activate, bool reuse, Optional<String> container_override) -> ErrorOr<AppServiceTabState> {
+                .on_service_open = [this](StringView service_id, Optional<URL::URL> url, bool activate, bool reuse) -> ErrorOr<AppServiceTabState> {
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value())
                         return Error::from_string_literal("Service is not declared in manifest");
 
                     auto target_url = url.value_or(svc->default_url);
                     auto service_key = TRY(String::from_utf8(service_id));
-                    String effective_container = container_override.has_value() ? *container_override : svc->container;
 
                     auto build_state = [&](ViewImplementation const& view) -> AppServiceTabState {
                         return {
@@ -1122,25 +1183,25 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         };
                     };
 
-                    if (reuse) {
-                        if (auto existing = find_or_adopt_service_view(*svc, effective_container.bytes_as_string_view()); existing.has_value()) {
-                            if (!container_override.has_value() || existing->container_id() == *container_override) {
-                                if (url.has_value())
-                                    existing->load_from_browser_ui(target_url);
-                                if (activate && existing->on_activate_tab)
-                                    existing->on_activate_tab();
-                                return build_state(*existing);
-                            }
-                        }
+                    if (auto existing = find_or_adopt_service_view(*svc); existing.has_value()) {
+                        if (!reuse)
+                            return Error::from_string_literal("Service tab is already open; close it before opening a replacement");
+                        if (url.has_value())
+                            existing->load_from_browser_ui(target_url);
+                        if (activate && existing->on_activate_tab)
+                            existing->on_activate_tab();
+                        return build_state(*existing);
                     }
 
-                    auto svc_policy = effective_container_mcp_policy(effective_container);
+                    auto svc_policy = effective_container_mcp_policy(svc->container);
                     auto initial_mode = m_browser_options.mcp_webmcp_only
                         ? MCPAccessMode::WebMCPOnly
                         : svc_policy.value_or(MCPAccessMode::Full);
                     if (initial_mode == MCPAccessMode::Blocked)
                         return Error::from_string_literal("Service container is blocked by MCP container policy (--mcp-container-policies)");
-                    auto view = open_automation_view(activate ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, initial_mode, effective_container);
+                    if (list_allowed_tabs().size() >= mcp_security_policy().max_tabs)
+                        return Error::from_string_literal("Maximum concurrent MCP tabs limit reached (--mcp-max-tabs)");
+                    auto view = open_automation_view(activate ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, initial_mode, svc->container);
                     if (!view.has_value() || view->is_private() == IsPrivate::Yes)
                         return Error::from_string_literal("UI unavailable to open service tab");
 
@@ -1152,7 +1213,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value())
                         return Error::from_string_literal("Service is not declared in manifest");
-                    auto view = find_or_adopt_service_view(*svc);
+                    auto view = find_mapped_service_view(*svc);
                     if (!view.has_value())
                         return Error::from_string_literal("Service tab is not open");
                     if (view->on_activate_tab)
@@ -1173,7 +1234,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value())
                         return Error::from_string_literal("Service is not declared in manifest");
-                    auto view = find_or_adopt_service_view(*svc);
+                    auto view = find_mapped_service_view(*svc);
                     if (!view.has_value())
                         return Error::from_string_literal("Service tab is not open");
                     view->load_from_browser_ui(url);
@@ -1188,11 +1249,13 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     };
                 },
                 .on_service_close = [this](StringView service_id) -> ErrorOr<bool> {
-                    auto existing_id = m_app_service_tabs.take(service_id);
-                    if (!existing_id.has_value())
+                    auto svc = m_app_mode_server->find_effective_service(service_id);
+                    if (!svc.has_value())
+                        return Error::from_string_literal("Service is not declared in manifest");
+                    auto view = find_mapped_service_view(*svc);
+                    if (!view.has_value())
                         return false;
-                    if (auto view = ViewImplementation::find_view_by_id(*existing_id); view.has_value())
-                        view->force_close();
+                    view->force_close();
                     return true;
                 },
                 .on_service_list = [this]() -> Vector<AppServiceTabState> {
@@ -1206,7 +1269,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
 
                     Vector<AppServiceTabState> states;
                     for (auto const& svc : m_app_mode_server->effective_services()) {
-                        auto view = find_or_adopt_service_view(svc);
+                        auto view = find_mapped_service_view(svc);
                         if (!view.has_value())
                             continue;
                         states.append(AppServiceTabState {
@@ -1227,7 +1290,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         on_complete({}, "Service eval is not permitted"_string);
                         return;
                     }
-                    auto view = find_or_adopt_service_view(*svc);
+                    auto view = find_mapped_service_view(*svc);
                     if (!view.has_value()) {
                         on_complete({}, "Service tab is not open"_string);
                         return;
@@ -1387,16 +1450,20 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                 .on_flows_cancel_run = [this](StringView run_id) -> bool {
                     return app_flow_runner().cancel_run(run_id);
                 },
-                .on_service_run_flow = [this](StringView service_id, Optional<String> flow_id, Optional<FlowDefinition> inline_flow, HashMap<String, String> variables, HashTable<String> tainted_variables, bool open_if_closed, bool activate, bool close_on_finish, bool wait_for_completion, Function<void(Optional<FlowRunRecord>, Optional<String>)> on_done) {
+                .on_service_run_flow = [this](StringView service_id, Optional<String> flow_id, Optional<FlowDefinition> inline_flow, HashMap<String, String> variables, HashTable<String> tainted_variables, Optional<String> tainted_variables_origin, bool open_if_closed, bool activate, bool close_on_finish, bool wait_for_completion, Function<void(Optional<FlowRunRecord>, Optional<String>)> on_done) {
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value() || !svc->allow_flows) {
                         on_done({}, "Service 'flows' permission is disabled or service undeclared"_string);
                         return;
                     }
-                    auto view = find_or_adopt_service_view(*svc);
+                    auto view = find_mapped_service_view(*svc);
                     if (!view.has_value()) {
                         if (!open_if_closed) {
                             on_done({}, "Service tab is not open"_string);
+                            return;
+                        }
+                        if (list_allowed_tabs().size() >= mcp_security_policy().max_tabs) {
+                            on_done({}, "Maximum concurrent MCP tabs limit reached (--mcp-max-tabs)"_string);
                             return;
                         }
                         view = open_automation_view(activate ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, MCPAccessMode::Full, svc->container);
@@ -1441,6 +1508,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     req.tab_id = view->view_id();
                     req.variables = move(variables);
                     req.tainted_variables = move(tainted_variables);
+                    req.tainted_variables_origin = move(tainted_variables_origin);
                     req.allowed_origins = svc->origins;
                     req.allow_eval = svc->allow_eval;
                     req.require_mcp_permission = false;
@@ -1619,7 +1687,7 @@ void Application::create_mach_port_server([[maybe_unused]] ByteString const& pro
     set_mach_server_name(m_mach_port_server->server_port_name());
 
     m_mach_port_server->on_bootstrap_request = [this](IPC::MachBootstrapListener::BootstrapRequest request) {
-        auto result = m_transport_bootstrap_server.handle_bootstrap_request(request.pid, move(request.reply_port));
+        auto result = m_transport_bootstrap_server.handle_bootstrap_request(request.pid, request.audit_token, move(request.reply_port));
         if (result.is_error()) {
             dbgln("Unable to bootstrap helper process {}: {}", request.pid, result.error());
             return;
@@ -3726,12 +3794,6 @@ Optional<Process&> Application::find_process(pid_t pid)
 
 void Application::process_did_exit(Process&& process, Optional<int>)
 {
-#if defined(AK_OS_MACOS)
-    // A helper that exits before it fetches its transport leaves its ports registered. Holding them would keep the
-    // other end of the transport from noticing that the helper is gone.
-    m_transport_bootstrap_server.unregister_child_transport(process.pid());
-#endif
-
     if (m_event_loop->was_exit_requested())
         return;
 
@@ -5567,8 +5629,13 @@ static bool is_view_mcp_eligible(ViewImplementation const& view, bool require_mc
         return false;
     if (!mcp_container_is_allowed_by_policy(view.container_id(), policy))
         return false;
+    auto const* application = Application::is_initialized() ? &Application::the() : nullptr;
+    bool is_same_origin_effective = view.mcp_access_mode() == MCPAccessMode::SameOrigin
+        || (application && application->effective_tab_capabilities(view).pin_origin);
+    if (is_same_origin_effective && !mcp_url_is_within_same_origin_boundary(view.url(), view.mcp_pinned_origin()))
+        return false;
     if (enforce_domain_policy
-        && !(Application::is_initialized() && Application::the().is_mcp_artifact_preview_url(view.url()))
+        && !(application && application->is_mcp_artifact_preview_url(view.url()))
         && mcp_validate_url_against_policy(view.url(), policy).is_error())
         return false;
     return true;
@@ -5827,13 +5894,24 @@ ErrorOr<void> Application::launch_mcp_server()
     return {};
 }
 
-Optional<ViewImplementation&> Application::find_or_adopt_service_view(AppServiceConfig const& svc, Optional<StringView> preferred_container)
+Optional<ViewImplementation&> Application::find_mapped_service_view(AppServiceConfig const& svc)
 {
     if (auto existing_id = m_app_service_tabs.get(svc.id); existing_id.has_value()) {
-        if (auto existing = ViewImplementation::find_view_by_id(*existing_id); existing.has_value())
+        if (auto existing = ViewImplementation::find_view_by_id(*existing_id); existing.has_value()
+            && !existing->owner_view_id().has_value()
+            && existing->is_private() == IsPrivate::No
+            && existing->container_id() == svc.container
+            && AppManifest::is_service_origin_allowed(svc, existing->url()))
             return existing;
         m_app_service_tabs.remove(svc.id);
     }
+    return {};
+}
+
+Optional<ViewImplementation&> Application::find_or_adopt_service_view(AppServiceConfig const& svc)
+{
+    if (auto existing = find_mapped_service_view(svc); existing.has_value())
+        return existing;
 
     HashTable<u64> claimed_view_ids;
     for (auto const& [other_svc_id, mapped_view_id] : m_app_service_tabs) {
@@ -5841,9 +5919,7 @@ Optional<ViewImplementation&> Application::find_or_adopt_service_view(AppService
             claimed_view_ids.set(mapped_view_id);
     }
 
-    StringView desired_container = preferred_container.value_or(svc.container.bytes_as_string_view());
     Optional<u64> exact_id;
-    Optional<u64> fallback_id;
 
     ViewImplementation::for_each_view([&](ViewImplementation& view) {
         if (view.owner_view_id().has_value() || view.is_private() == IsPrivate::Yes)
@@ -5852,19 +5928,16 @@ Optional<ViewImplementation&> Application::find_or_adopt_service_view(AppService
             return IterationDecision::Continue;
         if (!AppManifest::is_service_origin_allowed(svc, view.url()))
             return IterationDecision::Continue;
-        if (view.container_id() == desired_container) {
+        if (view.container_id() == svc.container) {
             exact_id = view.view_id();
             return IterationDecision::Break;
         }
-        if (desired_container.is_empty() && !fallback_id.has_value())
-            fallback_id = view.view_id();
         return IterationDecision::Continue;
     });
 
-    if (exact_id.has_value() || fallback_id.has_value()) {
-        auto chosen_id = exact_id.value_or(*fallback_id);
-        m_app_service_tabs.set(svc.id, chosen_id);
-        return ViewImplementation::find_view_by_id(chosen_id);
+    if (exact_id.has_value()) {
+        m_app_service_tabs.set(svc.id, *exact_id);
+        return ViewImplementation::find_view_by_id(*exact_id);
     }
     return {};
 }
@@ -6458,6 +6531,10 @@ void Application::did_revoke_mcp_access_for_view(u64 view_id)
 {
     clear_mcp_network_intercept_rules_for_view(view_id);
     fail_mcp_requests_for_view(view_id, mcp_denied_message);
+    if (m_flow_runner)
+        m_flow_runner->did_revoke_mcp_access_for_view(view_id);
+    if (m_app_flow_runner)
+        m_app_flow_runner->did_revoke_mcp_access_for_view(view_id);
     clear_view_mcp_secret_taint(view_id);
     m_mcp_console_logs.remove(view_id);
     m_mcp_network_requests.remove(view_id);
@@ -6476,6 +6553,8 @@ void Application::did_close_mcp_view(u64 view_id)
     m_app_service_inflight_requests.remove(view_id);
     fail_mcp_requests_for_view(view_id, "Tab closed"sv);
     clear_view_mcp_secret_taint(view_id);
+    m_webmcp_invocation_tokens.remove(view_id);
+    m_webmcp_invocation_api_names.remove(view_id);
     m_mcp_content_queues.remove(view_id);
     m_mcp_console_logs.remove(view_id);
     m_mcp_network_requests.remove(view_id);
@@ -6633,6 +6712,7 @@ void Application::dispatch_next_mcp_content_command(u64 view_id)
 
         auto command_id = m_next_mcp_command_id++;
         queue.in_flight_command_id = command_id;
+        queue.in_flight_requires_mcp_permission = command.require_mcp_permission;
         queue.in_flight_callback = move(command.on_complete);
         m_mcp_command_to_view.set(command_id, view_id);
 
@@ -6681,6 +6761,9 @@ bool Application::did_complete_mcp_content_command(u64 command_id, Web::WebDrive
         queue.in_flight_timer.clear();
     }
     queue.in_flight_command_id.clear();
+
+    if (!find_automation_view(*view_id, queue.in_flight_requires_mcp_permission).has_value())
+        response = Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, String::from_utf8_without_validation(mcp_denied_message.bytes()));
 
     if (auto callback = move(queue.in_flight_callback))
         callback(move(response));
@@ -6970,6 +7053,11 @@ void Application::mark_view_mcp_secret_tainted(u64 view_id, StringView secret_to
 
 void Application::clear_view_mcp_secret_taint(u64 view_id)
 {
+    if (is_view_mcp_secret_tainted(view_id)) {
+        // Quarantined observability must be discarded before the MCP read gate is reopened.
+        m_mcp_console_logs.remove(view_id);
+        m_mcp_network_requests.remove(view_id);
+    }
     m_mcp_secret_tainted_views.remove(view_id);
     m_mcp_snapshot_baselines.remove(view_id);
 }
@@ -8078,6 +8166,156 @@ void Application::find_elements(u64 tab_id, String selector, String strategy, MC
 }
 
 static constexpr size_t max_mcp_buffered_events = 200;
+static constexpr size_t max_mcp_console_text_size = 16 * KiB;
+static constexpr size_t max_mcp_console_location_size = 4 * KiB;
+static constexpr size_t max_mcp_console_buffer_size = 1 * MiB;
+
+// Append as much valid UTF-8 as fits, marking a truncated value when possible.
+static bool append_mcp_console_text(StringBuilder& builder, StringView text, size_t maximum_size)
+{
+    if (builder.length() >= maximum_size)
+        return text.is_empty();
+    if (text.length() <= maximum_size - builder.length()) {
+        builder.append(text);
+        return true;
+    }
+
+    auto remaining = maximum_size - builder.length();
+    constexpr auto ellipsis = "..."sv;
+    auto ellipsis_size = min(remaining, ellipsis.length());
+    auto prefix_size = remaining - ellipsis_size;
+    Utf8View utf8_text { text };
+    for (auto iterator = utf8_text.begin(); !iterator.done(); ++iterator) {
+        auto code_point = *iterator;
+        size_t code_point_size = 4;
+        if (code_point <= 0x7f)
+            code_point_size = 1;
+        else if (code_point <= 0x7ff)
+            code_point_size = 2;
+        else if (code_point <= 0xffff)
+            code_point_size = 3;
+        if (code_point_size > prefix_size)
+            break;
+        builder.append_code_point(code_point);
+        prefix_size -= code_point_size;
+    }
+    builder.append(ellipsis.substring_view(0, ellipsis_size));
+    return false;
+}
+
+static Optional<size_t> mcp_console_json_escaped_size(StringView string, size_t maximum_size)
+{
+    size_t size = 0;
+    for (auto byte : string.bytes()) {
+        size_t escaped_size = 1;
+        switch (byte) {
+        case '\b':
+        case '\n':
+        case '\t':
+        case '"':
+        case '\\':
+            escaped_size = 2;
+            break;
+        default:
+            if (byte <= 0x1f)
+                escaped_size = 6;
+            break;
+        }
+        if (escaped_size > maximum_size - size)
+            return {};
+        size += escaped_size;
+    }
+    return size;
+}
+
+// Determine whether serialization fits before asking JsonValue to allocate or append the complete representation.
+static Optional<size_t> mcp_console_json_size(JsonValue const& value, size_t maximum_size)
+{
+    size_t size = 0;
+
+    auto add_size = [&](size_t additional_size) {
+        if (additional_size > maximum_size - size)
+            return false;
+        size += additional_size;
+        return true;
+    };
+
+    if (value.is_string()) {
+        if (!add_size(2))
+            return {};
+        auto escaped_size = mcp_console_json_escaped_size(value.as_string(), maximum_size - size);
+        if (!escaped_size.has_value() || !add_size(*escaped_size))
+            return {};
+    } else if (value.is_array()) {
+        if (!add_size(2))
+            return {};
+        bool fits = true;
+        bool first = true;
+        value.as_array().for_each([&](JsonValue const& item) {
+            if (!fits)
+                return;
+            if (!first && !add_size(1)) {
+                fits = false;
+                return;
+            }
+            first = false;
+            auto item_size = mcp_console_json_size(item, maximum_size - size);
+            if (!item_size.has_value() || !add_size(*item_size))
+                fits = false;
+        });
+        if (!fits)
+            return {};
+    } else if (value.is_object()) {
+        if (!add_size(2))
+            return {};
+        bool fits = true;
+        bool first = true;
+        value.as_object().for_each_member([&](String const& name, JsonValue const& member) {
+            if (!fits)
+                return;
+            if (!first && !add_size(1)) {
+                fits = false;
+                return;
+            }
+            first = false;
+            if (!add_size(3)) {
+                fits = false;
+                return;
+            }
+            auto name_size = mcp_console_json_escaped_size(name, maximum_size - size);
+            if (!name_size.has_value() || !add_size(*name_size)) {
+                fits = false;
+                return;
+            }
+            auto member_size = mcp_console_json_size(member, maximum_size - size);
+            if (!member_size.has_value() || !add_size(*member_size))
+                fits = false;
+        });
+        if (!fits)
+            return {};
+    } else {
+        auto serialized = value.serialized();
+        if (!add_size(serialized.bytes().size()))
+            return {};
+    }
+
+    return size;
+}
+
+static Optional<String> mcp_console_location(Optional<StackFrame> const& frame)
+{
+    if (!frame.has_value() || !frame->file.has_value())
+        return {};
+
+    StringBuilder location;
+    if (append_mcp_console_text(location, *frame->file, max_mcp_console_location_size)) {
+        append_mcp_console_text(location, ":"sv, max_mcp_console_location_size);
+        append_mcp_console_text(location, String::number(frame->line.value_or(0)), max_mcp_console_location_size);
+        append_mcp_console_text(location, ":"sv, max_mcp_console_location_size);
+        append_mcp_console_text(location, String::number(frame->column.value_or(0)), max_mcp_console_location_size);
+    }
+    return MUST(location.to_string());
+}
 
 static StringView mcp_console_level_name(JS::ConsoleLogLevel level)
 {
@@ -8120,9 +8358,10 @@ static StringView mcp_console_level_name(JS::ConsoleLogLevel level)
 
 void Application::record_mcp_console_output(u64 view_id, ConsoleOutput const& output)
 {
+    if (is_view_mcp_secret_tainted(view_id))
+        return;
+
     auto& entries = m_mcp_console_logs.ensure(view_id, [] { return Vector<MCPConsoleEntry> {}; });
-    while (entries.size() >= max_mcp_buffered_events)
-        entries.take_first();
 
     MCPConsoleEntry entry;
     entry.timestamp_ms = output.timestamp.milliseconds_since_epoch();
@@ -8134,38 +8373,70 @@ void Application::record_mcp_console_output(u64 view_id, ConsoleOutput const& ou
             entry.level = String::from_utf8_without_validation(mcp_console_level_name(log.level).bytes());
             StringBuilder text;
             for (size_t i = 0; i < log.arguments.size(); ++i) {
-                if (i > 0)
-                    text.append(' ');
+                if (i > 0 && !append_mcp_console_text(text, " "sv, max_mcp_console_text_size))
+                    break;
                 auto const& arg = log.arguments[i];
-                if (arg.is_string())
-                    text.append(arg.as_string());
-                else
-                    text.append(arg.serialized());
+                if (arg.is_string()) {
+                    if (!append_mcp_console_text(text, arg.as_string(), max_mcp_console_text_size))
+                        break;
+                    continue;
+                }
+
+                auto remaining = max_mcp_console_text_size - text.length();
+                auto serialized_size = mcp_console_json_size(arg, remaining);
+                if (serialized_size.has_value()) {
+                    arg.serialize(text);
+                } else if (!append_mcp_console_text(text, "[value omitted]"sv, max_mcp_console_text_size)) {
+                    break;
+                }
             }
             entry.text = MUST(text.to_string());
-            if (log.location.has_value() && log.location->file.has_value())
-                entry.location = MUST(String::formatted("{}:{}:{}", *log.location->file, log.location->line.value_or(0), log.location->column.value_or(0)));
+            entry.location = mcp_console_location(log.location);
         },
         [&](ConsoleError const& err) {
             entry.kind = "exception"_string;
             entry.level = "error"_string;
-            entry.text = MUST(String::formatted("{}: {}", err.name, err.message));
-            if (!err.trace.is_empty() && err.trace.first().file.has_value())
-                entry.location = MUST(String::formatted("{}:{}:{}", *err.trace.first().file, err.trace.first().line.value_or(0), err.trace.first().column.value_or(0)));
+            StringBuilder text;
+            if (append_mcp_console_text(text, err.name, max_mcp_console_text_size)
+                && append_mcp_console_text(text, ": "sv, max_mcp_console_text_size))
+                append_mcp_console_text(text, err.message, max_mcp_console_text_size);
+            entry.text = MUST(text.to_string());
+            if (!err.trace.is_empty())
+                entry.location = mcp_console_location(err.trace.first());
         },
         [&](ConsoleTrace const& trace) {
             entry.kind = "trace"_string;
             entry.level = "trace"_string;
-            entry.text = trace.label;
-            if (!trace.stack.is_empty() && trace.stack.first().file.has_value())
-                entry.location = MUST(String::formatted("{}:{}:{}", *trace.stack.first().file, trace.stack.first().line.value_or(0), trace.stack.first().column.value_or(0)));
+            StringBuilder text;
+            append_mcp_console_text(text, trace.label, max_mcp_console_text_size);
+            entry.text = MUST(text.to_string());
+            if (!trace.stack.is_empty())
+                entry.location = mcp_console_location(trace.stack.first());
         },
         [&](ConsoleGroupEnd const&) {
             should_store = false;
         });
 
-    if (should_store)
-        entries.append(move(entry));
+    if (!should_store)
+        return;
+
+    auto entry_size = [](MCPConsoleEntry const& entry) {
+        return sizeof(MCPConsoleEntry) + entry.kind.bytes().size() + entry.level.bytes().size() + entry.text.bytes().size()
+            + entry.location.map([](String const& location) { return location.bytes().size(); }).value_or(0);
+    };
+    auto new_entry_size = entry_size(entry);
+    if (new_entry_size > max_mcp_console_buffer_size)
+        return;
+    size_t buffered_size = 0;
+    for (auto const& buffered_entry : entries)
+        buffered_size += entry_size(buffered_entry);
+
+    while (!entries.is_empty()
+        && (entries.size() >= max_mcp_buffered_events || buffered_size > max_mcp_console_buffer_size - new_entry_size)) {
+        buffered_size -= entry_size(entries.first());
+        entries.take_first();
+    }
+    entries.append(move(entry));
 }
 
 static Optional<Web::HTML::CrossProcessId> active_top_level_document_id_for_mcp_view(u64 view_id)
@@ -8178,6 +8449,9 @@ static Optional<Web::HTML::CrossProcessId> active_top_level_document_id_for_mcp_
 
 void Application::record_mcp_network_request_started(u64 view_id, u64 request_id, u64 transport_epoch, URL::URL const& url, ByteString const& method, Optional<String> const& initiator_type, Optional<URL::Origin> const& initiator_origin, Optional<Web::HTML::CrossProcessId> initiating_top_level_document_id, URL::URL const& source_url, bool is_navigation_request)
 {
+    if (is_view_mcp_secret_tainted(view_id))
+        return;
+
     auto& entries = m_mcp_network_requests.ensure(view_id, [] { return Vector<MCPNetworkEntry> {}; });
     while (entries.size() >= max_mcp_buffered_events)
         entries.take_first();
@@ -8203,6 +8477,9 @@ void Application::record_mcp_network_request_started(u64 view_id, u64 request_id
 
 void Application::record_mcp_network_response_headers(u64 view_id, u64 request_id, u64 transport_epoch, u32 status_code, Optional<String> const& reason_phrase, Optional<String> const& content_type)
 {
+    if (is_view_mcp_secret_tainted(view_id))
+        return;
+
     auto entries = m_mcp_network_requests.get(view_id);
     if (!entries.has_value())
         return;
@@ -8280,6 +8557,9 @@ void Application::record_mcp_network_response_body(u64 view_id, u64 request_id, 
 
 void Application::record_mcp_network_response_body_completed(u64 view_id, u64 request_id, u64 transport_epoch)
 {
+    if (is_view_mcp_secret_tainted(view_id))
+        return;
+
     auto entries = m_mcp_network_requests.get(view_id);
     if (!entries.has_value())
         return;
@@ -8297,6 +8577,9 @@ void Application::record_mcp_network_response_body_completed(u64 view_id, u64 re
 
 void Application::record_mcp_network_request_finished(u64 view_id, u64 request_id, u64 transport_epoch, u64 body_size, Optional<Requests::NetworkError> const& network_error)
 {
+    if (is_view_mcp_secret_tainted(view_id))
+        return;
+
     auto entries = m_mcp_network_requests.get(view_id);
     if (!entries.has_value())
         return;
@@ -8483,7 +8766,12 @@ const scrollElementIntoNestedView = (el) => {
 )JS"sv;
 
 static constexpr auto mcp_webmcp_shim_js = R"WEBMCP(
-if (!window.__ladybirdWebMCP) {
+const __ladybirdNativeApiName = typeof arguments !== 'undefined'
+    && arguments[0]
+    && typeof arguments[0].native_api_name === 'string'
+  ? arguments[0].native_api_name
+  : '';
+if (__ladybirdNativeApiName && !window[__ladybirdNativeApiName]) {
   const _shimToken = (typeof __lbShimToken === 'string') ? __lbShimToken : '';
   const _Map = Map;
   const _Set = Set;
@@ -8493,6 +8781,11 @@ if (!window.__ladybirdWebMCP) {
   const _hasOwn = Object.prototype.hasOwnProperty;
   const _jsonParse = JSON.parse;
   const _jsonStringify = JSON.stringify;
+  const nativeInvocationToken = typeof arguments !== 'undefined'
+      && arguments[0]
+      && typeof arguments[0].native_invocation_token === 'string'
+    ? arguments[0].native_invocation_token
+    : '';
 
   const isSecure = Boolean(window.isSecureContext)
     || location.protocol === 'https:'
@@ -8727,7 +9020,9 @@ if (!window.__ladybirdWebMCP) {
   ]);
 
   const api = _freeze({
-    inspectTool: (name, ticket) => {
+    inspectTool: (name, ticket, opts = {}) => {
+      if (!nativeInvocationToken || opts.nativeInvocationToken !== nativeInvocationToken)
+        return { error: 'WebMCP inspection requires native browser authorization' };
       const tool = resolveTool(name);
       if (!tool) return { found: false };
 
@@ -8745,6 +9040,8 @@ if (!window.__ladybirdWebMCP) {
     },
 
     listTools: (opts = {}) => {
+      if (!nativeInvocationToken || opts.nativeInvocationToken !== nativeInvocationToken)
+        return { error: 'WebMCP enumeration requires native browser authorization' };
       const includeDeclarative = opts.includeDeclarative !== false;
       const tools = [];
       const seenNames = new _Set();
@@ -8790,6 +9087,8 @@ if (!window.__ladybirdWebMCP) {
     },
 
     callTool: async (name, args, opts = {}) => {
+      if (!nativeInvocationToken || opts.nativeInvocationToken !== nativeInvocationToken)
+        return { error: 'WebMCP invocation requires native browser authorization' };
       const toolName = typeof name === 'string' ? name.trim() : '';
       if (!toolName)
         return { error: 'Tool name must be a non-empty string' };
@@ -8902,7 +9201,7 @@ if (!window.__ladybirdWebMCP) {
     },
   });
 
-  _defineProperty(window, '__ladybirdWebMCP', {
+  _defineProperty(window, __ladybirdNativeApiName, {
     value: api,
     configurable: false,
     enumerable: false,
@@ -8911,11 +9210,6 @@ if (!window.__ladybirdWebMCP) {
   try { window.dispatchEvent(new CustomEvent('ladybird:webmcp-ready')); } catch (e) {}
 }
 )WEBMCP"sv;
-
-StringView webmcp_shim_javascript()
-{
-    return mcp_webmcp_shim_js;
-}
 
 String const& Application::webmcp_shim_token() const
 {
@@ -12378,15 +12672,21 @@ void Application::take_screenshot(u64 tab_id, bool redact_media, MCP::OnToolCall
         return;
     }
 
-    auto restore_media = [this, tab_id]() {
+    auto redaction_marker = generate_mcp_boundary_nonce();
+    auto restore_media = [this, tab_id, redaction_marker]() {
         if (!Application::is_initialized())
             return;
         auto cleanup_js = R"JS(
+const marker = String(arguments[0] || '');
 const removeFromRoot = (root, seen = new Set()) => {
   if (!root || seen.has(root) || typeof root.querySelector !== 'function') return;
   seen.add(root);
-  const st = root.querySelector('#__ladybird_mcp_redact_media');
-  if (st && st.parentNode) st.parentNode.removeChild(st);
+  const styles = root.querySelectorAll('style[data-ladybird-mcp-redact-media]');
+  for (let i = 0; i < styles.length; i++) {
+    const st = styles[i];
+    if (st.getAttribute('data-ladybird-mcp-redact-media') === marker && st.parentNode)
+      st.parentNode.removeChild(st);
+  }
   const all = root.querySelectorAll('*');
   for (let i = 0; i < all.length; i++) {
     if (all[i].shadowRoot) removeFromRoot(all[i].shadowRoot, seen);
@@ -12400,22 +12700,27 @@ return { restored: true };
 )JS"_string;
         JsonObject cleanup_payload;
         cleanup_payload.set("script"sv, move(cleanup_js));
-        cleanup_payload.set("args"sv, JsonArray {});
+        JsonArray cleanup_args;
+        cleanup_args.must_append(redaction_marker);
+        cleanup_payload.set("args"sv, move(cleanup_args));
         enqueue_mcp_webdriver_command(tab_id, "execute_script"_string, move(cleanup_payload), {}, [](Web::WebDriver::Response) { });
     };
 
     auto redact_js = R"JS(
 const done = arguments[arguments.length - 1];
+const marker = String(arguments[0] || '');
 const cssText = 'img, picture, video, canvas, svg, object, embed, input[type="image"], iframe, frame { visibility: hidden !important; } * { background-image: none !important; border-image: none !important; list-style-image: none !important; mask-image: none !important; -webkit-mask-image: none !important; } *::before, *::after { content: none !important; background-image: none !important; }';
+const installedStyles = [];
 const injectIntoRoot = (root, ownerDoc, seen = new Set()) => {
   if (!root || seen.has(root)) return;
   seen.add(root);
   const target = (root === ownerDoc) ? (ownerDoc.head || ownerDoc.documentElement) : root;
-  if (target && typeof root.querySelector === 'function' && !root.querySelector('#__ladybird_mcp_redact_media')) {
+  if (target) {
     const st = ownerDoc.createElement('style');
-    st.id = '__ladybird_mcp_redact_media';
+    st.setAttribute('data-ladybird-mcp-redact-media', marker);
     st.textContent = cssText;
     target.appendChild(st);
+    installedStyles.push(st);
   }
   if (typeof root.querySelectorAll === 'function') {
     const all = root.querySelectorAll('*');
@@ -12432,7 +12737,18 @@ let finished = false;
 const finish = () => {
   if (finished) return;
   finished = true;
-  done({ redacted: true });
+  let redacted = marker.length > 0 && installedStyles.length > 0;
+  for (let i = 0; redacted && i < installedStyles.length; i++) {
+    const st = installedStyles[i];
+    redacted = st.isConnected
+      && st.getAttribute('data-ladybird-mcp-redact-media') === marker
+      && !st.hasAttribute('media')
+      && st.textContent === cssText
+      && st.sheet
+      && !st.sheet.disabled
+      && st.sheet.cssRules.length === 3;
+  }
+  done({ redacted, marker, installed: installedStyles.length });
 };
 if (typeof requestAnimationFrame === 'function') {
   requestAnimationFrame(() => requestAnimationFrame(finish));
@@ -12441,12 +12757,27 @@ setTimeout(finish, 120);
 )JS"_string;
     JsonObject redact_payload;
     redact_payload.set("script"sv, move(redact_js));
-    redact_payload.set("args"sv, JsonArray {});
+    JsonArray redact_args;
+    redact_args.must_append(redaction_marker);
+    redact_payload.set("args"sv, move(redact_args));
 
-    enqueue_mcp_webdriver_command(tab_id, "execute_async_script"_string, move(redact_payload), {}, [this, tab_id, restore_media = move(restore_media), build_screenshot_result = move(build_screenshot_result), on_complete = move(on_complete)](Web::WebDriver::Response redact_resp) mutable {
+    enqueue_mcp_webdriver_command(tab_id, "execute_async_script"_string, move(redact_payload), {}, [this, tab_id, redaction_marker = move(redaction_marker), restore_media = move(restore_media), build_screenshot_result = move(build_screenshot_result), on_complete = move(on_complete)](Web::WebDriver::Response redact_resp) mutable {
         if (redact_resp.is_error()) {
             restore_media();
             on_complete(mcp_error_result("Failed to redact media before screenshot; refusing unredacted capture"sv));
+            return;
+        }
+        if (!redact_resp.value().is_object()) {
+            restore_media();
+            on_complete(mcp_error_result("Failed to verify media redaction before screenshot; refusing unredacted capture"sv));
+            return;
+        }
+        auto const& redaction_result = redact_resp.value().as_object();
+        if (!redaction_result.get_bool("redacted"sv).value_or(false)
+            || redaction_result.get_string("marker"sv).value_or(String {}) != redaction_marker
+            || redaction_result.get_u64("installed"sv).value_or(0) == 0) {
+            restore_media();
+            on_complete(mcp_error_result("Failed to verify media redaction before screenshot; refusing unredacted capture"sv));
             return;
         }
         enqueue_mcp_webdriver_command(tab_id, "take_screenshot"_string, JsonValue {}, {}, [restore_media = move(restore_media), build_screenshot_result = move(build_screenshot_result), on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
@@ -12681,8 +13012,8 @@ void Application::install_unpacked_extension(String path, MCP::OnToolCallComplet
         return;
     }
 
-    auto summary = MUST(String::formatted("Install unpacked extension from {}", path));
-    auto details = path;
+    auto summary = MUST(String::formatted("Register disabled unpacked extension from {}", path));
+    auto details = MUST(String::formatted("Ladybird will validate and register this local extension, but it will remain disabled until you separately review and approve enabling it.\n\nPath: {}", path));
     request_mcp_user_approval_any_view("install_extension"_string, move(summary), move(details), [this, path = move(path), on_complete = move(on_complete)](bool approved) mutable {
         if (m_mcp_paused) {
             on_complete(mcp_error_result("MCP automation is currently paused by the user"sv));
@@ -12693,7 +13024,7 @@ void Application::install_unpacked_extension(String path, MCP::OnToolCallComplet
             return;
         }
         (void)extension_manager();
-        auto installed = extension_store().install_unpacked(path.to_byte_string());
+        auto installed = extension_store().install_unpacked(path.to_byte_string(), ExtensionInstallState::Disabled);
         if (installed.is_error()) {
             on_complete(mcp_error_result(MUST(String::formatted("Failed to install unpacked extension: {}", installed.error()))));
             return;
@@ -12701,6 +13032,7 @@ void Application::install_unpacked_extension(String path, MCP::OnToolCallComplet
         auto refreshed = extension_store().get_extension(installed.value().manifest.id).value_or(installed.release_value());
         JsonObject result;
         result.set("installed"sv, true);
+        result.set("requires_enable_approval"sv, true);
         result.set("extension"sv, serialize_extension(refreshed));
         on_complete(mcp_ok_json(JsonValue { move(result) }));
     });
@@ -12709,16 +13041,59 @@ void Application::install_unpacked_extension(String path, MCP::OnToolCallComplet
 void Application::set_extension_enabled(String extension_id, bool enabled, MCP::OnToolCallComplete on_complete)
 {
     (void)extension_manager();
-    auto updated = extension_store().set_enabled(extension_id, enabled);
-    if (updated.is_error()) {
-        on_complete(mcp_error_result(MUST(String::formatted("Failed updating extension: {}", updated.error()))));
+    auto existing = extension_store().get_extension(extension_id);
+    if (!existing.has_value()) {
+        on_complete(mcp_error_result("Failed updating extension: Extension not found"sv));
         return;
     }
-    auto refreshed = extension_store().get_extension(extension_id).value_or(updated.release_value());
-    JsonObject result;
-    result.set("updated"sv, true);
-    result.set("extension"sv, serialize_extension(refreshed));
-    on_complete(mcp_ok_json(JsonValue { move(result) }));
+
+    auto update_enabled_state = [this](String const& id, bool new_enabled, MCP::OnToolCallComplete callback) {
+        auto updated = extension_store().set_enabled(id, new_enabled);
+        if (updated.is_error()) {
+            callback(mcp_error_result(MUST(String::formatted("Failed updating extension: {}", updated.error()))));
+            return;
+        }
+        auto refreshed = extension_store().get_extension(id).value_or(updated.release_value());
+        JsonObject result;
+        result.set("updated"sv, true);
+        result.set("extension"sv, serialize_extension(refreshed));
+        callback(mcp_ok_json(JsonValue { move(result) }));
+    };
+
+    if (!enabled || existing->enabled) {
+        update_enabled_state(extension_id, enabled, move(on_complete));
+        return;
+    }
+
+    if (!m_browser_options.mcp_allow_extension_install) {
+        on_complete(mcp_error_result("Enabling extensions via MCP is disabled by default for security. Enable via about:extensions or launch Ladybird with --mcp-allow-extension-install"sv));
+        return;
+    }
+    if (m_mcp_paused) {
+        on_complete(mcp_error_result("MCP automation is currently paused by the user"sv));
+        return;
+    }
+
+    auto expected_updated_at_ms = existing->updated_at_ms;
+    auto review = JsonValue { serialize_extension(*existing) }.serialized();
+    auto summary = MUST(String::formatted("Enable extension '{}' globally, including matching tabs without MCP access", existing->manifest.name));
+    auto details = MUST(String::formatted("Review this extension's permissions and matching origins before enabling it:\n\n{}\n\nEnabling runs its scripts automatically in matching normal tabs, including tabs where MCP access is blocked.", review));
+    request_mcp_user_approval_any_view("enable_extension"_string, move(summary), move(details), [this, extension_id = move(extension_id), expected_updated_at_ms, expected_review = move(review), update_enabled_state = move(update_enabled_state), on_complete = move(on_complete)](bool approved) mutable {
+        if (m_mcp_paused) {
+            on_complete(mcp_error_result("MCP automation is currently paused by the user"sv));
+            return;
+        }
+        if (!approved) {
+            on_complete(mcp_error_result("Extension enabling rejected by user (or no interactive approval UI available)"sv));
+            return;
+        }
+        auto current = extension_store().get_extension(extension_id);
+        if (!current.has_value() || current->updated_at_ms != expected_updated_at_ms || current->enabled || JsonValue { serialize_extension(*current) }.serialized() != expected_review) {
+            on_complete(mcp_error_result("Extension changed while enable approval was pending; review it again before enabling"sv));
+            return;
+        }
+        update_enabled_state(extension_id, true, move(on_complete));
+    });
 }
 
 void Application::reload_extension(String extension_id, MCP::OnToolCallComplete on_complete)
@@ -12783,15 +13158,43 @@ void Application::inject_extension(String extension_id, Optional<u64> tab_id, MC
 
 void Application::inject_webmcp_shim_if_needed(ViewImplementation& view, URL::URL const& url)
 {
-    if (!m_mcp || view.owner_view_id().has_value() || view.is_private() == IsPrivate::Yes || !view.is_mcp_access_allowed())
+    if (!m_mcp || m_browser_options.mcp_disable_webmcp || view.owner_view_id().has_value() || view.is_private() == IsPrivate::Yes || !view.is_mcp_access_allowed())
         return;
     if (!url.scheme().is_one_of("http"sv, "https"sv))
         return;
 
+    JsonObject cfg;
+    cfg.set("native_invocation_token"sv, ensure_webmcp_invocation_token(view.view_id()));
+    cfg.set("native_api_name"sv, ensure_webmcp_invocation_api_name(view.view_id()));
+    JsonArray args;
+    args.must_append(move(cfg));
+
     JsonObject payload;
     payload.set("script"sv, build_mcp_webmcp_shim_js());
-    payload.set("args"sv, JsonArray {});
+    payload.set("args"sv, move(args));
     enqueue_automation_webdriver_command(view.view_id(), "execute_script"_string, move(payload), {}, false, [](Web::WebDriver::Response) { });
+}
+
+String const& Application::ensure_webmcp_invocation_token(u64 view_id)
+{
+    if (auto token = m_webmcp_invocation_tokens.get(view_id); token.has_value())
+        return *token;
+
+    Array<u8, 32> random_bytes;
+    fill_with_random(random_bytes);
+    m_webmcp_invocation_tokens.set(view_id, MUST(String::from_byte_string(encode_hex(random_bytes))));
+    return *m_webmcp_invocation_tokens.get(view_id);
+}
+
+String const& Application::ensure_webmcp_invocation_api_name(u64 view_id)
+{
+    if (auto name = m_webmcp_invocation_api_names.get(view_id); name.has_value())
+        return *name;
+
+    Array<u8, 16> random_bytes;
+    fill_with_random(random_bytes);
+    m_webmcp_invocation_api_names.set(view_id, MUST(String::formatted("__ladybirdWebMCPNative_{}", encode_hex(random_bytes))));
+    return *m_webmcp_invocation_api_names.get(view_id);
 }
 
 void Application::list_page_tools(u64 tab_id, bool include_declarative, MCP::OnToolCallComplete on_complete)
@@ -12810,12 +13213,17 @@ void Application::list_page_tools(u64 tab_id, bool include_declarative, MCP::OnT
     JsonObject cfg;
     cfg.set("tab_id"sv, tab_id);
     cfg.set("include_declarative"sv, include_declarative);
+    cfg.set("native_invocation_token"sv, ensure_webmcp_invocation_token(tab_id));
+    cfg.set("native_api_name"sv, ensure_webmcp_invocation_api_name(tab_id));
 
     StringBuilder js;
     js.append("const cfg = arguments[0] || {};\n"sv);
     js.append(build_mcp_webmcp_shim_js());
     js.append(R"WEBMCP(
-const res = window.__ladybirdWebMCP.listTools({ includeDeclarative: cfg.include_declarative !== false });
+const res = window[cfg.native_api_name].listTools({
+  includeDeclarative: cfg.include_declarative !== false,
+  nativeInvocationToken: cfg.native_invocation_token,
+});
 return Object.assign({ tab_id: cfg.tab_id }, res);
 )WEBMCP"sv);
 
@@ -13124,14 +13532,18 @@ void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject a
 
     auto expected_document_id = initial_view->traversable().active_document().id();
     auto inspection_ticket = generate_random_uuid();
+    auto native_invocation_token = ensure_webmcp_invocation_token(tab_id);
+    auto native_api_name = ensure_webmcp_invocation_api_name(tab_id);
 
-    auto execute_tool = [this, tab_id, expected_document_id, inspection_ticket](String t_name, JsonObject t_args, bool approved_consequential, Function<void(Web::WebDriver::Response)> cb) {
+    auto execute_tool = [this, tab_id, expected_document_id, inspection_ticket, native_invocation_token, native_api_name](String t_name, JsonObject t_args, bool approved_consequential, Function<void(Web::WebDriver::Response)> cb) {
         JsonObject cfg;
         cfg.set("tab_id"sv, tab_id);
         cfg.set("tool_name"sv, move(t_name));
         cfg.set("arguments"sv, move(t_args));
         cfg.set("confirm_consequential"sv, approved_consequential);
         cfg.set("inspection_ticket"sv, inspection_ticket);
+        cfg.set("native_invocation_token"sv, native_invocation_token);
+        cfg.set("native_api_name"sv, native_api_name);
 
         StringBuilder js;
         js.append("const cfg = arguments[0] || {};\n"sv);
@@ -13139,9 +13551,10 @@ void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject a
         js.append(build_mcp_webmcp_shim_js());
         js.append(R"WEBMCP(
 (async () => {
-  return await window.__ladybirdWebMCP.callTool(cfg.tool_name, cfg.arguments || {}, {
+  return await window[cfg.native_api_name].callTool(cfg.tool_name, cfg.arguments || {}, {
     inspectionTicket: cfg.inspection_ticket,
     confirmConsequential: Boolean(cfg.confirm_consequential),
+    nativeInvocationToken: cfg.native_invocation_token,
   });
 })().then(
   (res) => done(res && typeof res === 'object' ? Object.assign({ tab_id: cfg.tab_id }, res) : { tab_id: cfg.tab_id, ok: true, result: res }),
@@ -13166,11 +13579,15 @@ void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject a
     JsonObject inspect_cfg;
     inspect_cfg.set("tool_name"sv, tool_name);
     inspect_cfg.set("inspection_ticket"sv, move(inspection_ticket));
+    inspect_cfg.set("native_invocation_token"sv, native_invocation_token);
+    inspect_cfg.set("native_api_name"sv, native_api_name);
     StringBuilder inspect_js;
     inspect_js.append("const cfg = arguments[0] || {};\n"sv);
     inspect_js.append(build_mcp_webmcp_shim_js());
     inspect_js.append(R"WEBMCP(
-return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket);
+return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_ticket, {
+  nativeInvocationToken: cfg.native_invocation_token,
+});
 )WEBMCP"sv);
 
     execute_mcp_js_json(*this, tab_id, MUST(inspect_js.to_string()), move(inspect_cfg), [this, tab_id, expected_document_id, dest_origin = move(dest_origin), target_is_offline_app, artifact_cross_boundary, pending_handle_ids = move(pending_handle_ids), pending_egress_taint_origins = move(pending_egress_taint_origins), provenance_note = move(provenance_note), require_read_only, tool_name = move(tool_name), arguments = move(arguments), original_arguments = move(original_arguments), execute_tool = move(execute_tool), on_complete = move(on_complete)](MCP::ToolCallResult inspect_res) mutable {
@@ -13189,7 +13606,7 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
             return;
         }
         if (obj.get_string("shim_token"sv) != webmcp_shim_token()) {
-            on_complete(mcp_error_result("WebMCP runtime integrity check failed (window.__ladybirdWebMCP appears spoofed or tampered)"sv));
+            on_complete(mcp_error_result("WebMCP runtime integrity check failed"sv));
             return;
         }
         auto is_consequential = obj.get_bool("consequential"sv);
@@ -13423,7 +13840,7 @@ void Application::app_service_read_markdown(StringView service_id, Optional<Stri
 {
     Optional<String> err;
     Function<Optional<ViewImplementation&>(AppServiceConfig const&)> finder = [this](AppServiceConfig const& svc) {
-        return find_or_adopt_service_view(svc);
+        return find_mapped_service_view(svc);
     };
     auto view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), finder, service_id, true, false, err);
     if (!view.has_value()) {
@@ -13470,7 +13887,7 @@ void Application::app_service_list_tools(StringView service_id, bool include_dec
 {
     Optional<String> err;
     Function<Optional<ViewImplementation&>(AppServiceConfig const&)> finder = [this](AppServiceConfig const& svc) {
-        return find_or_adopt_service_view(svc);
+        return find_mapped_service_view(svc);
     };
     auto view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), finder, service_id, false, true, err);
     if (!view.has_value()) {
@@ -13482,12 +13899,17 @@ void Application::app_service_list_tools(StringView service_id, bool include_dec
     JsonObject cfg;
     cfg.set("tab_id"sv, tab_id);
     cfg.set("include_declarative"sv, include_declarative);
+    cfg.set("native_invocation_token"sv, ensure_webmcp_invocation_token(tab_id));
+    cfg.set("native_api_name"sv, ensure_webmcp_invocation_api_name(tab_id));
 
     StringBuilder js;
     js.append("const cfg = arguments[0] || {};\n"sv);
     js.append(build_mcp_webmcp_shim_js());
     js.append(R"WEBMCP(
-const res = window.__ladybirdWebMCP.listTools({ includeDeclarative: cfg.include_declarative !== false });
+const res = window[cfg.native_api_name].listTools({
+  includeDeclarative: cfg.include_declarative !== false,
+  nativeInvocationToken: cfg.native_invocation_token,
+});
 return Object.assign({ tab_id: cfg.tab_id }, res);
 )WEBMCP"sv);
 
@@ -13518,7 +13940,7 @@ void Application::app_service_call_tool(StringView service_id, String tool_name,
 {
     Optional<String> err;
     Function<Optional<ViewImplementation&>(AppServiceConfig const&)> finder = [this](AppServiceConfig const& svc) {
-        return find_or_adopt_service_view(svc);
+        return find_mapped_service_view(svc);
     };
     auto view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), finder, service_id, false, true, err);
     if (!view.has_value()) {
@@ -13533,15 +13955,19 @@ void Application::app_service_call_tool(StringView service_id, String tool_name,
     u64 tab_id = view->view_id();
     auto expected_document_id = view->traversable().active_document().id();
     auto inspection_ticket = generate_random_uuid();
+    auto native_invocation_token = ensure_webmcp_invocation_token(tab_id);
+    auto native_api_name = ensure_webmcp_invocation_api_name(tab_id);
     auto service_key = MUST(String::from_utf8(service_id));
 
-    auto execute_tool = [this, tab_id, expected_document_id, inspection_ticket](String t_name, JsonObject t_args, bool approved_consequential, Function<void(Optional<JsonValue>, Optional<String>)> cb) {
+    auto execute_tool = [this, tab_id, expected_document_id, inspection_ticket, native_invocation_token, native_api_name](String t_name, JsonObject t_args, bool approved_consequential, Function<void(Optional<JsonValue>, Optional<String>)> cb) {
         JsonObject cfg;
         cfg.set("tab_id"sv, tab_id);
         cfg.set("tool_name"sv, move(t_name));
         cfg.set("arguments"sv, move(t_args));
         cfg.set("confirm_consequential"sv, approved_consequential);
         cfg.set("inspection_ticket"sv, inspection_ticket);
+        cfg.set("native_invocation_token"sv, native_invocation_token);
+        cfg.set("native_api_name"sv, native_api_name);
 
         StringBuilder js;
         js.append("const cfg = arguments[0] || {};\n"sv);
@@ -13549,9 +13975,10 @@ void Application::app_service_call_tool(StringView service_id, String tool_name,
         js.append(build_mcp_webmcp_shim_js());
         js.append(R"WEBMCP(
 (async () => {
-  return await window.__ladybirdWebMCP.callTool(cfg.tool_name, cfg.arguments || {}, {
+  return await window[cfg.native_api_name].callTool(cfg.tool_name, cfg.arguments || {}, {
     inspectionTicket: cfg.inspection_ticket,
     confirmConsequential: Boolean(cfg.confirm_consequential),
+    nativeInvocationToken: cfg.native_invocation_token,
   });
 })().then(
   (res) => done(res && typeof res === 'object' ? Object.assign({ tab_id: cfg.tab_id }, res) : { tab_id: cfg.tab_id, ok: true, result: res }),
@@ -13594,11 +14021,15 @@ void Application::app_service_call_tool(StringView service_id, String tool_name,
     JsonObject inspect_cfg;
     inspect_cfg.set("tool_name"sv, tool_name);
     inspect_cfg.set("inspection_ticket"sv, move(inspection_ticket));
+    inspect_cfg.set("native_invocation_token"sv, native_invocation_token);
+    inspect_cfg.set("native_api_name"sv, native_api_name);
     StringBuilder inspect_js;
     inspect_js.append("const cfg = arguments[0] || {};\n"sv);
     inspect_js.append(build_mcp_webmcp_shim_js());
     inspect_js.append(R"WEBMCP(
-return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket);
+return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_ticket, {
+  nativeInvocationToken: cfg.native_invocation_token,
+});
 )WEBMCP"sv);
 
     JsonArray inspect_args;
@@ -13622,6 +14053,10 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
             on_complete({}, "WebMCP tool not found on service tab"_string);
             return;
         }
+        if (obj.get_string("shim_token"sv) != webmcp_shim_token()) {
+            on_complete({}, "WebMCP runtime integrity check failed"_string);
+            return;
+        }
         auto is_consequential = obj.get_bool("consequential"sv);
         auto expected_href = obj.get_string("href"sv).value_or(String {});
         if (!is_consequential.has_value() || expected_href.is_empty()) {
@@ -13632,7 +14067,7 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
 
         Optional<String> err;
         Function<Optional<ViewImplementation&>(AppServiceConfig const&)> finder = [this](AppServiceConfig const& svc) {
-            return find_or_adopt_service_view(svc);
+            return find_mapped_service_view(svc);
         };
         auto cur_view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), finder, service_key, false, true, err);
         if (!cur_view.has_value()) {
@@ -13660,7 +14095,7 @@ return window.__ladybirdWebMCP.inspectTool(cfg.tool_name, cfg.inspection_ticket)
                 }
                 Optional<String> recheck_err;
                 Function<Optional<ViewImplementation&>(AppServiceConfig const&)> recheck_finder = [this](AppServiceConfig const& svc) {
-                    return find_or_adopt_service_view(svc);
+                    return find_mapped_service_view(svc);
                 };
                 auto verified_view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), recheck_finder, service_key, false, true, recheck_err);
                 if (!verified_view.has_value()) {
@@ -14198,6 +14633,37 @@ Optional<StringView> Application::check_mcp_download_container_allowed(StringVie
     return {};
 }
 
+Optional<String> Application::check_mcp_download_allowed(FileDownloader::Download const& download, bool require_mutation) const
+{
+    if (auto err = check_mcp_download_container_allowed(download.container_id, require_mutation); err.has_value())
+        return String::from_utf8_without_validation(err->bytes());
+
+    auto const& provenance = download.mcp_authorization_provenance;
+    if (!provenance.has_value() || provenance->source_tab_id == 0)
+        return "Download has no trustworthy source-tab authorization provenance"_string;
+
+    auto tab_error = require_mutation
+        ? check_mcp_mutation_allowed(provenance->source_tab_id, "manage its download"sv)
+        : check_mcp_read_allowed(provenance->source_tab_id, "access its download"sv);
+    if (tab_error.has_value())
+        return tab_error.release_value();
+
+    auto source_view = find_allowed_mcp_view(provenance->source_tab_id);
+    if (!source_view.has_value())
+        return "Download source tab is no longer available for MCP authorization"_string;
+    if (normalize_download_container(source_view->container_id()) != normalize_download_container(download.container_id))
+        return "Download source tab no longer belongs to the download's originating container"_string;
+
+    auto caps = effective_tab_capabilities(*source_view);
+    if (caps.pin_origin) {
+        auto const& pinned_origin = source_view->mcp_pinned_origin();
+        if (!pinned_origin.has_value() || provenance->source_origin.is_opaque() || !provenance->source_origin.is_same_origin(*pinned_origin))
+            return "Download source origin is outside the tab's Same-Origin MCP boundary"_string;
+    }
+
+    return {};
+}
+
 static JsonObject serialize_mcp_download(Application const&, FileDownloader::Download const& dl)
 {
     auto basename = dl.destination.basename();
@@ -14252,11 +14718,12 @@ void Application::finish_mcp_download_wait(u64 wait_id, MCP::ToolCallResult resu
 
 void Application::handle_mcp_download_removed(u64 download_id, IsPrivate is_private)
 {
+    bool was_mcp_visible = m_mcp_download_sse_last_notified.contains(download_id);
     m_mcp_download_sse_last_notified.remove(download_id);
     if (is_private == IsPrivate::Yes)
         return;
 
-    if (m_mcp && !m_mcp_paused && !m_browser_options.mcp_webmcp_only) {
+    if (m_mcp && was_mcp_visible && !m_mcp_paused && !m_browser_options.mcp_webmcp_only) {
         m_mcp->notify_resource_updated("ladybird://downloads"sv);
         m_mcp->notify_resource_updated(MUST(String::formatted("ladybird://downloads/{}", download_id)));
     }
@@ -14278,7 +14745,7 @@ void Application::handle_mcp_download_event(FileDownloader::Download const& dl)
         return;
 
     auto effective_container = normalize_download_container(dl.container_id);
-    bool mcp_policy_ok = !check_mcp_download_container_allowed(dl.container_id, false).has_value();
+    bool mcp_policy_ok = !check_mcp_download_allowed(dl, false).has_value();
 
     if (m_mcp && !m_mcp_paused && !m_browser_options.mcp_webmcp_only && mcp_policy_ok) {
         auto now = MonotonicTime::now();
@@ -14355,7 +14822,7 @@ void Application::list_downloads(Optional<String> status, Optional<String> conta
     auto all_non_private = m_file_downloader.downloads_of_session(IsPrivate::No);
     Vector<FileDownloader::Download const*> filtered;
     for (auto const& dl : all_non_private) {
-        if (check_mcp_download_container_allowed(dl.container_id, false).has_value())
+        if (check_mcp_download_allowed(dl, false).has_value())
             continue;
         if (container_id.has_value() && !container_id->is_empty()
             && normalize_download_container(dl.container_id) != normalize_download_container(*container_id))
@@ -14412,7 +14879,7 @@ u64 Application::start_automation_download_wait(Optional<u64> download_id, Optio
             return 0;
         }
         if (enforce_mcp_policy) {
-            if (auto err = check_mcp_download_container_allowed(dl->container_id, false); err.has_value()) {
+            if (auto err = check_mcp_download_allowed(*dl, false); err.has_value()) {
                 on_complete(mcp_error_result(*err));
                 return 0;
             }
@@ -14432,7 +14899,7 @@ u64 Application::start_automation_download_wait(Optional<u64> download_id, Optio
         for (auto const& dl : all_non_private) {
             if (!download_status_is_terminal(dl.status))
                 continue;
-            if (enforce_mcp_policy && check_mcp_download_container_allowed(dl.container_id, false).has_value())
+            if (enforce_mcp_policy && check_mcp_download_allowed(dl, false).has_value())
                 continue;
             if (dl.created_time.milliseconds_since_epoch() < *since_ms)
                 continue;
@@ -14514,7 +14981,7 @@ void Application::capture_automation_download_artifact(u64 download_id, Optional
         return;
     }
     if (enforce_mcp_policy) {
-        if (auto err = check_mcp_download_container_allowed(dl->container_id, false); err.has_value()) {
+        if (auto err = check_mcp_download_allowed(*dl, false); err.has_value()) {
             on_complete(mcp_error_result(*err));
             return;
         }
@@ -14603,7 +15070,7 @@ void Application::capture_automation_download_artifact(u64 download_id, Optional
     MCPTabArtifact art {
         .id = MUST(String::formatted("art-{}", m_next_mcp_artifact_id++)),
         .label = move(safe_label),
-        .source_tab_id = 0,
+        .source_tab_id = dl->mcp_authorization_provenance.has_value() ? dl->mcp_authorization_provenance->source_tab_id : 0,
         .source_url = scrub_mcp_secrets(dl->url.to_string()),
         .source_origin = dl->url.origin().is_opaque() ? String {} : dl->url.origin().serialize(),
         .source_container = move(src_container),
@@ -14648,7 +15115,7 @@ void Application::manage_download(u64 download_id, String action, MCP::OnToolCal
         on_complete(mcp_error_result("Download not found or not accessible"sv));
         return;
     }
-    if (auto err = check_mcp_download_container_allowed(dl->container_id, true); err.has_value()) {
+    if (auto err = check_mcp_download_allowed(*dl, true); err.has_value()) {
         on_complete(mcp_error_result(*err));
         return;
     }
@@ -15343,7 +15810,7 @@ void Application::resources_read(String uri, MCP::OnProtocolCallComplete on_comp
                 on_complete(mcp_proto_error(-32602, "Download not found or not accessible"sv));
                 return;
             }
-            if (auto err = check_mcp_download_container_allowed(dl->container_id, false); err.has_value()) {
+            if (auto err = check_mcp_download_allowed(*dl, false); err.has_value()) {
                 on_complete(mcp_proto_error(-32602, *err));
                 return;
             }
@@ -15358,7 +15825,7 @@ void Application::resources_read(String uri, MCP::OnProtocolCallComplete on_comp
             auto all_non_private = m_file_downloader.downloads_of_session(IsPrivate::No);
             Vector<FileDownloader::Download const*> filtered;
             for (auto const& dl : all_non_private) {
-                if (check_mcp_download_container_allowed(dl.container_id, false).has_value())
+                if (check_mcp_download_allowed(dl, false).has_value())
                     continue;
                 if (container_filter.has_value()
                     && normalize_download_container(dl.container_id) != *container_filter)

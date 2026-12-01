@@ -605,11 +605,14 @@ WebIDL::ExceptionOr<GC::Ref<Document>> Document::create_and_initialize(Type type
 
     // 11. Set document's internal ancestor origin objects list to the result of running the internal ancestor origin
     //     objects list creation steps given document and navigationParams's iframe element referrer policy.
-    document->set_internal_ancestor_origin_objects_list(document->internal_ancestor_origin_objects_list_creation_steps(navigation_params.iframe_element_referrer_policy));
-
     // 12. Set document's ancestor origins list to the result of running the ancestor origins list creation steps given
     //     document.
-    document->set_ancestor_origins_list(document->ancestor_origins_list_creation_steps());
+    // The new document has not been activated yet. Use the navigation's parent, which can be in another process.
+    auto parent = navigation_params.navigable->parent();
+    document->initialize_ancestor_origins(
+        navigation_params.iframe_element_referrer_policy,
+        parent ? parent->active_document_origin() : Optional<URL::Origin> {},
+        parent ? parent->active_document_ancestor_origins() : ReadonlySpan<URL::Origin> {});
 
     // 13. Run CSP initialization for a Document given document.
     document->run_csp_initialization();
@@ -12086,84 +12089,35 @@ void Document::ensure_cookie_version_index(URL::URL const& new_url, URL::URL con
 }
 
 // https://html.spec.whatwg.org/multipage/dom.html#internal-ancestor-origin-objects-list-creation-steps
-Vector<URL::Origin> Document::internal_ancestor_origin_objects_list_creation_steps(ReferrerPolicy::ReferrerPolicy referrer_policy) const
-{
-    // 1. Let output be « ».
-    Vector<URL::Origin> output;
-
-    // 2. Let parentDoc be document's container document.
-    auto parent_doc = container_document();
-
-    // 3. If parentDoc is null, then return output.
-    if (!parent_doc)
-        return output;
-
-    // 4. Assert: parentDoc is fully active.
-    VERIFY(parent_doc->is_fully_active());
-
-    // 5. Let ancestorOrigins be parentDoc's internal ancestor origin objects list.
-    auto ancestor_origins = parent_doc->internal_ancestor_origin_objects_list();
-
-    // 6. Let container be document's node navigable's container.
-    // AD-HOC: This isn't used, see https://github.com/whatwg/html/issues/12566
-    // auto container = navigable()->container();
-
-    // 7. Let masked be false.
-    auto masked = false;
-
-    // 8. If referrerPolicy is "no-referrer", then set masked to true.
-    if (referrer_policy == ReferrerPolicy::ReferrerPolicy::NoReferrer)
-        masked = true;
-
-    // 9. Otherwise, if referrerPolicy is "same-origin" and parentDoc's origin is not same origin with document's origin, then set masked to true.
-    else if (referrer_policy == ReferrerPolicy::ReferrerPolicy::SameOrigin && !parent_doc->origin().is_same_origin(origin()))
-        masked = true;
-
-    // 10. If masked is true, then append a new opaque origin to output.
-    if (masked)
-        output.append(URL::Origin::create_opaque());
-
-    // 11. Otherwise, append parentDoc's origin to output.
-    else
-        output.append(parent_doc->origin());
-
-    // 12. For each ancestorOrigin of ancestorOrigins:
-    for (auto const& ancestor_origin : ancestor_origins.value()) {
-        // 1. If masked is true and ancestorOrigin is same origin with parentDoc's origin, then append a new opaque origin to output and continue.
-        if (masked && ancestor_origin.is_same_origin(parent_doc->origin())) {
-            output.append(URL::Origin::create_opaque());
-            continue;
-        }
-
-        // 2. Append ancestorOrigin to output and set masked to false.
-        output.append(ancestor_origin);
-        masked = false;
-    }
-
-    // 13. Return output.
-    return output;
-}
-
 // https://html.spec.whatwg.org/multipage/dom.html#ancestor-origins-list-creation-steps
-GC::Ref<HTML::DOMStringList> Document::ancestor_origins_list_creation_steps() const
+void Document::initialize_ancestor_origins(ReferrerPolicy::ReferrerPolicy referrer_policy, Optional<URL::Origin> const& parent_origin, ReadonlySpan<URL::Origin> parent_ancestor_origins)
 {
-    // 1. Let ancestorOrigins be document's internal ancestor origin objects list.
-    auto& ancestor_origins = m_internal_ancestor_origin_objects_list;
+    VERIFY(!m_ancestor_origins_list);
 
-    // 2. Assert: ancestorOrigins is not null.
-    VERIFY(ancestor_origins.has_value());
+    auto& origins = m_internal_ancestor_origin_objects_list;
+    if (parent_origin.has_value()) {
+        auto masked = referrer_policy == ReferrerPolicy::ReferrerPolicy::NoReferrer
+            || (referrer_policy == ReferrerPolicy::ReferrerPolicy::SameOrigin && !parent_origin->is_same_origin(origin()));
 
-    // 3. Let output be « ».
-    Vector<Utf16String> output;
+        origins.ensure_capacity(1 + parent_ancestor_origins.size());
+        origins.append(masked ? URL::Origin::create_opaque() : *parent_origin);
 
-    // 4. For each origin of ancestorOrigins:
-    for (auto const& origin : ancestor_origins.value()) {
-        // 1. Append the serialization of origin to output.
-        output.append(Utf16String::from_utf8(origin.serialize()));
+        // Mask the leading ancestors that share the parent's origin, and retain masking inherited from it.
+        for (auto const& ancestor_origin : parent_ancestor_origins) {
+            if (masked && ancestor_origin.is_same_origin(*parent_origin)) {
+                origins.append(URL::Origin::create_opaque());
+                continue;
+            }
+            origins.append(ancestor_origin);
+            masked = false;
+        }
     }
 
-    // 5. Return a new DOMStringList object whose associated list is output.
-    return HTML::DOMStringList::create(move(output));
+    Vector<Utf16String> serialized_origins;
+    serialized_origins.ensure_capacity(origins.size());
+    for (auto const& ancestor_origin : origins)
+        serialized_origins.append(Utf16String::from_utf8(ancestor_origin.serialize()));
+    m_ancestor_origins_list = HTML::DOMStringList::create(move(serialized_origins));
 }
 
 Utf16View to_string(SetNeedsLayoutReason reason)

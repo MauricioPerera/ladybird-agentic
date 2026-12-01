@@ -16,6 +16,16 @@ const MAX_READ_MAX_BYTES = 2_097_152;
 const MAX_INLINE_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
 const MAX_PUBLISH_BYTES = 3 * 1024 * 1024;
+const SENSITIVE_INPUT_COMPONENTS = new Set([
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".kube",
+  ".azure",
+  "appdata",
+  "program files",
+  "programdata",
+]);
 
 function clampInt(value, fallback, min, max) {
   if (value === undefined || value === null) return fallback;
@@ -126,7 +136,27 @@ function truncateUtf8OrBytes(bytes, maxBytes) {
   };
 }
 
-function validateInputDir(rawDir) {
+export function pathContainsPath(parentPath, candidatePath) {
+  const relative = path.relative(parentPath, candidatePath);
+  return (
+    relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  );
+}
+
+export function isSensitiveInputPath(inputPath) {
+  const raw = String(inputPath);
+  if (raw.includes("\0")) return true;
+  const segments = raw
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((segment) => segment && segment !== ".");
+  const lowerSegments = segments.map((segment) => segment.toLowerCase());
+  if (segments.some((segment) => segment === ".." || segment.startsWith("."))) return true;
+  if (lowerSegments.some((segment) => SENSITIVE_INPUT_COMPONENTS.has(segment))) return true;
+  return lowerSegments.some((segment, index) => segment === "ladybird" && lowerSegments[index + 1] === "profiles");
+}
+
+export function validateInputDir(rawDir) {
   if (!rawDir || !String(rawDir).trim()) return null;
   const resolved = fs.realpathSync(String(rawDir).trim());
   const st = fs.statSync(resolved);
@@ -138,8 +168,8 @@ function validateInputDir(rawDir) {
     throw new Error(`UNKERNEL_INPUT_DIR cannot be a filesystem root (${resolved})`);
   }
   const homeDir = fs.realpathSync(os.homedir());
-  if (resolved.toLowerCase() === homeDir.toLowerCase()) {
-    throw new Error("UNKERNEL_INPUT_DIR cannot be the user's home root directory");
+  if (pathContainsPath(resolved, homeDir)) {
+    throw new Error("UNKERNEL_INPUT_DIR cannot be the user's home directory or one of its ancestors");
   }
   const normLower = resolved.replace(/\\/g, "/").toLowerCase();
   const forbiddenFragments = [
@@ -163,12 +193,18 @@ function validateInputDir(rawDir) {
   return resolved;
 }
 
-function wrapReadOnlyInputFs(innerFs) {
+export function wrapReadOnlyInputFs(innerFs) {
   const rejectRo = () => {
     throw new FsError("EROFS", "/mnt/input is mounted read-only");
   };
+  const rejectSensitivePath = (p) => {
+    if (isSensitiveInputPath(p)) {
+      throw new FsError("EACCES", "Sensitive and hidden paths are disabled in /mnt/input");
+    }
+  };
   return {
     async getattr(p) {
+      rejectSensitivePath(p);
       const attr = await innerFs.getattr(p);
       if (attr.type === "symlink") {
         throw new FsError("EACCES", "Symlinks are disabled in /mnt/input");
@@ -179,13 +215,17 @@ function wrapReadOnlyInputFs(innerFs) {
       };
     },
     async readdir(p) {
+      rejectSensitivePath(p);
       const entries = await innerFs.readdir(p);
-      return entries.filter((e) => e.type !== "symlink" && !e.name.startsWith("."));
+      return entries.filter(
+        (entry) => entry.type !== "symlink" && !isSensitiveInputPath(path.posix.join(String(p), entry.name)),
+      );
     },
     async readlink() {
       throw new FsError("EACCES", "Symlinks are disabled in /mnt/input");
     },
     async open(p, flags) {
+      rejectSensitivePath(p);
       if (flags && (flags.write || flags.truncate)) {
         rejectRo();
       }

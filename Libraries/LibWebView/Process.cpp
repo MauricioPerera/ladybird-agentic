@@ -73,12 +73,8 @@ void Process::save_crash_report(Optional<int> exit_status)
 Process::~Process()
 {
     // NB: A helper that never made it into the ProcessManager would run on untracked, so it is ended instead.
-    if (m_process.has_value() && m_child_id == 0) {
+    if (m_process.has_value() && m_child_id == 0)
         (void)Core::Process::terminate_process(m_pid, Core::Process::TerminationMode::Forceful);
-#if defined(AK_OS_MACOS)
-        Application::transport_bootstrap_server().unregister_child_transport(m_pid);
-#endif
-    }
 
     // shutdown() can release the connection's last owner while dispatching die().
     if (auto connection = m_connection.strong_ref())
@@ -260,9 +256,6 @@ ErrorOr<Process::ProcessAndIPCTransport> Process::spawn_and_connect_to_process(P
         if (!process.has_value())
             return;
         (void)Core::Process::terminate_process(process->pid(), Core::Process::TerminationMode::Forceful);
-#if defined(AK_OS_MACOS)
-        Application::transport_bootstrap_server().unregister_child_transport(process->pid());
-#endif
     } };
 
 #if defined(AK_OS_MACOS)

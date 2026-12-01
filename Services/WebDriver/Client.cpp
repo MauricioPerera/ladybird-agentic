@@ -58,18 +58,21 @@ find_session_with_ladybird_test_hooks(Web::WebDriver::Parameters const& paramete
     return session;
 }
 
-ErrorOr<NonnullRefPtr<Client>> Client::try_create(NonnullOwnPtr<Core::BufferedTCPSocket> socket, LaunchBrowserCallback launch_browser_callback)
+ErrorOr<NonnullRefPtr<Client>> Client::try_create(NonnullOwnPtr<Core::BufferedTCPSocket> socket, LaunchBrowserCallback launch_browser_callback, Vector<ByteString> browser_executable_paths)
 {
     if (!launch_browser_callback)
         return Error::from_string_literal("The callback to launch the browser must be provided");
+    if (browser_executable_paths.is_empty())
+        return Error::from_string_literal("At least one browser executable path must be provided");
 
     TRY(socket->set_blocking(true));
-    return adopt_nonnull_ref_or_enomem(new (nothrow) Client(move(socket), move(launch_browser_callback)));
+    return adopt_nonnull_ref_or_enomem(new (nothrow) Client(move(socket), move(launch_browser_callback), move(browser_executable_paths)));
 }
 
-Client::Client(NonnullOwnPtr<Core::BufferedTCPSocket> socket, LaunchBrowserCallback launch_browser_callback)
+Client::Client(NonnullOwnPtr<Core::BufferedTCPSocket> socket, LaunchBrowserCallback launch_browser_callback, Vector<ByteString> browser_executable_paths)
     : Web::WebDriver::Client(move(socket))
     , m_launch_browser_callback(move(launch_browser_callback))
+    , m_browser_executable_paths(move(browser_executable_paths))
 {
 }
 

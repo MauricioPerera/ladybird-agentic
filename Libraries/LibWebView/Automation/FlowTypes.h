@@ -14,6 +14,7 @@
 #include <AK/String.h>
 #include <AK/StringView.h>
 #include <AK/Vector.h>
+#include <LibURL/Forward.h>
 #include <LibWebView/Forward.h>
 
 namespace WebView {
@@ -149,7 +150,9 @@ WEBVIEW_API JsonObject serialize_flow_summary(FlowDefinition const& flow);
 WEBVIEW_API JsonObject serialize_flow_run(FlowRunRecord const& run);
 WEBVIEW_API Vector<String> extract_flow_template_variables(StringView input);
 WEBVIEW_API String interpolate_flow_variables(StringView input, HashMap<String, String> const& vars);
-WEBVIEW_API String build_locator_action_script(StringView operation, FlowLocator const& locator, JsonObject const& params = {});
+WEBVIEW_API Optional<String> serialize_flow_web_origin(URL::URL const& url);
+WEBVIEW_API bool flow_url_matches_expected_origin(URL::URL const& url, Optional<String> const& expected_origin);
+WEBVIEW_API String build_locator_action_script(StringView operation, FlowLocator const& locator, JsonObject const& params = {}, Optional<String> expected_origin = {});
 WEBVIEW_API FlowDefinition make_example_flow();
 
 }

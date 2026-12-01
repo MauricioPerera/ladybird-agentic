@@ -121,11 +121,10 @@ struct WEBVIEW_API AppModeServerConfig {
     Optional<ByteString> accounts_registry_path {};
     bool disable_sql_database { false };
     bool enable_webmcp_shim { true };
-    String webmcp_shim_token {};
     Function<Optional<u16>()> mcp_port_provider {};
     Function<void()> on_quit_requested {};
     Function<ErrorOr<void>(StringView account_id)> on_launch_account {};
-    Function<ErrorOr<AppServiceTabState>(StringView service_id, Optional<URL::URL> url, bool activate, bool reuse, Optional<String> container_override)> on_service_open {};
+    Function<ErrorOr<AppServiceTabState>(StringView service_id, Optional<URL::URL> url, bool activate, bool reuse)> on_service_open {};
     Function<ErrorOr<AppServiceTabState>(StringView service_id)> on_service_focus {};
     Function<ErrorOr<AppServiceTabState>(StringView service_id, URL::URL url)> on_service_navigate {};
     Function<ErrorOr<bool>(StringView service_id)> on_service_close {};
@@ -142,7 +141,7 @@ struct WEBVIEW_API AppModeServerConfig {
     Function<Optional<FlowRunRecord>(StringView run_id)> on_flows_get_run {};
     Function<Vector<FlowRunRecord>(Optional<StringView> flow_id, size_t limit)> on_flows_list_runs {};
     Function<bool(StringView run_id)> on_flows_cancel_run {};
-    Function<void(StringView service_id, Optional<String> flow_id, Optional<FlowDefinition> inline_flow, HashMap<String, String> variables, HashTable<String> tainted_variables, bool open_if_closed, bool activate, bool close_on_finish, bool wait_for_completion, Function<void(Optional<FlowRunRecord> run, Optional<String> error)> on_done)> on_service_run_flow {};
+    Function<void(StringView service_id, Optional<String> flow_id, Optional<FlowDefinition> inline_flow, HashMap<String, String> variables, HashTable<String> tainted_variables, Optional<String> tainted_variables_origin, bool open_if_closed, bool activate, bool close_on_finish, bool wait_for_completion, Function<void(Optional<FlowRunRecord> run, Optional<String> error)> on_done)> on_service_run_flow {};
     Function<Optional<AppArtifactPayload>(StringView artifact_id)> on_artifact_read {};
     Function<Vector<JsonObject>()> on_artifact_list {};
 };
@@ -172,7 +171,7 @@ public:
     void push_service_notification(StringView origin, Optional<u64> tab_id, StringView event_type, StringView title, StringView body, StringView tag, i64 timestamp_ms);
     void push_service_network_event(u64 tab_id, URL::URL const& tab_url, u64 request_id, StringView request_url, StringView method, Optional<StringView> initiator_type, Optional<u32> status_code, u64 body_size, Optional<StringView> error, i64 timestamp_ms);
     void push_service_navigation_event(u64 tab_id, URL::URL const& url, StringView title, i64 timestamp_ms);
-    ErrorOr<AppServiceTabState> open_service_tab(StringView service_id, Optional<URL::URL> url, bool activate, bool reuse, Optional<String> container_override = {});
+    ErrorOr<AppServiceTabState> open_service_tab(StringView service_id, Optional<URL::URL> url, bool activate, bool reuse);
     ErrorOr<AppServiceTabState> focus_service_tab(StringView service_id);
     ErrorOr<AppServiceTabState> navigate_service_tab(StringView service_id, URL::URL url);
     ErrorOr<bool> close_service_tab(StringView service_id);
@@ -254,12 +253,11 @@ private:
     NonnullRefPtr<Core::TCPServer> m_server;
     bool m_using_stable_port { false };
     bool m_enable_webmcp_shim { true };
-    String m_webmcp_shim_token;
     String m_session_token;
     Function<Optional<u16>()> m_mcp_port_provider;
     Function<void()> m_on_quit_requested;
     Function<ErrorOr<void>(StringView)> m_on_launch_account;
-    Function<ErrorOr<AppServiceTabState>(StringView, Optional<URL::URL>, bool, bool, Optional<String>)> m_on_service_open;
+    Function<ErrorOr<AppServiceTabState>(StringView, Optional<URL::URL>, bool, bool)> m_on_service_open;
     Function<ErrorOr<AppServiceTabState>(StringView)> m_on_service_focus;
     Function<ErrorOr<AppServiceTabState>(StringView, URL::URL)> m_on_service_navigate;
     Function<ErrorOr<bool>(StringView)> m_on_service_close;
@@ -276,7 +274,7 @@ private:
     Function<Optional<FlowRunRecord>(StringView)> m_on_flows_get_run;
     Function<Vector<FlowRunRecord>(Optional<StringView>, size_t)> m_on_flows_list_runs;
     Function<bool(StringView)> m_on_flows_cancel_run;
-    Function<void(StringView, Optional<String>, Optional<FlowDefinition>, HashMap<String, String>, HashTable<String>, bool, bool, bool, bool, Function<void(Optional<FlowRunRecord>, Optional<String>)>)> m_on_service_run_flow;
+    Function<void(StringView, Optional<String>, Optional<FlowDefinition>, HashMap<String, String>, HashTable<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<FlowRunRecord>, Optional<String>)>)> m_on_service_run_flow;
     Function<Optional<AppArtifactPayload>(StringView artifact_id)> m_on_artifact_read;
     Function<Vector<JsonObject>()> m_on_artifact_list;
     Vector<AppServiceNotification> m_service_notifications;

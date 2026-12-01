@@ -419,6 +419,19 @@ TEST_CASE(speaker_timeline_tracks_local_and_multiple_remote_speakers)
     EXPECT_EQ(obj.get_array("segments"sv).value().size(), 4u);
 }
 
+TEST_CASE(speaker_timeline_bounds_remote_speaker_identities)
+{
+    Media::SpeakerTimeline timeline;
+
+    for (u64 speaker_key = 1; speaker_key <= 64; ++speaker_key)
+        timeline.record_webrtc_activity(speaker_key, false, true, 0.25f, AK::Duration::from_milliseconds(0));
+
+    timeline.finalize(AK::Duration::from_milliseconds(1000));
+
+    EXPECT_EQ(timeline.speakers().size(), 16u);
+    EXPECT_EQ(timeline.segments().size(), 16u);
+}
+
 TEST_CASE(mp4_recorder_writes_valid_h264_aac_mp4)
 {
     StringView const test_path = "ladybird_test_mp4_recorder.mp4"sv;

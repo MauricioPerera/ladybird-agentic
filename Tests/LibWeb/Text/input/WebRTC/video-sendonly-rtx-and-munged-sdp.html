@@ -19,8 +19,17 @@ asyncTest(async done => {
         println(`has msid: ${offer.sdp.includes("a=msid:")}`);
 
         const munged = offer.sdp.replace(/^(a=rtpmap:\d+ H264\/90000\r?\n)/m, "$1a=rtcp-fb:102 rrtr\r\n");
-        await pc.setLocalDescription({ type: "offer", sdp: munged });
-        println(`munged applied: ${pc.localDescription.sdp.includes("a=rtcp-fb:102 rrtr")}`);
+        try {
+            await pc.setLocalDescription({ type: "offer", sdp: munged });
+            println("munged sdp rejected: false");
+        } catch (error) {
+            println(`munged sdp rejected: ${error.name === "OperationError"}`);
+        }
+        println(`local description unchanged: ${pc.localDescription === null}`);
+        println(`transceiver mid unchanged: ${videoTransceiver.mid === null}`);
+
+        await pc.setLocalDescription(offer);
+        println(`generated offer applied: ${pc.localDescription.sdp === offer.sdp}`);
         println(`transceiver mid set: ${typeof videoTransceiver.mid === "string" && videoTransceiver.mid.length > 0}`);
 
         try {

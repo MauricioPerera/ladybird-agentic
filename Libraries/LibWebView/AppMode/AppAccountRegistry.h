@@ -26,6 +26,8 @@ struct WEBVIEW_API AppAccountRecord {
 
 class WEBVIEW_API AppAccountRegistry {
 public:
+    static constexpr size_t maximum_account_count = 16;
+
     static String default_label_for_account(StringView account_id);
     static ErrorOr<Vector<AppAccountRecord>> list(ByteString const& registry_path);
     static ErrorOr<Optional<AppAccountRecord>> find(ByteString const& registry_path, StringView account_id);

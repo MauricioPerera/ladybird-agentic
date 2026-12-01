@@ -8,6 +8,7 @@
 #include <LibCore/EventLoop.h>
 #include <LibCore/MachPort.h>
 #include <LibCore/Socket.h>
+#include <LibCore/System.h>
 #include <LibCore/TCPServer.h>
 #include <LibIPC/MachBootstrapMessages.h>
 #include <LibIPC/TransportBootstrapMach.h>
@@ -24,6 +25,8 @@ TEST_CASE(queued_bootstrap_callbacks_are_discarded_when_browser_launch_fails)
     auto peer = TRY_OR_FAIL(Core::TCPSocket::connect("127.0.0.1", server->local_port().value()));
     auto socket = TRY_OR_FAIL(server->accept());
     auto buffered_socket = TRY_OR_FAIL(Core::BufferedTCPSocket::create(move(socket)));
+    Vector<ByteString> browser_executable_paths;
+    browser_executable_paths.append(TRY_OR_FAIL(Core::System::current_executable_path()));
     auto client = TRY_OR_FAIL(WebDriver::Client::try_create(move(buffered_socket), [](auto const& endpoint, bool, auto const&) -> ErrorOr<Core::Process> {
         auto server_port = TRY(Core::MachPort::look_up_from_bootstrap_server(endpoint));
         mach_port_t raw_task_name_port = MACH_PORT_NULL;
@@ -45,7 +48,7 @@ TEST_CASE(queued_bootstrap_callbacks_are_discarded_when_browser_launch_fails)
         // NB: The successful reply is a barrier for the earlier requests. No event-loop work has run yet.
         auto ports = TRY(IPC::bootstrap_transport_from_mach_server(endpoint));
         return Error::from_string_literal("Browser launch failed after queuing bootstrap callbacks");
-    }));
+    }, move(browser_executable_paths)));
 
     auto result = WebDriver::Session::create(client, JsonObject {}, Web::WebDriver::SessionFlags::Http);
     EXPECT(result.is_error());

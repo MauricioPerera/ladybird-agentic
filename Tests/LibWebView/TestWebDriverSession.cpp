@@ -13,6 +13,7 @@
 #include <LibCore/Process.h>
 #include <LibCore/Socket.h>
 #include <LibCore/StandardPaths.h>
+#include <LibCore/System.h>
 #include <LibCore/TCPServer.h>
 #include <LibCore/Timer.h>
 #include <LibIPC/Transport.h>
@@ -51,6 +52,8 @@ struct SessionTest {
         peer = TRY(Core::TCPSocket::connect("127.0.0.1", server->local_port().value()));
         auto socket = TRY(server->accept());
         auto buffered_socket = TRY(Core::BufferedTCPSocket::create(move(socket)));
+        Vector<ByteString> browser_executable_paths;
+        browser_executable_paths.append(TRY(Core::System::current_executable_path()));
         auto client = TRY(WebDriver::Client::try_create(move(buffered_socket), [this, connect_browser](auto const& endpoint, bool, auto const&) -> ErrorOr<Core::Process> {
             Array arguments { "60"sv };
             auto process = TRY(Core::Process::spawn("/bin/sleep"sv, arguments));
@@ -64,7 +67,7 @@ struct SessionTest {
 #endif
             }
             return process;
-        }));
+        }, move(browser_executable_paths)));
         weak_client = client->make_weak_ptr<WebDriver::Client>();
         return WebDriver::Session::create(client, JsonObject {}, Web::WebDriver::SessionFlags::Http);
     }

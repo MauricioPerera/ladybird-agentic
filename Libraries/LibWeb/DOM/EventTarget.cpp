@@ -1120,8 +1120,10 @@ bool EventTarget::dispatch_event(Event& event)
             return false;
 
         // keydown, provided the key is neither the Esc key nor a shortcut key reserved by the user agent.
-        if (event.type() == UIEvents::EventNames::keydown)
-            return static_cast<UIEvents::KeyboardEvent*>(&event)->key_code() != UIEvents::KeyCode::Key_Escape;
+        if (event.type() == UIEvents::EventNames::keydown) {
+            if (auto* keyboard_event = as_if<UIEvents::KeyboardEvent>(&event))
+                return keyboard_event->key_code() != UIEvents::KeyCode::Key_Escape;
+        }
 
         // mousedown.
         if (event.type() == UIEvents::EventNames::mousedown)

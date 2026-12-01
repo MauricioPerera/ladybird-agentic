@@ -986,7 +986,7 @@ static JsonArray build_tool_definitions(bool webmcp_only = false)
         props.set("path"sv, make_prop("string"sv, "Absolute path to an unpacked extension directory containing manifest.json."sv));
         tools.must_append(make_tool_schema(
             "install_unpacked_extension"sv,
-            "Validate and install an unpacked MV3 extension directory (with optional bundled Ladybird automation flows)."sv,
+            "Validate and register an unpacked MV3 extension directory in a disabled state after native approval. Enabling requires a separate permission and origin review."sv,
             move(props),
             Array { "path"sv }));
     }
@@ -997,7 +997,7 @@ static JsonArray build_tool_definitions(bool webmcp_only = false)
         props.set("enabled"sv, make_prop("boolean"sv, "Whether the extension should be enabled."sv));
         tools.must_append(make_tool_schema(
             "set_extension_enabled"sv,
-            "Enable or disable an installed browser extension."sv,
+            "Disable an installed browser extension, or enable it after the extension-install policy gate and a native permission and origin approval."sv,
             move(props),
             Array { "extension_id"sv, "enabled"sv }));
     }

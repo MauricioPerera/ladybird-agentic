@@ -44,6 +44,7 @@
 #include <LibWebView/TabPerformanceMonitor.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/UserAgent.h>
+#include <LibWebView/Vault/VaultTypes.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebDriverBiDi.h>
@@ -402,7 +403,8 @@ void ViewImplementation::did_change_active_document(Badge<CanonicalTraversable>)
 
 void ViewImplementation::update_displayed_url()
 {
-    auto displayed_url = url();
+    auto active_url = url();
+    auto displayed_url = active_url;
     if (auto browser_ui_load_url = this->browser_ui_load_url(); browser_ui_load_url.has_value())
         displayed_url = *browser_ui_load_url;
     auto displayed_url_without_fragment_directive = displayed_url;
@@ -412,6 +414,21 @@ void ViewImplementation::update_displayed_url()
     }
     if (!m_text_fragment_indication_is_visible)
         displayed_url = displayed_url_without_fragment_directive;
+
+    bool is_same_origin_effective = m_mcp_access_mode == MCPAccessMode::SameOrigin
+        || (Application::is_initialized() && Application::the().effective_tab_capabilities(*this).pin_origin);
+    if (m_mcp_access_mode != MCPAccessMode::Blocked && is_same_origin_effective) {
+        if ((!m_mcp_pinned_origin.has_value() || m_mcp_pinned_origin->is_opaque())
+            && active_url.scheme().is_one_of("http"sv, "https"sv)
+            && !active_url.origin().is_opaque()) {
+            m_mcp_pinned_origin = active_url.origin();
+            did_change_state();
+            if (Application::is_initialized())
+                Application::the().notify_mcp_audit_observers();
+        } else if (!mcp_url_is_within_same_origin_boundary(active_url, m_mcp_pinned_origin)) {
+            set_mcp_access_mode(MCPAccessMode::Blocked);
+        }
+    }
 
     if (m_top_level_traversable) {
         auto const& current_entry = traversable().session_history().current_entry();
@@ -424,18 +441,8 @@ void ViewImplementation::update_displayed_url()
     m_displayed_url = move(displayed_url);
 
     bool is_privileged = m_displayed_url.scheme() == "resource"sv || (m_displayed_url.scheme() == "about"sv && m_displayed_url != URL::about_blank());
-    bool is_same_origin_effective = m_mcp_access_mode == MCPAccessMode::SameOrigin
-        || (Application::is_initialized() && Application::the().effective_tab_capabilities(*this).pin_origin);
     if (m_mcp_access_mode != MCPAccessMode::Blocked && is_privileged) {
         set_mcp_access_mode(MCPAccessMode::Blocked);
-    } else if (is_same_origin_effective
-        && (!m_mcp_pinned_origin.has_value() || m_mcp_pinned_origin->is_opaque())
-        && m_displayed_url.scheme().is_one_of("http"sv, "https"sv)
-        && !m_displayed_url.origin().is_opaque()) {
-        m_mcp_pinned_origin = m_displayed_url.origin();
-        did_change_state();
-        if (Application::is_initialized())
-            Application::the().notify_mcp_audit_observers();
     }
 
     if (on_url_change)
@@ -6091,18 +6098,22 @@ void ViewImplementation::download_url(URL::URL const& url, PromptForPath prompt_
     if (image_mime_type.has_value())
         suggested_filename = image_filename_with_extension(move(suggested_filename), *image_mime_type);
 
+    Optional<FileDownloader::MCPAuthorizationProvenance> mcp_authorization_provenance;
+    if (auto source_tab = tab_view(); source_tab.has_value())
+        mcp_authorization_provenance = FileDownloader::MCPAuthorizationProvenance { source_tab->view_id(), source_tab->url().origin() };
+
     if (prompt_for_path == PromptForPath::No) {
         if (auto download_path = Application::the().default_path_for_downloaded_file(suggested_filename); !download_path.is_error())
-            Application::the().file_downloader().download_file(is_private(), url, download_path.release_value(), FileDownloader::MayReplaceDestination::No, container_id());
+            Application::the().file_downloader().download_file(is_private(), url, download_path.release_value(), FileDownloader::MayReplaceDestination::No, container_id(), move(mcp_authorization_provenance));
         return;
     }
 
-    Application::the().path_for_downloaded_file(suggested_filename)->when_resolved([is_private = is_private(), container_id = container_id(), url](auto const& download_path) {
+    Application::the().path_for_downloaded_file(suggested_filename)->when_resolved([is_private = is_private(), container_id = container_id(), mcp_authorization_provenance = move(mcp_authorization_provenance), url](auto const& download_path) mutable {
         // NB: A file at a path the user chose was there when the user chose to replace it, as saving asks before replacing.
         auto may_replace_destination = FileSystem::exists(download_path.string())
             ? FileDownloader::MayReplaceDestination::Yes
             : FileDownloader::MayReplaceDestination::No;
-        Application::the().file_downloader().download_file(is_private, url, download_path, may_replace_destination, container_id);
+        Application::the().file_downloader().download_file(is_private, url, download_path, may_replace_destination, container_id, move(mcp_authorization_provenance));
     });
 }
 

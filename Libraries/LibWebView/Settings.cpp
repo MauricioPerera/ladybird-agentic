@@ -489,7 +489,15 @@ void Settings::load_from_json(JsonValue const& json_value)
         if (auto custom_engines = search_engine->get_array(SEARCH_ENGINE_CUSTOM_KEY); custom_engines.has_value()) {
             custom_engines->for_each([&](JsonValue const& engine) {
                 auto custom_engine = parse_custom_search_engine(engine);
-                if (!custom_engine.has_value() || find_search_engine_by_name(custom_engine->name).has_value())
+                if (!custom_engine.has_value())
+                    return;
+
+                // A saved custom engine may predate a built-in with the same name. Preserve the saved engine, while
+                // still rejecting duplicate custom entries from the settings file.
+                auto duplicate = find_value(m_custom_search_engines, [&](auto const& existing_engine) {
+                    return existing_engine.name == custom_engine->name;
+                });
+                if (duplicate.has_value())
                     return;
 
                 m_custom_search_engines.append(custom_engine.release_value());
@@ -1477,9 +1485,11 @@ Optional<SearchEngine> Settings::find_search_engine_by_name(StringView name) con
 {
     auto comparator = [&](auto const& engine) { return engine.name == name; };
 
-    if (auto result = find_value(builtin_search_engines(), comparator); result.has_value())
-        return result.copy();
+    // Custom engines loaded from an existing profile must keep their persisted destination if a built-in later adopts
+    // the same name. add_custom_search_engine() still prevents creating new collisions with built-in names.
     if (auto result = find_value(m_custom_search_engines, comparator); result.has_value())
+        return result.copy();
+    if (auto result = find_value(builtin_search_engines(), comparator); result.has_value())
         return result.copy();
 
     return {};

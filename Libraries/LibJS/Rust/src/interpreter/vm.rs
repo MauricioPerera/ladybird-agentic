@@ -983,6 +983,12 @@ impl Vm {
         current < self.head.native_stack_limit.get()
     }
 
+    pub fn has_jit_native_stack_headroom(&self) -> bool {
+        let marker = 0u8;
+        let current = core::ptr::from_ref(&marker) as usize;
+        current >= self.jit_native_stack_limit.load(Ordering::Relaxed)
+    }
+
     /// The address below which did_reach_stack_space_limit().
     pub fn native_stack_limit(&self) -> usize {
         self.head.native_stack_limit.get()

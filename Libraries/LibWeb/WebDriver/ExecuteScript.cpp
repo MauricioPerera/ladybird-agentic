@@ -109,7 +109,7 @@ static void fire_completion_when_resolved(GC::Ref<WebIDL::Promise> promise, GC::
     WebIDL::react_to_promise(promise, reaction_steps, reaction_steps);
 }
 
-GC::Ref<GC::Timer> execute_script(HTML::BrowsingContext const& browsing_context, String body, GC::RootVector<JS::Value> arguments, Optional<u64> const& timeout_ms, GC::Ref<OnScriptComplete> on_complete)
+GC::Ref<GC::Timer> execute_script(HTML::BrowsingContext const& browsing_context, String body, GC::RootVector<JS::Value> arguments, Optional<u64> const& timeout_ms, GC::Ref<OnScriptComplete> on_complete, Optional<HTML::CrossProcessId> expected_document_id)
 {
     auto const* document = browsing_context.active_document();
     auto& realm = document->relevant_settings_object().realm();
@@ -132,8 +132,16 @@ GC::Ref<GC::Timer> execute_script(HTML::BrowsingContext const& browsing_context,
     auto promise = WebIDL::create_promise(realm);
 
     // 8. Run the following substeps in parallel:
-    Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(GC::Heap::the(), GC::captures(realm, browsing_context, promise, move(body), move(arguments)), [](auto& realm, auto& browsing_context, auto& promise, auto& body, auto& arguments) {
+    Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(GC::Heap::the(), GC::captures(realm, browsing_context, promise, move(body), move(arguments), expected_document_id), [](auto& realm, auto& browsing_context, auto& promise, auto& body, auto& arguments, auto& expected_document_id) {
         HTML::TemporaryExecutionContext execution_context { realm, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+
+        if (expected_document_id.has_value()) {
+            auto* current_document = browsing_context.active_document();
+            if (!current_document || current_document->id() != *expected_document_id) {
+                WebIDL::reject_promise(promise, JS::PrimitiveString::create(realm.vm(), "Flow document changed before script execution"_utf16));
+                return;
+            }
+        }
 
         // 1. Let scriptPromise be the result of promise-calling execute a function body, with arguments body and arguments.
         auto script_promise = promise_call(realm, execute_a_function_body(browsing_context, body, arguments));

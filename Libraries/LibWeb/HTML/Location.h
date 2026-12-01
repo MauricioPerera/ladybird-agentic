@@ -72,7 +72,7 @@ private:
     WebIDL::ExceptionOr<void> navigate(URL::URL, NavigationHistoryBehavior = NavigationHistoryBehavior::Auto);
 
     Variant<GC::Ref<Window>, GC::Ref<RemoteWindow>> m_window;
-    GC::Ptr<DOMStringList> m_ancestor_origins;
+    GC::Ptr<DOMStringList> m_empty_ancestor_origins;
 };
 
 }

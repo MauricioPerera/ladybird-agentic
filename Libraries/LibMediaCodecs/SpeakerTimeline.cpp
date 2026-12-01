@@ -7,6 +7,7 @@
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/Math.h>
+#include <AK/NumericLimits.h>
 #include <AK/QuickSort.h>
 #include <LibMediaCodecs/SpeakerTimeline.h>
 
@@ -16,6 +17,8 @@ namespace {
 
 constexpr auto MERGE_GAP_THRESHOLD = AK::Duration::from_milliseconds(500);
 constexpr auto MIN_SEGMENT_DURATION = AK::Duration::from_milliseconds(150);
+constexpr size_t MAX_REMOTE_SPEAKER_IDENTITIES = 16;
+constexpr u64 OVERFLOW_REMOTE_SPEAKER_KEY = NumericLimits<u64>::max();
 
 double round_to_millis_seconds(AK::Duration d)
 {
@@ -98,6 +101,14 @@ void SpeakerTimeline::record_webrtc_activity(u64 speaker_key, bool is_local, boo
         close_turn_locked(InternalKey { .is_local = false, .is_fallback = true, .id = 0 }, timestamp);
     }
 
+    auto overflow_exists = m_remote_labels.contains(OVERFLOW_REMOTE_SPEAKER_KEY);
+    if (speaker_key != OVERFLOW_REMOTE_SPEAKER_KEY
+        && !m_remote_labels.contains(speaker_key)
+        && (m_remote_labels.size() >= MAX_REMOTE_SPEAKER_IDENTITIES
+            || (m_remote_labels.size() == MAX_REMOTE_SPEAKER_IDENTITIES - 1 && !overflow_exists))) {
+        speaker_key = OVERFLOW_REMOTE_SPEAKER_KEY;
+    }
+
     auto existing = m_remote_labels.get(speaker_key);
     if (!existing.has_value()) {
         if (!is_speaking)
@@ -173,21 +184,22 @@ void SpeakerTimeline::finalize(AK::Duration total_duration)
 
     // Coalesce short pauses (< 500 ms) per speaker.
     Vector<SpeakerSegment> merged;
+    HashMap<String, size_t> last_merged_local_segment_by_speaker;
+    HashMap<String, size_t> last_merged_remote_segment_by_speaker;
     for (auto const& seg : source_segments) {
-        bool coalesced = false;
-        for (size_t i = merged.size(); i > 0; --i) {
-            auto& prev = merged[i - 1];
-            if (prev.speaker == seg.speaker && prev.is_local == seg.is_local) {
-                if (seg.start <= prev.end + MERGE_GAP_THRESHOLD) {
-                    if (seg.end > prev.end)
-                        prev.end = seg.end;
-                    coalesced = true;
-                }
-                break;
+        auto& last_merged_segment_by_speaker = seg.is_local
+            ? last_merged_local_segment_by_speaker
+            : last_merged_remote_segment_by_speaker;
+        if (auto previous_index = last_merged_segment_by_speaker.get(seg.speaker); previous_index.has_value()) {
+            auto& previous = merged[*previous_index];
+            if (seg.start <= previous.end + MERGE_GAP_THRESHOLD) {
+                if (seg.end > previous.end)
+                    previous.end = seg.end;
+                continue;
             }
         }
-        if (!coalesced)
-            merged.append(seg);
+        last_merged_segment_by_speaker.set(seg.speaker, merged.size());
+        merged.append(seg);
     }
 
     m_segments = move(merged);
@@ -198,25 +210,26 @@ void SpeakerTimeline::finalize(AK::Duration total_duration)
         return a.end < b.end;
     });
 
+    HashMap<String, size_t> local_summary_by_speaker;
+    HashMap<String, size_t> remote_summary_by_speaker;
     for (auto const& seg : m_segments) {
         double seg_sec = round_to_millis_seconds(seg.end - seg.start);
-        bool updated = false;
-        for (auto& summary : m_speakers) {
-            if (summary.label == seg.speaker && summary.is_local == seg.is_local) {
-                summary.total_speaking_sec += seg_sec;
-                summary.segment_count += 1;
-                updated = true;
-                break;
-            }
+        auto& summary_by_speaker = seg.is_local
+            ? local_summary_by_speaker
+            : remote_summary_by_speaker;
+        if (auto summary_index = summary_by_speaker.get(seg.speaker); summary_index.has_value()) {
+            auto& summary = m_speakers[*summary_index];
+            summary.total_speaking_sec += seg_sec;
+            summary.segment_count += 1;
+            continue;
         }
-        if (!updated) {
-            m_speakers.append(SpeakerSummary {
-                .label = seg.speaker,
-                .is_local = seg.is_local,
-                .total_speaking_sec = seg_sec,
-                .segment_count = 1,
-            });
-        }
+        summary_by_speaker.set(seg.speaker, m_speakers.size());
+        m_speakers.append(SpeakerSummary {
+            .label = seg.speaker,
+            .is_local = seg.is_local,
+            .total_speaking_sec = seg_sec,
+            .segment_count = 1,
+        });
     }
 }
 

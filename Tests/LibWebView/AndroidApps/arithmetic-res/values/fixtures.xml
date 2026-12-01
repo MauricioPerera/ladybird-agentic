@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <attr name="fixtureWindowColor" format="reference|color" />
+    <attr name="unsetValue" format="reference" />
+    <color name="fixture_background">#102030</color>
+    <string name="calculate">Calculate</string>
+    <style name="BaseFixtureTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">?attr/fixtureWindowColor</item>
+    </style>
+    <style name="FixtureTheme" parent="BaseFixtureTheme">
+        <item name="fixtureWindowColor">@color/fixture_background</item>
+    </style>
+</resources>
