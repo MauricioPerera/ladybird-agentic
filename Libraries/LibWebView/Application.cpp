@@ -1512,6 +1512,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     req.allowed_origins = svc->origins;
                     req.allow_eval = svc->allow_eval;
                     req.require_mcp_permission = false;
+                    req.bind_downloads_to_tab_container = true;
                     req.open_new_tab = false;
                     req.close_tab_on_finish = close_on_finish;
 
@@ -1536,7 +1537,8 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     for (auto const& art : m_mcp_tab_artifacts) {
                         if (art.id != artifact_id)
                             continue;
-                        if (!art.granted_to_app_mode || art.granted_app_origin != app_origin || is_mcp_artifact_quarantined(art))
+                        if (!art.granted_to_app_mode || art.granted_app_origin != app_origin || is_mcp_artifact_quarantined(art)
+                            || check_mcp_artifact_source_container_allowed(art).has_value())
                             return {};
                         ByteBuffer payload_bytes;
                         if (art.is_binary && art.binary_payload.has_value()) {
@@ -1571,7 +1573,8 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         return items;
                     auto app_origin = m_app_mode_server->origin();
                     for (auto const& art : m_mcp_tab_artifacts) {
-                        if (!art.granted_to_app_mode || art.granted_app_origin != app_origin || is_mcp_artifact_quarantined(art))
+                        if (!art.granted_to_app_mode || art.granted_app_origin != app_origin || is_mcp_artifact_quarantined(art)
+                            || check_mcp_artifact_source_container_allowed(art).has_value())
                             continue;
                         JsonObject obj;
                         obj.set("artifact_id"sv, art.id);
@@ -12389,6 +12392,7 @@ void Application::capture_network_response(u64 tab_id, Optional<u64> request_id,
         .granted_app_origin = {},
         .tainted = false,
         .sensitive_source = sensitive_source,
+        .enforce_source_container_policy = true,
     };
     auto meta = serialize_mcp_artifact_metadata(art);
     m_mcp_tab_artifacts.append(move(art));
@@ -13588,6 +13592,8 @@ void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject a
                 continue;
             if (is_mcp_artifact_quarantined(art))
                 return Error::from_string_literal("Refusing to inject Vault-tainted tab artifact into page tool arguments");
+            if (check_mcp_artifact_source_container_allowed(art).has_value())
+                return Error::from_string_literal("Refusing to inject an artifact from an MCP-blocked source container");
             if (!art.source_origin.is_empty())
                 artifact_source_origins.append(art.source_origin);
             if (!target_is_offline_app && (art.source_origin != dest_origin || art.source_container != dest_container))
@@ -13760,7 +13766,8 @@ return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_tic
             Vector<String> newly_granted;
             for (auto const& handle_id : handle_ids) {
                 for (auto& art : m_mcp_tab_artifacts) {
-                    if (art.id == handle_id && !is_mcp_artifact_quarantined(art)) {
+                    if (art.id == handle_id && !is_mcp_artifact_quarantined(art)
+                        && !check_mcp_artifact_source_container_allowed(art).has_value()) {
                         if (!art.granted_to_app_mode) {
                             art.granted_to_app_mode = true;
                             art.granted_app_origin = app_origin;
@@ -14346,6 +14353,7 @@ void Application::capture_tab_artifact(u64 tab_id, String kind, Optional<String>
             .granted_app_origin = {},
             .tainted = false,
             .sensitive_source = !is_agent_isolated_container_id(source_container),
+            .enforce_source_container_policy = true,
         };
         auto meta = serialize_mcp_artifact_metadata(art);
         m_mcp_tab_artifacts.append(move(art));
@@ -14528,7 +14536,7 @@ void Application::list_tab_artifacts(Optional<String> source_container, MCP::OnT
     }
     JsonArray items;
     for (auto const& art : m_mcp_tab_artifacts) {
-        if (is_mcp_artifact_quarantined(art))
+        if (is_mcp_artifact_quarantined(art) || check_mcp_artifact_source_container_allowed(art).has_value())
             continue;
         if (source_container.has_value() && !source_container->is_empty() && art.source_container != *source_container)
             continue;
@@ -14578,6 +14586,8 @@ MCP::ArtifactReadResult Application::read_tab_artifact(StringView artifact_id)
             continue;
         if (is_mcp_artifact_quarantined(art))
             return { .http_status = 403, .error = "Tab artifact is quarantined due to Vault secret taint"_string, .payload = {} };
+        if (auto err = check_mcp_artifact_source_container_allowed(art); err.has_value())
+            return { .http_status = 403, .error = String::from_utf8_without_validation(err->bytes()), .payload = {} };
         if (art.sensitive_source) {
             bool changed = !m_mcp_egress_tainted;
             m_mcp_egress_tainted = true;
@@ -14704,6 +14714,20 @@ bool Application::is_mcp_artifact_quarantined(MCPTabArtifact const& art) const
     if (art.kind == "download"sv && is_container_mcp_secret_tainted(art.source_container))
         return true;
     return false;
+}
+
+Optional<StringView> Application::check_mcp_artifact_source_container_allowed(MCPTabArtifact const& art) const
+{
+    if (!art.enforce_source_container_policy)
+        return {};
+    auto effective_id = normalize_download_container(art.source_container);
+    if (!mcp_container_is_allowed_by_policy(effective_id, mcp_security_policy()))
+        return "Artifact source container is blocked by MCP container isolation policy"sv;
+    if (auto mode = effective_container_mcp_policy(effective_id); mode.has_value()
+        && (*mode == MCPAccessMode::Blocked || *mode == MCPAccessMode::WebMCPOnly)) {
+        return "Artifact source container is blocked by MCP container policy"sv;
+    }
+    return {};
 }
 
 Optional<StringView> Application::check_mcp_download_container_allowed(StringView container_id, bool require_mutation) const
@@ -14978,6 +15002,11 @@ u64 Application::start_automation_download_wait(Optional<u64> download_id, Optio
                 return 0;
             }
         }
+        if (container_id.has_value()
+            && normalize_download_container(*container_id) != normalize_download_container(dl->container_id)) {
+            on_complete(mcp_error_result("Download not found in the requested container"sv));
+            return 0;
+        }
         if (download_status_is_terminal(dl->status)) {
             JsonObject out;
             out.set("matched"sv, true);
@@ -15053,10 +15082,10 @@ void Application::wait_for_download(Optional<u64> download_id, Optional<String> 
 
 void Application::capture_download_artifact(u64 download_id, Optional<String> label, MCP::OnToolCallComplete on_complete)
 {
-    capture_automation_download_artifact(download_id, move(label), true, move(on_complete));
+    capture_automation_download_artifact(download_id, move(label), {}, true, move(on_complete));
 }
 
-void Application::capture_automation_download_artifact(u64 download_id, Optional<String> label, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete)
+void Application::capture_automation_download_artifact(u64 download_id, Optional<String> label, Optional<String> container_scope, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete)
 {
     if (enforce_mcp_policy) {
         if (m_mcp_paused) {
@@ -15072,6 +15101,11 @@ void Application::capture_automation_download_artifact(u64 download_id, Optional
     auto dl = m_file_downloader.download(download_id);
     if (!dl.has_value() || dl->is_private == IsPrivate::Yes) {
         on_complete(mcp_error_result("Download not found or not accessible"sv));
+        return;
+    }
+    if (container_scope.has_value()
+        && normalize_download_container(*container_scope) != normalize_download_container(dl->container_id)) {
+        on_complete(mcp_error_result("Download not found in the flow tab container"sv));
         return;
     }
     if (enforce_mcp_policy) {
@@ -15182,6 +15216,7 @@ void Application::capture_automation_download_artifact(u64 download_id, Optional
         .granted_app_origin = {},
         .tainted = false,
         .sensitive_source = sensitive_source,
+        .enforce_source_container_policy = true,
     };
     auto meta = serialize_mcp_artifact_metadata(art);
     m_mcp_tab_artifacts.append(move(art));
@@ -15512,6 +15547,10 @@ private:
             send_text(403, "Artifact is quarantined due to Vault secret taint"sv);
             return;
         }
+        if (m_app.check_mcp_artifact_source_container_allowed(*found).has_value()) {
+            send_text(403, "Artifact source container is blocked by MCP policy"sv);
+            return;
+        }
 
         auto base_mime = found->mime_type.bytes_as_string_view().find_first_split_view(';').trim_whitespace();
         StringView content_type = "text/plain; charset=utf-8"sv;
@@ -15625,6 +15664,10 @@ void Application::open_artifact_preview(String artifact_id, bool activate, bool 
     }
     if (is_mcp_artifact_quarantined(*found)) {
         on_complete(mcp_error_result(mcp_vault_quarantine_message));
+        return;
+    }
+    if (auto err = check_mcp_artifact_source_container_allowed(*found); err.has_value()) {
+        on_complete(mcp_error_result(*err));
         return;
     }
 
