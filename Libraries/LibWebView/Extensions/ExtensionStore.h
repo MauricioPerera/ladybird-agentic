@@ -22,6 +22,11 @@ namespace WebView {
 
 class ExtensionStoreObserver;
 
+enum class ExtensionInstallState {
+    PreserveOrEnable,
+    Disabled,
+};
+
 class WEBVIEW_API ExtensionStore final : public Weakable<ExtensionStore> {
     AK_MAKE_NONCOPYABLE(ExtensionStore);
 
@@ -36,7 +41,7 @@ public:
     Vector<InstalledExtension> list_extensions() const;
     Optional<InstalledExtension> get_extension(StringView id) const;
 
-    ErrorOr<InstalledExtension> install_unpacked(ByteString directory_path);
+    ErrorOr<InstalledExtension> install_unpacked(ByteString directory_path, ExtensionInstallState = ExtensionInstallState::PreserveOrEnable);
     ErrorOr<InstalledExtension> reload_extension(StringView id);
     ErrorOr<InstalledExtension> set_enabled(StringView id, bool enabled);
     ErrorOr<InstalledExtension> set_allow_in_private(StringView id, bool allow);

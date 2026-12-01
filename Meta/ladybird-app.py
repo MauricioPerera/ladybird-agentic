@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -697,6 +698,66 @@ def _ignore_runtime_entries(_directory: str, names: list[str]) -> set[str]:
     return ignored
 
 
+def _is_link_like(path: Path) -> bool:
+    metadata = path.lstat()
+    if stat.S_ISLNK(metadata.st_mode):
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    if getattr(metadata, "st_file_attributes", 0) & reparse_flag:
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return is_junction is not None and is_junction()
+
+
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
+def _validate_packaging_tree(root: Path, label: str, ignore=None, source_root: Path | None = None) -> None:
+    if source_root is None:
+        source_root = root
+    if _is_link_like(source_root):
+        raise ValueError(f"{label} source root must not be a symbolic link, junction, or reparse point")
+    resolved_source_root = source_root.resolve(strict=True)
+    if not resolved_source_root.is_dir():
+        raise ValueError(f"{label} source root must be a directory")
+
+    try:
+        relative_root = root.relative_to(source_root)
+    except ValueError as error:
+        raise ValueError(f"{label} is outside its source root") from error
+    current = source_root
+    for part in relative_root.parts:
+        current /= part
+        if _is_link_like(current):
+            relative_component = current.relative_to(source_root)
+            raise ValueError(
+                f"{label} path contains a symbolic link, junction, or reparse point: {relative_component}"
+            )
+
+    resolved_root = root.resolve(strict=True)
+    if not resolved_root.is_relative_to(resolved_source_root):
+        raise ValueError(f"{label} is outside its source root")
+    if not resolved_root.is_dir():
+        raise ValueError(f"{label} must be a directory")
+
+    for directory, dirnames, filenames in os.walk(
+        resolved_root, topdown=True, onerror=_raise_walk_error, followlinks=False
+    ):
+        names = [*dirnames, *filenames]
+        ignored = ignore(directory, names) if ignore is not None else set()
+        dirnames[:] = [name for name in dirnames if name not in ignored]
+        for name in names:
+            if name in ignored:
+                continue
+            entry = Path(directory, name)
+            relative_entry = entry.relative_to(resolved_root)
+            if _is_link_like(entry):
+                raise ValueError(f"{label} contains a symbolic link, junction, or reparse point: {relative_entry}")
+            if not entry.resolve(strict=True).is_relative_to(resolved_root):
+                raise ValueError(f"{label} contains an entry outside its source root: {relative_entry}")
+
+
 def cmd_package(args: argparse.Namespace) -> int:
     manifest_file, data = validate_manifest_path(Path(args.target))
     app_root = manifest_file.parent.resolve(strict=True)
@@ -708,27 +769,43 @@ def cmd_package(args: argparse.Namespace) -> int:
     runtime_dest = bundle_dir / "runtime"
     app_dest = bundle_dir / "app"
 
-    if bundle_dir.exists():
-        shutil.rmtree(bundle_dir)
-    bundle_dir.mkdir(parents=True, exist_ok=True)
-
-    if runtime_src.is_file() and runtime_src.suffix.lower() == ".zip":
-        with zipfile.ZipFile(runtime_src, "r") as zf:
-            zf.extractall(runtime_dest)
-    elif runtime_src.is_dir():
-        bin_src = (runtime_src / "bin") if (runtime_src / "bin").is_dir() else runtime_src
-        share_src = None
+    app_ignore = shutil.ignore_patterns("__pycache__", ".DS_Store", "tests")
+    runtime_is_zip = runtime_src.is_file() and runtime_src.suffix.lower() == ".zip"
+    bin_src = None
+    share_src = None
+    if runtime_src.is_dir():
+        if (runtime_src / "bin").is_dir():
+            runtime_layout_root = runtime_src
+            bin_src = runtime_src / "bin"
+        else:
+            runtime_layout_root = runtime_src.parent
+            bin_src = runtime_src
         for candidate in (bin_src.parent / "share" / "Lagom", runtime_src / "share" / "Lagom"):
             if candidate.is_dir():
                 share_src = candidate
                 break
-        shutil.copytree(bin_src, runtime_dest / "bin", ignore=_ignore_runtime_entries)
+        _validate_packaging_tree(
+            bin_src, "Runtime binary source", _ignore_runtime_entries, source_root=runtime_layout_root
+        )
         if share_src is not None:
-            shutil.copytree(share_src, runtime_dest / "share" / "Lagom")
-    else:
+            _validate_packaging_tree(share_src, "Runtime resource source", source_root=runtime_layout_root)
+    elif not runtime_is_zip:
         raise ValueError("--runtime must be an extracted runtime directory or .zip archive")
+    _validate_packaging_tree(app_root, "App source", app_ignore)
 
-    shutil.copytree(app_root, app_dest, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store", "tests"))
+    if bundle_dir.exists():
+        shutil.rmtree(bundle_dir)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+
+    if runtime_is_zip:
+        with zipfile.ZipFile(runtime_src, "r") as zf:
+            zf.extractall(runtime_dest)
+    else:
+        shutil.copytree(bin_src, runtime_dest / "bin", ignore=_ignore_runtime_entries, symlinks=True)
+        if share_src is not None:
+            shutil.copytree(share_src, runtime_dest / "share" / "Lagom", symlinks=True)
+
+    shutil.copytree(app_root, app_dest, ignore=app_ignore, symlinks=True)
 
     exe_rel = "bin\\Ladybird.exe" if (runtime_dest / "bin" / "Ladybird.exe").exists() else "Ladybird.exe"
     if (runtime_dest / "bin" / "Ladybird").exists():
@@ -750,6 +827,7 @@ def cmd_package(args: argparse.Namespace) -> int:
     if os.name != "nt":
         sh_launcher.chmod(0o755)
 
+    _validate_packaging_tree(bundle_dir, "Staged bundle")
     bundle_mb = sum(p.stat().st_size for p in bundle_dir.rglob("*") if p.is_file()) / (1024 * 1024)
     print(f"Packaged '{data['name']}' into {bundle_dir} ({bundle_mb:.1f} MB)")
 

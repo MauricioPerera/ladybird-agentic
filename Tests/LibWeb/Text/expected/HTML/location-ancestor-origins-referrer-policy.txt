@@ -1,0 +1,4 @@
+default-cross-origin: PASS
+no-referrer-cross-origin: PASS
+same-origin-cross-origin: PASS
+same-origin-same-origin: PASS

@@ -60,6 +60,7 @@ public:
     // What RequestServer reported at the end of the request a load started.
     struct NetworkRequestEnd {
         Fetch::Engine::RequestId request_id;
+        Fetch::Engine::TransportEpoch transport_epoch;
         u64 total_size { 0 };
         Optional<Requests::NetworkError> network_error;
     };

@@ -11,6 +11,7 @@
 #include <LibCore/Directory.h>
 #include <LibCore/File.h>
 #include <LibCore/StandardPaths.h>
+#include <LibCore/System.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
@@ -127,6 +128,7 @@ TEST_CASE(extension_store_unpacked_storage_and_example)
         "name": "Custom Helper",
         "version": "0.1.0",
         "permissions": ["storage"],
+        "host_permissions": ["https://example.com/*"],
         "content_scripts": [{ "matches": ["http://*/*"], "js": ["main.js"] }]
     })JSON"sv);
     write_text_file(LexicalPath::join(unpacked_dir, "main.js"sv).string(), "console.log('hi');"sv);
@@ -140,7 +142,16 @@ TEST_CASE(extension_store_unpacked_storage_and_example)
 
     auto installed = MUST(store.install_unpacked(unpacked_dir));
     EXPECT_EQ(installed.manifest.id, "custom-helper"_string);
+    EXPECT(installed.enabled);
     EXPECT_EQ(observer.changes, 1u);
+
+    MUST(store.set_allow_in_private("custom-helper"sv, true));
+    auto installed_disabled = MUST(store.install_unpacked(unpacked_dir, WebView::ExtensionInstallState::Disabled));
+    EXPECT(!installed_disabled.enabled);
+    EXPECT(!installed_disabled.allow_in_private);
+    auto disabled_review = WebView::serialize_extension(installed_disabled);
+    EXPECT_EQ(disabled_review.get_array("host_permissions"sv)->at(0).as_string(), "https://example.com/*"_string);
+    EXPECT_EQ(disabled_review.get_array("content_scripts"sv)->at(0).as_object().get_array("matches"sv)->at(0).as_string(), "http://*/*"_string);
 
     JsonObject storage;
     storage.set("greeting"sv, "hola"_string);
@@ -154,6 +165,10 @@ TEST_CASE(extension_store_unpacked_storage_and_example)
     // Reload from disk in a fresh store instance.
     WebView::ExtensionStore reloaded(store_dir);
     EXPECT_EQ(reloaded.list_extensions().size(), 2u);
+    EXPECT(!reloaded.get_extension("custom-helper"sv)->enabled);
+    EXPECT(!reloaded.get_extension("custom-helper"sv)->allow_in_private);
+    MUST(reloaded.set_enabled("custom-helper"sv, true));
+    EXPECT(reloaded.get_extension("custom-helper"sv)->enabled);
     MUST(reloaded.set_enabled("custom-helper"sv, false));
     EXPECT(!reloaded.get_extension("custom-helper"sv)->enabled);
 

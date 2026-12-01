@@ -8,8 +8,10 @@
 
 #pragma once
 
+#include <AK/ByteString.h>
 #include <AK/Function.h>
 #include <AK/NonnullRefPtr.h>
+#include <AK/Vector.h>
 #include <LibCore/EventReceiver.h>
 #include <LibCore/Process.h>
 #include <LibWebCommon/WebDriver/Client.h>
@@ -23,13 +25,14 @@ class Client final : public Web::WebDriver::Client {
     C_OBJECT_ABSTRACT(Client);
 
 public:
-    static ErrorOr<NonnullRefPtr<Client>> try_create(NonnullOwnPtr<Core::BufferedTCPSocket>, LaunchBrowserCallback);
+    static ErrorOr<NonnullRefPtr<Client>> try_create(NonnullOwnPtr<Core::BufferedTCPSocket>, LaunchBrowserCallback, Vector<ByteString> browser_executable_paths);
     virtual ~Client() override;
 
     LaunchBrowserCallback const& launch_browser_callback() const { return m_launch_browser_callback; }
+    Vector<ByteString> const& browser_executable_paths() const { return m_browser_executable_paths; }
 
 private:
-    Client(NonnullOwnPtr<Core::BufferedTCPSocket>, LaunchBrowserCallback);
+    Client(NonnullOwnPtr<Core::BufferedTCPSocket>, LaunchBrowserCallback, Vector<ByteString> browser_executable_paths);
 
     virtual ResponsePromise enqueue_session_request(StringView session_id, SessionRequestHandler) override;
     virtual ResponsePromise new_session(Web::WebDriver::Parameters parameters, JsonValue payload) override;
@@ -101,6 +104,7 @@ private:
     virtual ResponsePromise set_permission(Web::WebDriver::Parameters parameters, JsonValue payload) override;
 
     LaunchBrowserCallback m_launch_browser_callback;
+    Vector<ByteString> m_browser_executable_paths;
 };
 
 }

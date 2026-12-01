@@ -878,7 +878,7 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     if (!bootstrap_listener.is_initialized())
         return Error::from_string_literal("Unable to start the Mach server for the Hub");
     bootstrap_listener.on_bootstrap_request = [hub_bootstrap](IPC::MachBootstrapListener::BootstrapRequest request) {
-        if (auto result = hub_bootstrap->server.handle_bootstrap_request(request.pid, move(request.reply_port)); result.is_error())
+        if (auto result = hub_bootstrap->server.handle_bootstrap_request(request.pid, request.audit_token, move(request.reply_port)); result.is_error())
             dbgln("Unable to bootstrap the Hub: {}", result.error());
     };
     hub_arguments.append(ByteString::formatted("--ui-mach-server={}", bootstrap_listener.server_port_name()));
@@ -1528,9 +1528,9 @@ Optional<String> Application::system_font_family() const
 #endif
 }
 
-BrowserWindow& Application::new_window(Vector<URL::URL> const& initial_urls, WindowConfiguration const& configuration, BrowserWindow::IsPopupWindow is_popup_window, WebView::IsPrivate is_private, Optional<u64> hub_view_id, ShowWindow show_window, Optional<Web::HTML::PreparedNavigationDescriptor> initial_navigation)
+BrowserWindow& Application::new_window(Vector<URL::URL> const& initial_urls, WindowConfiguration const& configuration, BrowserWindow::IsPopupWindow is_popup_window, WebView::IsPrivate is_private, Optional<u64> hub_view_id, ShowWindow show_window, Optional<Web::HTML::PreparedNavigationDescriptor> initial_navigation, String initial_container_id)
 {
-    auto* window = new BrowserWindow(initial_urls, is_popup_window, is_private, hub_view_id);
+    auto* window = new BrowserWindow(initial_urls, is_popup_window, is_private, hub_view_id, {}, move(initial_container_id));
 
     auto should_focus_location_editor = initial_urls.size() == 1 && initial_urls.first() == Application::settings().new_tab_page_url();
     if (should_focus_location_editor) {
@@ -2478,15 +2478,15 @@ void Application::focus_view_from_notification(u64 view_id)
     window->bring_to_front();
 }
 
-void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Optional<u64> view_id, WebView::IsPrivate is_private)
+void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Optional<u64> view_id, WebView::IsPrivate is_private, String container_id)
 {
     BrowserWindow* window = nullptr;
     if (view_id.has_value()) {
         if (auto* view = RemoteView::find(*view_id))
             window = window_for_view(*view);
     }
-    // The site opens in the notification's own session: a private window's notification never lands in a normal
-    // window, nor a normal one in a private window.
+    // The site opens in the notification's own session: The new tab receives its container below, and a private
+    // window's notification never lands in a normal window, nor a normal one in a private window.
     if (window && window->is_private() != is_private)
         window = nullptr;
     if (!window && m_active_window && m_active_window->is_private() == is_private)
@@ -2500,10 +2500,10 @@ void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Opt
         }
     }
     if (!window) {
-        new_window({ url }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private);
+        new_window({ url }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private, {}, ShowWindow::Yes, {}, move(container_id));
         return;
     }
-    window->new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end());
+    window->new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), move(container_id));
     window->bring_to_front();
 }
 

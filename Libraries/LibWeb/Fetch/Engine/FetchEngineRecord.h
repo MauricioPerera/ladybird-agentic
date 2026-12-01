@@ -40,9 +40,9 @@ public:
     [[nodiscard]] EngineEventSink& event_sink() { return *m_event_sink; }
 
     // Reports what happened to one of the fetch's RequestServer requests to the agent that started the fetch.
-    void report_network_activity(RequestId request_id, Event::NetworkActivity::Activity activity)
+    void report_network_activity(RequestId request_id, TransportEpoch transport_epoch, Event::NetworkActivity::Activity activity)
     {
-        m_event_sink->handle_event(Event::NetworkActivity { .request_id = request_id, .activity = move(activity) });
+        m_event_sink->handle_event(Event::NetworkActivity { .request_id = request_id, .transport_epoch = transport_epoch, .activity = move(activity) });
     }
 
     // Those of the agent that started the fetch.

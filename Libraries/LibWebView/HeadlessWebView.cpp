@@ -238,7 +238,7 @@ HeadlessWebView& HeadlessWebView::adopt_child_web_view(NonnullOwnPtr<HeadlessWeb
 // A headless browser has no tabs or windows, so what the browser UI would open in a new one gets a view of its own.
 ViewImplementation* HeadlessWebView::create_view_for_new_tab_or_window(IsPrivate is_private)
 {
-    return &adopt_child_web_view(HeadlessWebView::create(m_theme, m_viewport_size, is_private));
+    return &adopt_child_web_view(HeadlessWebView::create(m_theme, m_viewport_size, is_private, container_id()));
 }
 
 void HeadlessWebView::discard_child_web_view(HeadlessWebView& child_web_view)

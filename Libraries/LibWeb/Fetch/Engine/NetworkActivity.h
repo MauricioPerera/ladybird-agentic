@@ -16,9 +16,12 @@
 #include <LibRequests/CacheState.h>
 #include <LibRequests/NetworkError.h>
 #include <LibRequests/RequestTimingInfo.h>
+#include <LibURL/Origin.h>
 #include <LibURL/URL.h>
 #include <LibWeb/Fetch/Engine/Ids.h>
 #include <LibWebCommon/Fetch/Infrastructure/HTTP/RequestPriority.h>
+#include <LibWebCommon/HTML/CrossProcessId.h>
+#include <LibWebCommon/HTML/Scripting/EnvironmentId.h>
 #include <LibWebCommon/ReferrerPolicy/ReferrerPolicy.h>
 
 namespace Web::Fetch::Engine::Event {
@@ -31,6 +34,9 @@ struct NetworkActivity {
         Vector<HTTP::Header> headers;
         Core::ImmutableBytes body;
         Optional<String> initiator_type;
+        Optional<URL::Origin> initiator_origin;
+        Optional<HTML::EnvironmentId> initiator_environment_id;
+        Optional<HTML::CrossProcessId> initiator_top_level_document_id;
         ReferrerPolicy::ReferrerPolicy referrer_policy { ReferrerPolicy::ReferrerPolicy::EmptyString };
         bool is_navigation_request { false };
         Infrastructure::RequestPriority priority { Infrastructure::RequestPriority::Auto };
@@ -44,14 +50,16 @@ struct NetworkActivity {
     struct ResponseBodyBytes {
         Core::ImmutableBytes bytes;
     };
+    struct ResponseBodyCompleted { };
     struct RequestFinished {
         u64 total_size { 0 };
         Requests::RequestTimingInfo timing_info;
         Optional<Requests::NetworkError> network_error;
     };
-    using Activity = Variant<RequestStarted, ResponseHeaders, ResponseBodyBytes, RequestFinished>;
+    using Activity = Variant<RequestStarted, ResponseHeaders, ResponseBodyBytes, ResponseBodyCompleted, RequestFinished>;
 
     RequestId request_id;
+    TransportEpoch transport_epoch;
     Activity activity;
 };
 

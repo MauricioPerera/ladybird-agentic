@@ -248,7 +248,9 @@ private:
         Optional<MonotonicTime> last_emit_time;
     };
     HashMap<u64, u32> m_receiver_last_csrc;
+    HashTable<u64> m_remote_speaker_keys;
     HashMap<u64, SpeakerVadState> m_speaker_vad_states;
+    u64 canonicalize_remote_speaker_key(u64 speaker_key);
     void update_speaker_vad(u64 speaker_key, bool is_local, float rms_level);
     void clear_all_speaker_vad();
 

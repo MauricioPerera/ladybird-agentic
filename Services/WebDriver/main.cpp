@@ -24,12 +24,10 @@
 
 static Vector<ByteString> certificates;
 
-static ErrorOr<Core::Process> launch_process(StringView application, ReadonlySpan<ByteString> arguments)
+static ErrorOr<Core::Process> launch_process(ReadonlySpan<ByteString> executable_paths, ReadonlySpan<ByteString> arguments)
 {
-    auto paths = TRY(WebView::get_paths_for_helper_process(application));
-
     ErrorOr<Core::Process> result = Error::from_string_literal("All paths failed to launch");
-    for (auto const& path : paths) {
+    for (auto const& path : executable_paths) {
         auto path_view = path.view();
         result = Core::Process::spawn(path_view, arguments);
         if (!result.is_error())
@@ -167,6 +165,13 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
         return Error::from_string_literal("--profile-path must be absolute");
 
     WebView::platform_init();
+    auto ladybird_executable_paths = TRY(WebView::get_paths_for_helper_process("Ladybird"sv));
+#if defined(AK_OS_MACOS)
+    // Ladybird starts its Hub as the browser process, and that process owns the WebDriver browser connection.
+    auto browser_connection_executable_paths = TRY(WebView::get_paths_for_helper_process("Hub"sv));
+#else
+    auto browser_connection_executable_paths = ladybird_executable_paths;
+#endif
 
     Web::WebDriver::set_default_interface_mode(headless ? Web::WebDriver::InterfaceMode::Headless : Web::WebDriver::InterfaceMode::Graphical);
 
@@ -207,10 +212,10 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
 
         auto launch_browser_callback = [&](ByteString const& webdriver_endpoint, bool headless, Optional<ByteString> const& proxy_autoconfig_url) {
             auto arguments = create_arguments(webdriver_endpoint, profile_name, profile_path, headless, expose_experimental_interfaces, expose_internals_object, force_cpu_painting, disable_sandbox, debug_process, default_time_zone, resource_substitution_map_path, proxy_autoconfig_url);
-            return launch_process("Ladybird"sv, arguments.span());
+            return launch_process(ladybird_executable_paths, arguments.span());
         };
 
-        auto maybe_client = WebDriver::Client::try_create(maybe_buffered_socket.release_value(), move(launch_browser_callback));
+        auto maybe_client = WebDriver::Client::try_create(maybe_buffered_socket.release_value(), move(launch_browser_callback), browser_connection_executable_paths);
         if (maybe_client.is_error()) {
             warnln("Could not create a WebDriver client: {}", maybe_client.error());
             return;

@@ -8,6 +8,7 @@
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/Math.h>
+#include <AK/NumericLimits.h>
 #include <AK/Time.h>
 #include <LibCore/EventLoop.h>
 #include <LibGC/Heap.h>
@@ -64,6 +65,11 @@
 namespace Web::WebRTC {
 
 GC_DEFINE_ALLOCATOR(RTCPeerConnection);
+
+static constexpr size_t MAX_REMOTE_SPEAKER_IDENTITIES = 16;
+static constexpr u64 OVERFLOW_REMOTE_SPEAKER_KEY = NumericLimits<u64>::max();
+static constexpr float VAD_RMS_THRESHOLD = 0.015f;
+static constexpr auto VAD_HOLDOVER = AK::Duration::from_milliseconds(450);
 
 WebIDL::ExceptionOr<GC::Ref<RTCPeerConnection>> RTCPeerConnection::create_for_constructor(JS::Object& relevant_global_object, RTCConfiguration const& configuration)
 {
@@ -1955,13 +1961,13 @@ void RTCPeerConnection::on_encoded_video_frame_received(u64 receiver_id, u32 ssr
             return;
 
         if (Core::EventLoop::is_running()) {
-            created_decoder->set_decode_completed_callback([weak_loop = Core::EventLoop::current_weak(), weak_self = GC::Weak { *this }, receiver_id](Media::DecodeCompletion) {
+            created_decoder->set_decode_completed_callback([weak_loop = Core::EventLoop::current_weak(), pc_id = m_pc_id, receiver_id](Media::DecodeCompletion) {
                 auto loop = weak_loop->take();
                 if (!loop.is_alive())
                     return;
-                loop->deferred_invoke([weak_self, receiver_id] {
-                    if (weak_self)
-                        weak_self->drain_decoded_video_frames(receiver_id);
+                loop->deferred_invoke([pc_id, receiver_id] {
+                    if (auto self = WebRTCAgent::the().find_peer_connection(pc_id))
+                        self->drain_decoded_video_frames(receiver_id);
                 });
             });
         }
@@ -2079,18 +2085,40 @@ void RTCPeerConnection::feed_decoded_audio(u64 receiver_id, u32 ssrc, u32 contri
         float rms = AK::sqrt(static_cast<float>(sum_sq / static_cast<double>(m_decoded_audio_scratch.size())));
         u64 effective_source = contributing_source != 0 ? contributing_source : ssrc;
         u64 speaker_key = (receiver_id << 32) | effective_source;
-        update_speaker_vad(speaker_key, false, rms);
+        update_speaker_vad(canonicalize_remote_speaker_key(speaker_key), false, rms);
     }
     dbgln_if(WEBRTC_DEBUG, "RTCPeerConnection: decoded audio receiver={} frames={} spec={}", receiver_id, block.frame_count(), block.sample_specification());
     (*receiver)->track()->deliver_audio_frames(m_decoded_audio_scratch.data(), block.frame_count(), block.channel_count(), block.sample_specification().sample_rate());
 }
 
+u64 RTCPeerConnection::canonicalize_remote_speaker_key(u64 speaker_key)
+{
+    if (speaker_key == OVERFLOW_REMOTE_SPEAKER_KEY || m_remote_speaker_keys.contains(speaker_key))
+        return speaker_key;
+
+    // RTP allows at most 15 CSRCs in a packet. Keep that many stable identities and aggregate
+    // every additional, potentially churning value into one bounded timeline source.
+    if (m_remote_speaker_keys.size() >= MAX_REMOTE_SPEAKER_IDENTITIES - 1)
+        return OVERFLOW_REMOTE_SPEAKER_KEY;
+
+    m_remote_speaker_keys.set(speaker_key);
+    return speaker_key;
+}
+
 void RTCPeerConnection::update_speaker_vad(u64 speaker_key, bool is_local, float rms_level)
 {
-    constexpr float VAD_RMS_THRESHOLD = 0.015f;
-    constexpr auto VAD_HOLDOVER = AK::Duration::from_milliseconds(450);
-
     auto now = MonotonicTime::now_coarse();
+    auto expired_states = m_speaker_vad_states.take_all_matching([&](u64, SpeakerVadState const& state) {
+        return state.speaking
+            && state.last_speech_time.has_value()
+            && (now - *state.last_speech_time) > VAD_HOLDOVER;
+    });
+    if (!expired_states.is_empty()) {
+        auto& page_client = Bindings::principal_host_defined_page(relevant_realm()).client();
+        for (auto const& entry : expired_states)
+            page_client.page_did_report_webrtc_speaker_activity(entry.key, entry.value.is_local, false, 0.0f);
+    }
+
     auto& state = m_speaker_vad_states.ensure(speaker_key);
     state.is_local = is_local;
     if (rms_level >= VAD_RMS_THRESHOLD)
@@ -2117,6 +2145,7 @@ void RTCPeerConnection::clear_all_speaker_vad()
             page_client.page_did_report_webrtc_speaker_activity(entry.key, entry.value.is_local, false, 0.0f);
     }
     m_speaker_vad_states.clear();
+    m_remote_speaker_keys.clear();
     m_receiver_last_csrc.clear();
 }
 

@@ -105,7 +105,7 @@ Include `<script src="/__ladybird_bridge.js"></script>` in `<head>` before app s
 - `window.ladybirdApp.triggers`: `list()`, `save(trigger)` (supports `interval`, `notification`, `network`, `navigation`, `webhook`, and native 5-field `cron` with `cronExpr`), `delete(id)`, `setEnabled(id, enabled)`.
 - `window.ladybirdApp.app.quit()`: Cleanly exits the app instance.
 
-When `mcp.enabled` and `mcp.allowWebMCP` are true (and `--mcp-disable-webmcp` is not set), `/__ladybird_bridge.js` also initializes `document.modelContext` / `navigator.modelContext` synchronously and dispatches `ladybird:webmcp-ready`. Both `tabs.eval` and MCP `eval_js` resolve returned Promises / top-level `await` up to 10 seconds.
+When `mcp.enabled` and `mcp.allowWebMCP` are true and `--mcp-disable-webmcp` is unset, the browser installs `document.modelContext` and `navigator.modelContext` and dispatches `ladybird:webmcp-ready`. Register tools immediately if the API is available, or wait for that event. Both `tabs.eval` and MCP `eval_js` resolve returned Promises / top-level `await` up to 10 seconds.
 
 ---
 
@@ -163,9 +163,11 @@ python Meta/ladybird-app.py stop Examples/BashWorkbenchApp --account personal
   - `Examples/SalesCRMApp`: Full-specification BSD-2-Clause Sales CRM & Pipeline workstation with sharded `AppStore.db` persistence, binary `/__ladybird_fs` attachments/backups, recurring MRR/ARR forecast, and 3-tier `--webmcp-only` PII isolation.
   - `Examples/FlowStudioApp`: Local-first multi-service browser workflow studio (`tests/test_flowstudio.mjs`) with dynamic services, container isolation, `IF/ELSE` & `For Each` pipelines, Worker sandbox, encrypted secrets, visual recorder, auto-healing selectors, inbound webhooks, portable `.flowpack.json` bundles, and 9 WebMCP tools.
   - `Examples/OfflineWasmAnalyzerApp`: Airgapped offline WebAssembly (`network: "offline"`, `crossOriginIsolated: true`, `SharedArrayBuffer`, `mcp.access: "full"`) reference app consuming `$artifact:<id>` markdown and `$artifact_handle:<id>` binary PNG artifacts via `window.ladybirdApp.artifacts.readBytes(...)`.
+  - `Examples/Win32SandboxApp`: Airgapped offline Win32/Win16 triage & visual inspector (`network: "offline"`, `crossOriginIsolated: true`, `storage: true`, 5 WebMCP tools) consuming zero-copy `$artifact_handle:<id>` PE/NE binaries and rendered Win32 PNG screenshots published by `Tools/Win32SandboxMCP`.
 - **C++ unit tests**:
   - `TestLibWebView "*app_*"` (`Tests/LibWebView/TestAppMode.cpp`)
   - `TestLibWebView "*mcp_*"` (`Tests/LibWebView/TestMCPAutomation.cpp`)
 - **JS unit & E2E suites**:
   - `node Examples/FlowStudioApp/tests/test_flowstudio.mjs`
+  - `node --test Examples/Win32SandboxApp/tests/win32_app.test.mjs`
   - `python Meta/test_app_mode_e2e.py`

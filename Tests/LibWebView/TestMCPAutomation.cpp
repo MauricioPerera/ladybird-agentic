@@ -209,8 +209,10 @@ public:
                     .mime_type = art.mime_type,
                     .sha256 = art.sha256,
                     .source_container = art.source_container,
+                    .source_origin = art.source_origin,
                     .bytes = copied.release_value(),
                     .is_binary = art.is_binary,
+                    .sensitive_source = art.sensitive_source,
                 },
             };
         }
@@ -319,8 +321,11 @@ public:
         out.set("length"sv, static_cast<u64>(text.bytes().size()));
         cb(ok_json_result(JsonValue { move(out) }));
     }
-    virtual void get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, MCP::OnToolCallComplete cb) override
+    bool last_snapshot_diff { false };
+
+    virtual void get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, bool diff, MCP::OnToolCallComplete cb) override
     {
+        last_snapshot_diff = diff;
         last_action = RecordedAction { "get_page_snapshot"_string, {}, root_selector, {} };
         JsonArray elements;
         JsonObject btn;
@@ -336,6 +341,7 @@ public:
         if (root_selector.has_value() && !root_selector->is_empty())
             out.set("root_selector"sv, *root_selector);
         out.set("element_count"sv, 1);
+        out.set("diff"sv, diff);
         out.set("elements"sv, move(elements));
         cb(ok_json_result(JsonValue { move(out) }));
     }
@@ -499,6 +505,22 @@ public:
         out.set("tab_id"sv, tab_id);
         out.set("count"sv, 1);
         out.set("requests"sv, move(reqs));
+        cb(ok_json_result(JsonValue { move(out) }));
+    }
+
+    virtual void capture_network_response(u64 tab_id, Optional<u64> request_id, Optional<String> url_contains, Optional<String> method, Optional<String> label, bool only_2xx, MCP::OnToolCallComplete cb) override
+    {
+        (void)only_2xx;
+        last_action = RecordedAction { "capture_network_response"_string, {}, label.has_value() ? label : url_contains, method };
+        auto rid = request_id.value_or(1u);
+        JsonObject out;
+        out.set("artifact_id"sv, MUST(String::formatted("art-net-{}", rid)));
+        out.set("tab_id"sv, tab_id);
+        out.set("request_id"sv, rid);
+        out.set("kind"sv, "network_response"_string);
+        out.set("mime_type"sv, "application/json; charset=utf-8"_string);
+        out.set("label"sv, label.value_or("response.json"_string));
+        out.set("sensitive_source"sv, true);
         cb(ok_json_result(JsonValue { move(out) }));
     }
     virtual void evaluate_javascript(u64 tab_id, String, MCP::OnToolCallComplete cb) override
@@ -1142,7 +1164,105 @@ public:
         cb(ok_json_result(JsonValue { move(out) }));
     }
 
+    virtual void list_downloads(Optional<String> status, Optional<String> container_id, size_t limit, MCP::OnToolCallComplete cb) override
+    {
+        JsonArray items;
+        JsonObject dl;
+        dl.set("download_id"sv, 42);
+        dl.set("filename"sv, "export.zip"_string);
+        dl.set("status"sv, status.value_or("completed"_string));
+        dl.set("container_id"sv, container_id.value_or("work"_string));
+        dl.set("downloaded_size"sv, 19763);
+        dl.set("total_size"sv, 19763);
+        items.must_append(move(dl));
+
+        JsonObject out;
+        out.set("count"sv, 1);
+        out.set("limit"sv, static_cast<u64>(limit));
+        out.set("downloads"sv, move(items));
+        cb(ok_json_result(JsonValue { move(out) }));
+    }
+
+    virtual void wait_for_download(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, MCP::OnToolCallComplete cb) override
+    {
+        JsonObject dl;
+        dl.set("download_id"sv, download_id.value_or(42));
+        dl.set("filename"sv, filename_contains.value_or("export.zip"_string));
+        dl.set("container_id"sv, container_id.value_or("work"_string));
+        dl.set("status"sv, "completed"_string);
+        if (since_ms.has_value())
+            dl.set("created_at_ms"sv, *since_ms);
+
+        JsonObject out;
+        out.set("matched"sv, true);
+        out.set("timeout_ms"sv, static_cast<u64>(timeout_ms));
+        out.set("download"sv, move(dl));
+        cb(ok_json_result(JsonValue { move(out) }));
+    }
+
+    virtual void capture_download_artifact(u64 download_id, Optional<String> label, MCP::OnToolCallComplete cb) override
+    {
+        JsonObject out;
+        out.set("artifact_id"sv, "art-dl-42"_string);
+        out.set("download_id"sv, download_id);
+        out.set("kind"sv, "download"_string);
+        out.set("mime_type"sv, "application/zip"_string);
+        out.set("label"sv, label.value_or("export.zip"_string));
+        out.set("is_binary"sv, true);
+        cb(ok_json_result(JsonValue { move(out) }));
+    }
+
+    virtual void manage_download(u64 download_id, String action, MCP::OnToolCallComplete cb) override
+    {
+        JsonObject dl;
+        dl.set("download_id"sv, download_id);
+        dl.set("status"sv, action == "pause"sv ? "paused"_string : (action == "cancel"sv ? "canceled"_string : "in_progress"_string));
+        JsonObject out;
+        out.set("ok"sv, true);
+        out.set("action"sv, move(action));
+        out.set("download"sv, move(dl));
+        cb(ok_json_result(JsonValue { move(out) }));
+    }
+
+    virtual MCP::ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source) override
+    {
+        if (bytes.is_empty())
+            return { .http_status = 400, .error = "Empty artifact"_string, .metadata = {} };
+        auto id = MUST(String::formatted("art-pub-{}", ++published_counter));
+        mock_artifacts.append(MCP::ArtifactPayload {
+            .id = id,
+            .kind = kind,
+            .label = label,
+            .mime_type = mime_type,
+            .sha256 = "pubsha256deadbeef"_string,
+            .source_container = "sandbox"_string,
+            .source_origin = {},
+            .bytes = move(bytes),
+            .is_binary = true,
+            .sensitive_source = sensitive_source,
+        });
+        JsonObject meta;
+        meta.set("artifact_id"sv, id);
+        meta.set("kind"sv, move(kind));
+        meta.set("label"sv, move(label));
+        meta.set("mime_type"sv, move(mime_type));
+        meta.set("sensitive_source"sv, sensitive_source);
+        return { .http_status = 201, .error = {}, .metadata = move(meta) };
+    }
+
+    virtual void open_artifact_preview(String artifact_id, bool activate, bool wait_for_load, MCP::OnToolCallComplete cb) override
+    {
+        JsonObject out;
+        out.set("tab_id"sv, 99);
+        out.set("artifact_id"sv, move(artifact_id));
+        out.set("activate"sv, activate);
+        out.set("wait_for_load"sv, wait_for_load);
+        out.set("airgapped_csp"sv, true);
+        cb(ok_json_result(JsonValue { move(out) }));
+    }
+
 private:
+    u64 published_counter { 0 };
     WebView::FlowStore m_store;
     WebView::ExtensionStore m_ext_store;
     WebView::SkillStore m_skill_store;
@@ -1386,11 +1506,16 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     EXPECT(instructions->contains("call_page_tool"sv));
     EXPECT(instructions->contains("list_notifications"sv));
     EXPECT(instructions->contains("wait_for_notification"sv));
+    EXPECT(instructions->contains("list_downloads"sv));
+    EXPECT(instructions->contains("wait_for_download"sv));
+    EXPECT(instructions->contains("capture_download_artifact"sv));
+    EXPECT(instructions->contains("manage_download"sv));
+    EXPECT(instructions->contains("open_artifact_preview"sv));
 
     auto tools_rpc = call_mcp_rpc(port, token, 2, "tools/list"sv, JsonObject {});
     auto tools = tools_rpc.get_object("result"sv)->get_array("tools"sv);
     EXPECT(tools.has_value());
-    EXPECT_EQ(tools->size(), 65u);
+    EXPECT_EQ(tools->size(), 71u);
 
     Optional<JsonObject> save_flow_tool;
     Optional<JsonObject> run_flow_tool;
@@ -1421,6 +1546,12 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     bool found_wait_for = false;
     bool found_list_tab_artifacts = false;
     bool found_clear_tab_artifacts = false;
+    Optional<JsonObject> list_downloads_tool;
+    Optional<JsonObject> wait_for_download_tool;
+    Optional<JsonObject> capture_download_artifact_tool;
+    Optional<JsonObject> manage_download_tool;
+    Optional<JsonObject> open_artifact_preview_tool;
+    Optional<JsonObject> capture_network_response_tool;
     for (size_t i = 0; i < tools->size(); ++i) {
         auto tool = tools->at(i).as_object();
         auto name = tool.get_string("name"sv).value_or(String {});
@@ -1476,10 +1607,22 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
             found_list_tab_artifacts = true;
         else if (name == "clear_tab_artifacts"sv)
             found_clear_tab_artifacts = true;
+        else if (name == "list_downloads"sv)
+            list_downloads_tool = tool;
+        else if (name == "wait_for_download"sv)
+            wait_for_download_tool = tool;
+        else if (name == "capture_download_artifact"sv)
+            capture_download_artifact_tool = tool;
+        else if (name == "manage_download"sv)
+            manage_download_tool = tool;
+        else if (name == "open_artifact_preview"sv)
+            open_artifact_preview_tool = tool;
         else if (name == "get_console_logs"sv)
             found_console = true;
         else if (name == "get_network_requests"sv)
             found_network = true;
+        else if (name == "capture_network_response"sv)
+            capture_network_response_tool = tool;
         else if (name == "wait_for"sv)
             found_wait_for = true;
     }
@@ -1496,6 +1639,7 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     EXPECT(wheel_tool.has_value());
     EXPECT(snapshot_tool.has_value());
     EXPECT(snapshot_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("root_selector"sv));
+    EXPECT(snapshot_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("diff"sv));
     EXPECT(get_page_markdown_tool.has_value());
     EXPECT(get_page_markdown_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("main_content_only"sv));
     EXPECT(add_network_rule_tool.has_value());
@@ -1510,6 +1654,18 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
     EXPECT(capture_tab_artifact_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("kind"sv));
     EXPECT(found_list_tab_artifacts);
     EXPECT(found_clear_tab_artifacts);
+    EXPECT(list_downloads_tool.has_value());
+    EXPECT(list_downloads_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("status"sv));
+    EXPECT(wait_for_download_tool.has_value());
+    EXPECT(wait_for_download_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("filename_contains"sv));
+    EXPECT(capture_download_artifact_tool.has_value());
+    EXPECT(capture_download_artifact_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("download_id"sv));
+    EXPECT(manage_download_tool.has_value());
+    EXPECT(manage_download_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("action"sv));
+    EXPECT(open_artifact_preview_tool.has_value());
+    EXPECT(open_artifact_preview_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("artifact_id"sv));
+    EXPECT(capture_network_response_tool.has_value());
+    EXPECT(capture_network_response_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("request_id"sv));
     EXPECT(list_page_tools_tool.has_value());
     EXPECT(call_page_tool_tool.has_value());
     EXPECT(call_page_tool_tool->get_object("inputSchema"sv)->get_object("properties"sv)->has("arguments"sv));
@@ -1557,15 +1713,44 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
 
     auto action_enum = step_props->get_object("action"sv)->get_array("enum"sv);
     EXPECT(action_enum.has_value());
-    EXPECT_EQ(action_enum->size(), 16u);
+    EXPECT_EQ(action_enum->size(), 22u);
     bool has_upload_file_step = false;
+    bool has_wait_for_download_step = false;
+    bool has_capture_download_step = false;
+    bool has_call_page_tool_step = false;
+    bool has_capture_tab_artifact_step = false;
+    bool has_open_artifact_preview_step = false;
+    bool has_login_with_credential_step = false;
     action_enum->for_each([&](JsonValue const& v) {
-        if (v.is_string() && v.as_string() == "upload_file"sv)
+        if (!v.is_string())
+            return;
+        if (v.as_string() == "upload_file"sv)
             has_upload_file_step = true;
+        else if (v.as_string() == "wait_for_download"sv)
+            has_wait_for_download_step = true;
+        else if (v.as_string() == "capture_download_artifact"sv)
+            has_capture_download_step = true;
+        else if (v.as_string() == "call_page_tool"sv)
+            has_call_page_tool_step = true;
+        else if (v.as_string() == "capture_tab_artifact"sv)
+            has_capture_tab_artifact_step = true;
+        else if (v.as_string() == "open_artifact_preview"sv)
+            has_open_artifact_preview_step = true;
+        else if (v.as_string() == "login_with_credential"sv)
+            has_login_with_credential_step = true;
     });
     EXPECT(has_upload_file_step);
+    EXPECT(has_wait_for_download_step);
+    EXPECT(has_capture_download_step);
+    EXPECT(has_call_page_tool_step);
+    EXPECT(has_capture_tab_artifact_step);
+    EXPECT(has_open_artifact_preview_step);
+    EXPECT(has_login_with_credential_step);
     EXPECT(step_props->has("path"sv));
     EXPECT(step_props->has("paths"sv));
+    EXPECT(step_props->has("filename_contains"sv));
+    EXPECT(step_props->has("download_id"sv));
+    EXPECT(step_props->has("container_id"sv));
 
     auto locator_kind_enum = step_props->get_object("locator"sv)
                                  ->get_object("properties"sv)
@@ -2796,6 +2981,21 @@ TEST_CASE(mcp_security_policy_guards)
     EXPECT_EQ(MUST(WebView::mcp_resolve_container_against_policy(OptionalNone {}, empty_policy)), "agent"sv);
 }
 
+TEST_CASE(mcp_network_response_capture_origin_guards)
+{
+    auto page_url = URL::Parser::basic_parse("https://attacker.example/page"sv).value();
+    auto cross_origin_response = URL::Parser::basic_parse("https://account.example/private"sv).value();
+    Optional<URL::Origin> page_origin = page_url.origin();
+    Optional<URL::Origin> cross_origin = cross_origin_response.origin();
+
+    EXPECT(WebView::mcp_network_response_body_may_be_buffered(page_url, page_origin, page_origin, false));
+    EXPECT(WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, page_origin, page_origin, false));
+    EXPECT(!WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, cross_origin, page_origin, false));
+    EXPECT(!WebView::mcp_network_response_body_may_be_buffered(cross_origin_response, page_origin, page_origin, true));
+    EXPECT(WebView::mcp_network_response_may_be_captured(page_origin, page_url));
+    EXPECT(!WebView::mcp_network_response_may_be_captured(page_origin, cross_origin_response));
+}
+
 TEST_CASE(mcp_ssrf_private_network_policy)
 {
     EXPECT(WebView::mcp_host_is_private_or_internal("127.0.0.1"sv));
@@ -3002,12 +3202,33 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
         EXPECT(raw.string_view().starts_with("HTTP/1.1 406 "sv));
     }
 
-    // resources/list advertises ladybird://notifications.
+    // resources/list advertises ladybird://notifications and ladybird://downloads.
     auto list_res = call_mcp_rpc(port, token, 1, "resources/list"sv, JsonObject {});
     auto listed_resources = list_res.get_object("result"sv)->get_array("resources"sv);
     EXPECT(listed_resources.has_value());
-    EXPECT_EQ(listed_resources->size(), 1u);
+    EXPECT_EQ(listed_resources->size(), 2u);
     EXPECT_EQ(listed_resources->at(0).as_object().get_string("uri"sv), "ladybird://notifications"_string);
+    EXPECT_EQ(listed_resources->at(1).as_object().get_string("uri"sv), "ladybird://downloads"_string);
+
+    // Download SSE URI validation (subscribe/reject malformed URIs).
+    {
+        for (auto valid_uri : { "ladybird://downloads"sv, "ladybird://downloads/container/agent"sv, "ladybird://downloads/42"sv }) {
+            JsonObject p;
+            p.set("uri"sv, valid_uri);
+            auto r = call_mcp_rpc(port, token, 101, "resources/subscribe"sv, move(p));
+            EXPECT(!r.has("error"sv));
+            JsonObject up;
+            up.set("uri"sv, valid_uri);
+            auto ur = call_mcp_rpc(port, token, 102, "resources/unsubscribe"sv, move(up));
+            EXPECT(!ur.has("error"sv));
+        }
+        for (auto bad_uri : { "ladybird://downloads/bad"sv, "ladybird://downloads/container/../etc"sv, "ladybird://downloads/container/"sv }) {
+            JsonObject p;
+            p.set("uri"sv, bad_uri);
+            auto r = call_mcp_rpc(port, token, 103, "resources/subscribe"sv, move(p));
+            EXPECT(r.has("error"sv));
+        }
+    }
 
     // Open persistent SSE stream via GET /mcp.
     auto sse_socket = MUST(Core::TCPSocket::connect(Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port }));
@@ -3053,7 +3274,13 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
     auto sub_resp = call_mcp_rpc(port, token, 2, "resources/subscribe"sv, move(sub_params));
     EXPECT(!sub_resp.has("error"sv));
 
+    JsonObject sub_dl_params;
+    sub_dl_params.set("uri"sv, "ladybird://downloads"sv);
+    auto sub_dl_resp = call_mcp_rpc(port, token, 201, "resources/subscribe"sv, move(sub_dl_params));
+    EXPECT(!sub_dl_resp.has("error"sv));
+
     server->notify_resource_updated("ladybird://notifications"sv);
+    server->notify_resource_updated("ladybird://downloads"sv);
 
     JsonObject log_data;
     log_data.set("title"sv, "Deploy Finished"sv);
@@ -3068,7 +3295,9 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
     push_timeout->start();
     Core::EventLoop::current().spin_until([&] {
         auto v = sse_stream_data.string_view();
-        return v.contains("notifications/resources/updated"sv) && v.contains("Deploy Finished"sv);
+        return v.contains("notifications/resources/updated"sv)
+            && v.contains("\"ladybird://downloads\""sv)
+            && v.contains("Deploy Finished"sv);
     });
     push_timeout->stop();
 
@@ -3822,6 +4051,27 @@ TEST_CASE(mcp_container_policies_parsing_and_enforcement)
     EXPECT_EQ(auto_resolve.value(), "work"sv);
 }
 
+TEST_CASE(mcp_same_origin_boundary_matching)
+{
+    auto pinned_url = URL::Parser::basic_parse("https://example.com/start"sv).release_value();
+    Optional<URL::Origin> pinned_origin = pinned_url.origin();
+
+    EXPECT(WebView::mcp_url_is_within_same_origin_boundary(
+        URL::Parser::basic_parse("https://example.com/next"sv).release_value(), pinned_origin));
+    EXPECT(WebView::mcp_url_is_within_same_origin_boundary(URL::about_blank(), pinned_origin));
+
+    EXPECT(!WebView::mcp_url_is_within_same_origin_boundary(
+        URL::Parser::basic_parse("https://attacker.example/"sv).release_value(), pinned_origin));
+    EXPECT(!WebView::mcp_url_is_within_same_origin_boundary(
+        URL::Parser::basic_parse("http://example.com/"sv).release_value(), pinned_origin));
+    EXPECT(!WebView::mcp_url_is_within_same_origin_boundary(
+        URL::Parser::basic_parse("https://example.com:444/"sv).release_value(), pinned_origin));
+
+    EXPECT(WebView::mcp_url_is_within_same_origin_boundary(URL::about_blank(), Optional<URL::Origin> {}));
+    EXPECT(!WebView::mcp_url_is_within_same_origin_boundary(
+        URL::Parser::basic_parse("https://example.com/"sv).release_value(), Optional<URL::Origin> {}));
+}
+
 TEST_CASE(mcp_artifact_reference_resolution)
 {
     JsonObject inner;
@@ -4084,4 +4334,345 @@ TEST_CASE(mcp_artifact_http_export_guards_and_binary_roundtrip)
     EXPECT(ok.headers.contains("Cache-Control: no-store"sv));
     EXPECT(ok.headers.contains("X-Ladybird-Artifact-Id: art-png-1"sv));
     EXPECT(ok.headers.contains("X-Ladybird-Artifact-Sha256: deadbeefcafebabe"sv));
+    EXPECT(ok.headers.contains("X-Ladybird-Artifact-Sensitive: false"sv));
+
+    delegate.mock_artifacts.append(MCP::ArtifactPayload {
+        .id = "art-sens-1"_string,
+        .kind = "network_response"_string,
+        .label = "resp.json"_string,
+        .mime_type = "application/json"_string,
+        .sha256 = "feedfacecafebeef"_string,
+        .source_container = "work"_string,
+        .source_origin = "https://portal.example"_string,
+        .bytes = MUST(ByteBuffer::copy("{\"ok\":true}"sv.bytes())),
+        .is_binary = false,
+        .sensitive_source = true,
+    });
+    auto sens = send_mcp_http_path(*port, "/mcp/artifacts/art-sens-1"sv, "artifact-token-99"sv, ""sv, {}, {}, "GET"sv);
+    EXPECT_EQ(sens.status_code, 200);
+    EXPECT(sens.headers.contains("X-Ladybird-Artifact-Origin: https://portal.example"sv));
+    EXPECT(sens.headers.contains("X-Ladybird-Artifact-Sensitive: true"sv));
+}
+
+TEST_CASE(mcp_download_tools_validation_and_webmcp_only_guards)
+{
+    Core::EventLoop loop;
+    auto temp_dir = make_temp_mcp_dir();
+    ScopeGuard cleanup = [&] {
+        (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed);
+    };
+
+    FakeMCPDelegate delegate(temp_dir);
+    auto token = "dl-tools-token"_string;
+    auto server = MUST(MCP::MCPServer::create(delegate, 0, token));
+    auto port = *server->local_port();
+
+    // 1. Parameter validation rejections
+    {
+        JsonObject bad_status;
+        bad_status.set("status"sv, "bogus"_string);
+        EXPECT(call_mcp_tool(port, token, 1, "list_downloads"sv, move(bad_status)).get_bool("isError"sv).value_or(false));
+
+        JsonObject bad_limit;
+        bad_limit.set("limit"sv, 999);
+        EXPECT(call_mcp_tool(port, token, 2, "list_downloads"sv, move(bad_limit)).get_bool("isError"sv).value_or(false));
+
+        JsonObject bad_timeout;
+        bad_timeout.set("timeout_ms"sv, 10);
+        EXPECT(call_mcp_tool(port, token, 3, "wait_for_download"sv, move(bad_timeout)).get_bool("isError"sv).value_or(false));
+
+        JsonObject bad_capture;
+        EXPECT(call_mcp_tool(port, token, 4, "capture_download_artifact"sv, move(bad_capture)).get_bool("isError"sv).value_or(false));
+
+        JsonObject bad_action;
+        bad_action.set("download_id"sv, 42);
+        bad_action.set("action"sv, "delete"_string);
+        EXPECT(call_mcp_tool(port, token, 5, "manage_download"sv, move(bad_action)).get_bool("isError"sv).value_or(false));
+    }
+
+    // 2. Valid round-trips
+    {
+        JsonObject list_args;
+        list_args.set("status"sv, "completed"_string);
+        list_args.set("container_id"sv, "work"_string);
+        list_args.set("limit"sv, 25);
+        auto list_res = parse_tool_json_payload(call_mcp_tool(port, token, 10, "list_downloads"sv, move(list_args)));
+        EXPECT_EQ(list_res.get_u64("count"sv), 1u);
+        EXPECT_EQ(list_res.get_u64("limit"sv), 25u);
+
+        JsonObject wait_args;
+        wait_args.set("download_id"sv, 42);
+        wait_args.set("filename_contains"sv, "export"_string);
+        wait_args.set("timeout_ms"sv, 5000);
+        auto wait_res = parse_tool_json_payload(call_mcp_tool(port, token, 11, "wait_for_download"sv, move(wait_args)));
+        EXPECT_EQ(wait_res.get_bool("matched"sv), true);
+        EXPECT_EQ(wait_res.get_object("download"sv)->get_u64("download_id"sv), 42u);
+
+        JsonObject cap_args;
+        cap_args.set("download_id"sv, 42);
+        cap_args.set("label"sv, "yt.zip"_string);
+        auto cap_res = parse_tool_json_payload(call_mcp_tool(port, token, 12, "capture_download_artifact"sv, move(cap_args)));
+        EXPECT_EQ(cap_res.get_string("artifact_id"sv), "art-dl-42"_string);
+        EXPECT_EQ(cap_res.get_string("kind"sv), "download"_string);
+
+        JsonObject mg_args;
+        mg_args.set("download_id"sv, 42);
+        mg_args.set("action"sv, "pause"_string);
+        auto mg_res = parse_tool_json_payload(call_mcp_tool(port, token, 13, "manage_download"sv, move(mg_args)));
+        EXPECT_EQ(mg_res.get_bool("ok"sv), true);
+        EXPECT_EQ(mg_res.get_string("action"sv), "pause"_string);
+    }
+
+    // 3. Paused and webmcp_only enforcement
+    server->set_paused(true);
+    EXPECT(call_mcp_tool(port, token, 20, "list_downloads"sv, JsonObject {}).get_bool("isError"sv).value_or(false));
+    server->set_paused(false);
+
+    delegate.mock_webmcp_only = true;
+    for (auto tool_name : Array { "list_downloads"sv, "wait_for_download"sv, "capture_download_artifact"sv, "manage_download"sv }) {
+        JsonObject args;
+        if (tool_name == "capture_download_artifact"sv || tool_name == "manage_download"sv)
+            args.set("download_id"sv, 42);
+        if (tool_name == "manage_download"sv)
+            args.set("action"sv, "pause"_string);
+        EXPECT(call_mcp_tool(port, token, 30, tool_name, move(args)).get_bool("isError"sv).value_or(false));
+    }
+}
+
+TEST_CASE(mcp_artifact_publish_and_preview_guards)
+{
+    Core::EventLoop loop;
+    auto temp_dir = make_temp_mcp_dir();
+    ScopeGuard cleanup = [&] {
+        (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed);
+    };
+
+    FakeMCPDelegate delegate(temp_dir);
+    auto token = "pub-preview-token"_string;
+    auto server = MUST(MCP::MCPServer::create(delegate, 0, token));
+    auto port = *server->local_port();
+
+    auto send_publish = [&](Optional<StringView> auth, StringView body, Optional<StringView> origin = {}, StringView method = "POST"sv, StringView path = "/mcp/artifacts"sv, StringView ctype = "text/html; charset=utf-8"sv) -> HttpResponse {
+        auto socket = MUST(Core::TCPSocket::connect(Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port }));
+        StringBuilder req;
+        req.appendff("{} {} HTTP/1.1\r\n", method, path);
+        req.appendff("Host: 127.0.0.1:{}\r\n", port);
+        if (auth.has_value())
+            req.appendff("Authorization: Bearer {}\r\n", *auth);
+        if (origin.has_value())
+            req.appendff("Origin: {}\r\n", *origin);
+        req.appendff("Content-Type: {}\r\n", ctype);
+        req.append("X-Ladybird-Artifact-Label: dash.html\r\n"sv);
+        req.appendff("Content-Length: {}\r\nConnection: close\r\n\r\n", body.length());
+        req.append(body);
+        MUST(socket->write_until_depleted(req.string_view().bytes()));
+        MUST(socket->set_blocking(false));
+
+        ByteBuffer raw;
+        bool done = false;
+        auto timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(5), [&] { done = true; });
+        timer->start();
+        socket->on_ready_to_read = [&] {
+            Array<u8, 8192> buf;
+            while (!done) {
+                auto r = socket->read_some(buf);
+                if (r.is_error())
+                    break;
+                if (r.value().is_empty() || socket->is_eof()) {
+                    if (!r.value().is_empty())
+                        MUST(raw.try_append(r.value()));
+                    done = true;
+                    break;
+                }
+                MUST(raw.try_append(r.value()));
+            }
+        };
+        Core::EventLoop::current().spin_until([&] { return done; });
+        timer->stop();
+
+        auto text = String::from_utf8(StringView { raw.bytes() }).release_value();
+        auto split = text.bytes_as_string_view().find("\r\n\r\n"sv);
+        HttpResponse out;
+        if (split.has_value()) {
+            out.headers = MUST(text.substring_from_byte_offset_with_shared_superstring(0, *split));
+            out.body = MUST(text.substring_from_byte_offset_with_shared_superstring(*split + 4, text.bytes().size() - (*split + 4)));
+            auto first_line = out.headers.bytes_as_string_view().find_first_split_view('\r');
+            auto sp1 = first_line.find(' ');
+            if (sp1.has_value())
+                out.status_code = first_line.substring_view(*sp1 + 1, 3).to_number<int>().value_or(0);
+        }
+        return out;
+    };
+
+    // Guard checks on POST /mcp/artifacts
+    EXPECT_EQ(send_publish({}, "<h1>Hi</h1>"sv).status_code, 401);
+    EXPECT_EQ(send_publish("wrong"sv, "<h1>Hi</h1>"sv).status_code, 401);
+    EXPECT_EQ(send_publish(token, "<h1>Hi</h1>"sv, "https://evil.example"sv).status_code, 403);
+    EXPECT_EQ(send_publish(token, "<h1>Hi</h1>"sv, {}, "GET"sv).status_code, 405);
+    EXPECT_EQ(send_publish(token, "<h1>Hi</h1>"sv, {}, "POST"sv, "/mcp/artifacts?foo=1"sv).status_code, 400);
+    EXPECT_EQ(send_publish(token, ""sv).status_code, 400);
+    EXPECT_EQ(send_publish(token, "alert(1)"sv, {}, "POST"sv, "/mcp/artifacts"sv, "application/javascript"sv).status_code, 415);
+
+    server->set_paused(true);
+    EXPECT_EQ(send_publish(token, "<h1>Hi</h1>"sv).status_code, 403);
+    server->set_paused(false);
+
+    delegate.mock_webmcp_only = true;
+    EXPECT_EQ(send_publish(token, "<h1>Hi</h1>"sv).status_code, 403);
+    delegate.mock_webmcp_only = false;
+
+    // Valid publish (201) + preview tool round-trip
+    auto pub = send_publish(token, "<html><body><h1>Offline</h1></body></html>"sv);
+    EXPECT_EQ(pub.status_code, 201);
+    auto pub_json = MUST(JsonValue::from_string(pub.body)).as_object();
+    auto pub_id = pub_json.get_string("artifact_id"sv).value();
+    EXPECT_EQ(pub_id, "art-pub-1"_string);
+
+    JsonObject bad_prev;
+    bad_prev.set("artifact_id"sv, "../etc/passwd"_string);
+    EXPECT(call_mcp_tool(port, token, 1, "open_artifact_preview"sv, move(bad_prev)).get_bool("isError"sv).value_or(false));
+
+    JsonObject ok_prev;
+    ok_prev.set("artifact_id"sv, pub_id);
+    ok_prev.set("activate"sv, false);
+    auto prev_res = parse_tool_json_payload(call_mcp_tool(port, token, 2, "open_artifact_preview"sv, move(ok_prev)));
+    EXPECT_EQ(prev_res.get_string("artifact_id"sv), "art-pub-1"_string);
+    EXPECT_EQ(prev_res.get_bool("airgapped_csp"sv), true);
+    EXPECT_EQ(prev_res.get_u64("tab_id"sv), 99u);
+
+    delegate.mock_webmcp_only = true;
+    JsonObject wm_prev;
+    wm_prev.set("artifact_id"sv, pub_id);
+    EXPECT(call_mcp_tool(port, token, 3, "open_artifact_preview"sv, move(wm_prev)).get_bool("isError"sv).value_or(false));
+    delegate.mock_webmcp_only = false;
+
+    // Publish with X-Ladybird-Artifact-Sensitive: true preserves taint provenance
+    auto send_sensitive_publish = [&]() -> HttpResponse {
+        auto socket = MUST(Core::TCPSocket::connect(Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port }));
+        StringView body = "<h1>Sensitive</h1>"sv;
+        StringBuilder req;
+        req.append("POST /mcp/artifacts HTTP/1.1\r\n"sv);
+        req.appendff("Host: 127.0.0.1:{}\r\n", port);
+        req.appendff("Authorization: Bearer {}\r\n", token);
+        req.append("Content-Type: text/html; charset=utf-8\r\n"sv);
+        req.append("X-Ladybird-Artifact-Label: sens.html\r\n"sv);
+        req.append("X-Ladybird-Artifact-Sensitive: true\r\n"sv);
+        req.appendff("Content-Length: {}\r\nConnection: close\r\n\r\n", body.length());
+        req.append(body);
+        MUST(socket->write_until_depleted(req.string_view().bytes()));
+        MUST(socket->set_blocking(false));
+
+        ByteBuffer raw;
+        bool done = false;
+        auto timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(5), [&] { done = true; });
+        timer->start();
+        socket->on_ready_to_read = [&] {
+            Array<u8, 8192> buf;
+            while (!done) {
+                auto r = socket->read_some(buf);
+                if (r.is_error())
+                    break;
+                if (r.value().is_empty() || socket->is_eof()) {
+                    if (!r.value().is_empty())
+                        MUST(raw.try_append(r.value()));
+                    done = true;
+                    break;
+                }
+                MUST(raw.try_append(r.value()));
+            }
+        };
+        Core::EventLoop::current().spin_until([&] { return done; });
+        timer->stop();
+
+        auto text = String::from_utf8(StringView { raw.bytes() }).release_value();
+        auto split = text.bytes_as_string_view().find("\r\n\r\n"sv);
+        HttpResponse out;
+        if (split.has_value()) {
+            out.headers = MUST(text.substring_from_byte_offset_with_shared_superstring(0, *split));
+            out.body = MUST(text.substring_from_byte_offset_with_shared_superstring(*split + 4, text.bytes().size() - (*split + 4)));
+            auto first_line = out.headers.bytes_as_string_view().find_first_split_view('\r');
+            auto sp1 = first_line.find(' ');
+            if (sp1.has_value())
+                out.status_code = first_line.substring_view(*sp1 + 1, 3).to_number<int>().value_or(0);
+        }
+        return out;
+    };
+    auto sens_pub = send_sensitive_publish();
+    EXPECT_EQ(sens_pub.status_code, 201);
+    auto sens_pub_json = MUST(JsonValue::from_string(sens_pub.body)).as_object();
+    EXPECT_EQ(sens_pub_json.get_bool("sensitive_source"sv), true);
+}
+
+TEST_CASE(mcp_capture_network_response_and_snapshot_diff_and_new_flow_actions)
+{
+    Core::EventLoop loop;
+    auto temp_dir = make_temp_mcp_dir();
+    ScopeGuard cleanup([&] {
+        (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed);
+    });
+
+    FakeMCPDelegate delegate(temp_dir);
+    auto server = MUST(MCP::MCPServer::create(delegate, 0, "wave1-token"_string));
+    auto port = server->local_port();
+    EXPECT(port.has_value());
+
+    // 1. get_page_snapshot with diff: true
+    JsonObject snap_args;
+    snap_args.set("tab_id"sv, 101);
+    snap_args.set("diff"sv, true);
+    auto snap_res = parse_tool_json_payload(call_mcp_tool(*port, "wave1-token"sv, 1, "get_page_snapshot"sv, move(snap_args)));
+    EXPECT(delegate.last_snapshot_diff);
+    EXPECT_EQ(snap_res.get_bool("diff"sv), true);
+
+    // 2. capture_network_response dispatch
+    JsonObject net_args;
+    net_args.set("tab_id"sv, 101);
+    net_args.set("request_id"sv, 77);
+    net_args.set("label"sv, "api_payload.json"_string);
+    auto net_res = parse_tool_json_payload(call_mcp_tool(*port, "wave1-token"sv, 2, "capture_network_response"sv, move(net_args)));
+    EXPECT_EQ(net_res.get_string("artifact_id"sv), "art-net-77"_string);
+    EXPECT_EQ(net_res.get_u64("request_id"sv), 77u);
+    EXPECT_EQ(net_res.get_bool("sensitive_source"sv), true);
+
+    // 3. capture_network_response rejects invalid negative request_id
+    JsonObject bad_net;
+    bad_net.set("tab_id"sv, 101);
+    bad_net.set("request_id"sv, -1);
+    EXPECT(call_mcp_tool(*port, "wave1-token"sv, 3, "capture_network_response"sv, move(bad_net)).get_bool("isError"sv).value_or(false));
+
+    // 4. New FlowRunner actions accepted by build_flow_schema via save_flow
+    auto make_step = [&](StringView action, Function<void(JsonObject&)> fill) {
+        JsonObject s;
+        s.set("action"sv, String::from_utf8(action).release_value());
+        fill(s);
+        return s;
+    };
+    JsonArray steps;
+    steps.must_append(make_step("login_with_credential"sv, [](JsonObject& s) {
+        s.set("credential_id"sv, "cred-1"_string);
+    }));
+    steps.must_append(make_step("call_page_tool"sv, [](JsonObject& s) {
+        s.set("tool_name"sv, "searchOrders"_string);
+        JsonObject tool_args;
+        tool_args.set("limit"sv, 5);
+        s.set("arguments"sv, move(tool_args));
+        s.set("save_as"sv, "orders"_string);
+    }));
+    steps.must_append(make_step("capture_tab_artifact"sv, [](JsonObject& s) {
+        s.set("kind"sv, "markdown"_string);
+        s.set("label"sv, "orders.md"_string);
+        s.set("save_as"sv, "orders_art"_string);
+    }));
+    steps.must_append(make_step("open_artifact_preview"sv, [](JsonObject& s) {
+        s.set("artifact_id"sv, "{{orders_art}}"_string);
+        s.set("activate"sv, false);
+    }));
+    JsonObject flow;
+    flow.set("id"sv, "wave1-orch-flow"_string);
+    flow.set("name"sv, "Wave 1 Orchestration Flow"_string);
+    flow.set("steps"sv, move(steps));
+    JsonObject save_args;
+    save_args.set("flow"sv, move(flow));
+    auto save_res = parse_tool_json_payload(call_mcp_tool(*port, "wave1-token"sv, 4, "save_flow"sv, move(save_args)));
+    EXPECT_EQ(save_res.get_bool("saved"sv), true);
 }

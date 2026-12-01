@@ -124,24 +124,30 @@ pub fn create_on_demand_local_transport(reply_port: Option<MachPort>) -> Result<
     })
 }
 
-struct ChildTransport {
-    ports: MachPortPair,
+struct ChildRegistration {
+    // The startup ports are consumed once, but the registration remains until this exact child exits.
+    ports: Option<MachPortPair>,
     // NB: Tells the exit watcher which registration an exit belongs to, as a later child can get the pid of an earlier
     //     one.
     serial: u64,
 }
 
 #[derive(Default)]
-struct ChildTransports {
-    by_pid: HashMap<i32, ChildTransport>,
+struct ChildRegistrations {
+    by_pid: HashMap<i32, ChildRegistration>,
     next_serial: u64,
 }
 
-/// Holds the ports of the transports of the children that have yet to ask for them. Until a child asks, nothing would
-/// tell the other end of its transport that the child is gone, so the server lets go of the ports of a child that
-/// exits before it asks, from a thread of its own.
+pub enum ChildTransportLookup {
+    Transport(MachPortPair),
+    Registered,
+    NotRegistered,
+}
+
+/// Holds the identity of every registered child until that exact child exits. Its startup ports are held until its
+/// first request, then only the identity remains so a later request cannot be mistaken for an on-demand client.
 pub struct TransportBootstrapServer {
-    child_transports: Arc<Mutex<ChildTransports>>,
+    child_registrations: Arc<Mutex<ChildRegistrations>>,
     child_exit_queue: Option<Arc<ChildExitQueue>>,
     child_exit_watcher: Mutex<Option<JoinHandle<()>>>,
 }
@@ -158,58 +164,63 @@ impl TransportBootstrapServer {
             Ok(queue) => Some(Arc::new(queue)),
             Err(error) => {
                 eprintln!(
-                    "Unable to create the queue that reports children that exit before they take their transport: \
-                     {error}"
+                    "Unable to create the queue that reports registered children that exit: {error}"
                 );
                 None
             }
         };
         Self {
-            child_transports: Arc::default(),
+            child_registrations: Arc::default(),
             child_exit_queue,
             child_exit_watcher: Mutex::new(None),
         }
     }
 
-    /// Holds the ports for the child until it asks for them, or exits. Ports still held for the pid are those of an
-    /// earlier child that exited before it took them, and whose exit has not been handled yet. They are replaced.
+    /// Holds the ports for the child until it asks for them, and its identity until it exits. A registration still
+    /// present for this pid belongs to an earlier child whose exit has not been handled yet, and is replaced.
     pub fn register_child_transport(&self, pid: i32, ports: MachPortPair) {
-        let mut child_transports = lock(&self.child_transports);
-        let serial = child_transports.next_serial;
-        child_transports.next_serial += 1;
+        let mut child_registrations = lock(&self.child_registrations);
+        let serial = child_registrations.next_serial;
+        child_registrations.next_serial = child_registrations
+            .next_serial
+            .checked_add(1)
+            .expect("child registration serials are not exhausted");
+        child_registrations.by_pid.remove(&pid);
 
         if let Some(child_exit_queue) = &self.child_exit_queue {
-            // NB: Without a watcher, nothing would let go of the ports of a child that exits before it asks, and the
-            //     other end of its transport would never hear that it is gone. Letting go of them now tells it.
-            if !self.start_watching_for_child_exits(child_exit_queue) {
-                return;
-            }
-            if let Err(error) = child_exit_queue.watch_for_exit(pid, serial) {
-                // NB: The child is gone already, so it never takes these ports. Letting go of them tells the other
-                //     end.
-                if error.raw_os_error() == Some(libc::ESRCH) {
-                    return;
+            if self.start_watching_for_child_exits(child_exit_queue) {
+                if let Err(error) = child_exit_queue.watch_for_exit(pid, serial) {
+                    // NB: The child is gone already, so it can neither take these ports nor make another request.
+                    if error.raw_os_error() == Some(libc::ESRCH) {
+                        return;
+                    }
+                    // Keep the identity indefinitely when the OS cannot watch it. This may reject a future process
+                    // that reuses the pid, but cannot turn this helper into an on-demand client.
+                    eprintln!("Unable to watch for the exit of child {pid}: {error}");
                 }
-                eprintln!("Unable to watch for the exit of child {pid}: {error}");
             }
         }
 
-        child_transports.by_pid.insert(pid, ChildTransport { ports, serial });
+        // If no watcher could be created or started, retain a sticky registration and fail closed on pid reuse.
+        child_registrations.by_pid.insert(
+            pid,
+            ChildRegistration {
+                ports: Some(ports),
+                serial,
+            },
+        );
     }
 
-    /// Lets go of the ports of a child that was ended before it asked for them.
-    pub fn unregister_child_transport(&self, pid: i32) {
-        drop(self.take_child_transport(pid));
-    }
-
-    /// Takes the ports held for the child, for it to have them.
-    pub fn take_child_transport(&self, pid: i32) -> Option<MachPortPair> {
-        // NB: The watch goes under the lock, or it could go after a registration for a new child with the same pid.
-        let mut child_transports = lock(&self.child_transports);
-        let taken = child_transports.by_pid.remove(&pid)?;
-        self.stop_watching_for_child_exit(pid);
-        drop(child_transports);
-        Some(taken.ports)
+    /// Takes startup ports once while preserving the child's identity until its serial-matched exit is observed.
+    pub fn take_child_transport(&self, pid: i32) -> ChildTransportLookup {
+        let mut child_registrations = lock(&self.child_registrations);
+        let Some(registration) = child_registrations.by_pid.get_mut(&pid) else {
+            return ChildTransportLookup::NotRegistered;
+        };
+        match registration.ports.take() {
+            Some(ports) => ChildTransportLookup::Transport(ports),
+            None => ChildTransportLookup::Registered,
+        }
     }
 
     // NB: Answers whether a watcher runs.
@@ -219,10 +230,10 @@ impl TransportBootstrapServer {
             return true;
         }
         let child_exit_queue = Arc::clone(child_exit_queue);
-        let child_transports = Arc::clone(&self.child_transports);
+        let child_registrations = Arc::clone(&self.child_registrations);
         match std::thread::Builder::new()
             .name("ChildExitWatch".to_string())
-            .spawn(move || watch_for_child_exits(&child_exit_queue, &child_transports))
+            .spawn(move || watch_for_child_exits(&child_exit_queue, &child_registrations))
         {
             Ok(thread) => {
                 *child_exit_watcher = Some(thread);
@@ -232,13 +243,6 @@ impl TransportBootstrapServer {
                 eprintln!("Unable to start watching for children that exit: {error}");
                 false
             }
-        }
-    }
-
-    fn stop_watching_for_child_exit(&self, pid: i32) {
-        // NB: This fails for a child whose exit was reported already, which is fine.
-        if let Some(child_exit_queue) = &self.child_exit_queue {
-            child_exit_queue.stop_watching_for_exit(pid);
         }
     }
 }
@@ -255,18 +259,22 @@ impl Drop for TransportBootstrapServer {
     }
 }
 
-fn watch_for_child_exits(child_exit_queue: &ChildExitQueue, child_transports: &Mutex<ChildTransports>) {
+fn remove_child_registration(child_registrations: &mut ChildRegistrations, pid: i32, serial: u64) {
+    if child_registrations
+        .by_pid
+        .get(&pid)
+        .is_some_and(|registration| registration.serial == serial)
+    {
+        child_registrations.by_pid.remove(&pid);
+    }
+}
+
+fn watch_for_child_exits(child_exit_queue: &ChildExitQueue, child_registrations: &Mutex<ChildRegistrations>) {
     loop {
         match child_exit_queue.wait() {
             Ok(ChildExitEvent::Exited { pid, serial }) => {
-                let mut child_transports = lock(child_transports);
-                if child_transports
-                    .by_pid
-                    .get(&pid)
-                    .is_some_and(|child_transport| child_transport.serial == serial)
-                {
-                    child_transports.by_pid.remove(&pid);
-                }
+                let mut child_registrations = lock(child_registrations);
+                remove_child_registration(&mut child_registrations, pid, serial);
             }
             Ok(ChildExitEvent::Stop) => return,
             Ok(ChildExitEvent::Other) => {}
@@ -322,10 +330,6 @@ impl ChildExitQueue {
             libc::NOTE_EXIT,
             serial as usize,
         )
-    }
-
-    fn stop_watching_for_exit(&self, pid: i32) {
-        let _ = self.change(pid as usize, libc::EVFILT_PROC, libc::EV_DELETE, 0, 0);
     }
 
     fn wake_to_stop(&self) {
@@ -408,5 +412,31 @@ impl ChildExitQueue {
                 _ => ChildExitEvent::Other,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_exit_does_not_remove_a_reused_pid() {
+        let mut registrations = ChildRegistrations::default();
+        registrations.by_pid.insert(
+            42,
+            ChildRegistration {
+                ports: None,
+                serial: 2,
+            },
+        );
+
+        remove_child_registration(&mut registrations, 42, 1);
+        assert_eq!(
+            registrations.by_pid.get(&42).map(|registration| registration.serial),
+            Some(2)
+        );
+
+        remove_child_registration(&mut registrations, 42, 2);
+        assert!(!registrations.by_pid.contains_key(&42));
     }
 }

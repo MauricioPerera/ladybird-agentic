@@ -74,14 +74,22 @@ struct ArtifactPayload {
     String mime_type {};
     String sha256 {};
     String source_container {};
+    String source_origin {};
     ByteBuffer bytes {};
     bool is_binary { false };
+    bool sensitive_source { false };
 };
 
 struct ArtifactReadResult {
     u32 http_status { 404 };
     String error {};
     Optional<ArtifactPayload> payload {};
+};
+
+struct ArtifactPublishResult {
+    u32 http_status { 500 };
+    String error {};
+    Optional<JsonObject> metadata {};
 };
 
 class MCP_API MCPDelegate {
@@ -112,7 +120,7 @@ public:
     virtual void find_elements(u64 tab_id, String selector, String strategy, OnToolCallComplete) = 0;
     virtual void click_element(u64 tab_id, Optional<String> ref, Optional<String> selector, Optional<String> element_id, String strategy, Optional<i32> x, Optional<i32> y, String button, u32 click_count, Vector<String> modifiers, OnToolCallComplete) = 0;
     virtual void type_text(u64 tab_id, Optional<String> ref, Optional<String> selector, Optional<String> element_id, String text, bool clear_first, String strategy, bool use_keyboard, OnToolCallComplete) = 0;
-    virtual void get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, OnToolCallComplete) = 0;
+    virtual void get_page_snapshot(u64 tab_id, size_t max_elements, bool include_text, Optional<String> root_selector, bool diff, OnToolCallComplete) = 0;
     virtual void get_page_markdown(u64 tab_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, OnToolCallComplete on_complete)
     {
         (void)tab_id;
@@ -136,6 +144,16 @@ public:
     virtual void wait_for_notification(Optional<u64> tab_id, Optional<String> origin, Optional<String> title_contains, Optional<String> body_contains, Optional<String> event_type, u32 timeout_ms, OnToolCallComplete) = 0;
     virtual void get_console_logs(u64 tab_id, size_t limit, bool clear, OnToolCallComplete) = 0;
     virtual void get_network_requests(u64 tab_id, size_t limit, bool clear, bool only_errors, OnToolCallComplete) = 0;
+    virtual void capture_network_response(u64 tab_id, Optional<u64> request_id, Optional<String> url_contains, Optional<String> method, Optional<String> label, bool only_2xx, OnToolCallComplete on_complete)
+    {
+        (void)tab_id;
+        (void)request_id;
+        (void)url_contains;
+        (void)method;
+        (void)label;
+        (void)only_2xx;
+        on_complete({ .is_error = true, .text = "capture_network_response not implemented"_string });
+    }
     virtual void add_network_rule(u64 tab_id, JsonObject rule_args, OnToolCallComplete on_complete)
     {
         (void)tab_id;
@@ -215,10 +233,55 @@ public:
         on_complete({ .is_error = true, .text = "clear_tab_artifacts not implemented"_string });
     }
 
+    virtual void list_downloads(Optional<String> status, Optional<String> container_id, size_t limit, OnToolCallComplete on_complete)
+    {
+        (void)status;
+        (void)container_id;
+        (void)limit;
+        on_complete({ .is_error = true, .text = "list_downloads not implemented"_string });
+    }
+    virtual void wait_for_download(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, OnToolCallComplete on_complete)
+    {
+        (void)download_id;
+        (void)filename_contains;
+        (void)container_id;
+        (void)since_ms;
+        (void)timeout_ms;
+        on_complete({ .is_error = true, .text = "wait_for_download not implemented"_string });
+    }
+    virtual void capture_download_artifact(u64 download_id, Optional<String> label, OnToolCallComplete on_complete)
+    {
+        (void)download_id;
+        (void)label;
+        on_complete({ .is_error = true, .text = "capture_download_artifact not implemented"_string });
+    }
+    virtual void manage_download(u64 download_id, String action, OnToolCallComplete on_complete)
+    {
+        (void)download_id;
+        (void)action;
+        on_complete({ .is_error = true, .text = "manage_download not implemented"_string });
+    }
+
     virtual ArtifactReadResult read_tab_artifact(StringView artifact_id)
     {
         (void)artifact_id;
         return { .http_status = 404, .error = "Tab artifact not found"_string, .payload = {} };
+    }
+    virtual ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source)
+    {
+        (void)kind;
+        (void)label;
+        (void)mime_type;
+        (void)bytes;
+        (void)sensitive_source;
+        return { .http_status = 501, .error = "publish_tab_artifact not implemented"_string, .metadata = {} };
+    }
+    virtual void open_artifact_preview(String artifact_id, bool activate, bool wait_for_load, OnToolCallComplete on_complete)
+    {
+        (void)artifact_id;
+        (void)activate;
+        (void)wait_for_load;
+        on_complete({ .is_error = true, .text = "open_artifact_preview not implemented"_string });
     }
 
     virtual void on_mcp_tool_audit(StringView tool_name, Optional<u64> tab_id, bool is_error, StringView summary)

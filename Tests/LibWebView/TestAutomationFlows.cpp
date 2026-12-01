@@ -11,8 +11,17 @@
 #include <LibCore/StandardPaths.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibTest/TestCase.h>
+#include <LibURL/Parser.h>
 #include <LibWebView/Automation/FlowStore.h>
 #include <LibWebView/Automation/FlowTypes.h>
+
+#ifndef AK_OS_WINDOWS
+#    include "ReportServer.h"
+#    include <LibGfx/SystemTheme.h>
+#    include <LibWebView/Automation/FlowRunner.h>
+#    include <LibWebView/HeadlessWebView.h>
+#    include <LibWebView/Utilities.h>
+#endif
 
 namespace {
 
@@ -118,6 +127,100 @@ TEST_CASE(locator_action_script_escapes_special_characters)
     EXPECT(script.contains(R"("text":"line1\nline2 'quotes' \"double\"")"sv));
     EXPECT(script.contains("\"operation\":\"fill\""sv));
 }
+
+TEST_CASE(flow_navigation_checks_expected_origin_after_redirect)
+{
+    auto requested_url = URL::Parser::basic_parse("https://example.com/start"sv).release_value();
+    auto expected_origin = WebView::serialize_flow_web_origin(requested_url);
+    EXPECT(expected_origin.has_value());
+
+    auto same_origin = URL::Parser::basic_parse("https://example.com:443/next"sv).release_value();
+    auto other_host = URL::Parser::basic_parse("https://example.net/next"sv).release_value();
+    auto other_scheme = URL::Parser::basic_parse("http://example.com/next"sv).release_value();
+    auto other_port = URL::Parser::basic_parse("https://example.com:444/next"sv).release_value();
+
+    EXPECT(WebView::flow_url_matches_expected_origin(same_origin, expected_origin));
+    EXPECT(!WebView::flow_url_matches_expected_origin(other_host, expected_origin));
+    EXPECT(!WebView::flow_url_matches_expected_origin(other_scheme, expected_origin));
+    EXPECT(!WebView::flow_url_matches_expected_origin(other_port, expected_origin));
+    EXPECT(!WebView::flow_url_matches_expected_origin(URL::about_blank(), expected_origin));
+    EXPECT(WebView::flow_url_matches_expected_origin(URL::about_blank(), {}));
+}
+
+TEST_CASE(locator_action_script_enforces_expected_origin)
+{
+    WebView::FlowLocator locator;
+    locator.kind = WebView::FlowLocator::Kind::Css;
+    locator.value = "input[type=password]"_string;
+    JsonObject params;
+    params.set("text"sv, "secret"sv);
+
+    auto script = WebView::build_locator_action_script("fill"sv, locator, params, Optional<String> { "https://login.example"_string });
+    EXPECT(script.contains("window.location.origin !== cfg.expected_origin"sv));
+    EXPECT(script.contains("\"expected_origin\":\"https://login.example\""sv));
+    auto source = script.bytes_as_string_view();
+    auto guard = source.find("Flow origin changed before locator operation"sv);
+    auto mutation = source.find("setNativeValue(el, nextVal)"sv);
+    EXPECT(guard.has_value() && mutation.has_value() && *guard < *mutation);
+}
+
+#ifndef AK_OS_WINDOWS
+TEST_CASE(flow_waits_for_async_open_to_commit_and_preserves_strict_eval)
+{
+    Test::HeadlessTestEnvironment environment { "FlowAsyncOpen"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    bool initial_load_finished = false;
+    view->on_load_finish = [&](auto const&) { initial_load_finished = true; };
+    Core::EventLoop::current().spin_until([&] { return initial_load_finished; });
+
+    ReportServerTest::ReportServer server;
+    server.respond_with({ .status = 200, .body = "{}"sv, .extra_headers = {} });
+    auto service_origin = MUST(String::formatted("{}", server.endpoint()));
+    auto url = MUST(String::formatted("{}/page", service_origin));
+
+    WebView::FlowDefinition flow;
+    flow.id = "async-open"_string;
+    flow.name = "Async open"_string;
+    flow.source = "user"_string;
+
+    WebView::FlowStep open;
+    open.action = WebView::FlowStep::Action::Open;
+    open.url = move(url);
+    open.wait_for_load = false;
+    flow.steps.append(move(open));
+
+    WebView::FlowStep wait;
+    wait.action = WebView::FlowStep::Action::WaitFor;
+    WebView::FlowLocator locator;
+    locator.kind = WebView::FlowLocator::Kind::Css;
+    locator.value = "body"_string;
+    wait.locator = move(locator);
+    flow.steps.append(move(wait));
+
+    WebView::FlowStep eval;
+    eval.action = WebView::FlowStep::Action::Eval;
+    eval.script = R"JS("use strict"; return (function () { return this === undefined; })() && arguments[0].webhook_body === "fixture";)JS"_string;
+    eval.save_as = "strict_result"_string;
+    flow.steps.append(move(eval));
+
+    WebView::FlowRunRequest request;
+    request.inline_flow = move(flow);
+    request.tab_id = view->view_id();
+    request.variables.set("webhook_body"_string, "fixture"_string);
+    request.tainted_variables.set("webhook_body"_string);
+    request.tainted_variables_origin = service_origin;
+    request.allowed_origins = Vector<String> { service_origin };
+    Optional<WebView::FlowRunRecord> result;
+    TRY_OR_FAIL(app->flow_runner().start_run(move(request), [&](auto const& record) { result = record; }));
+    Core::EventLoop::current().spin_until([&] { return result.has_value(); });
+
+    EXPECT_EQ(result->status, "passed"sv);
+    EXPECT_EQ(result->outputs.get_bool("strict_result"sv), Optional<bool> { true });
+}
+#endif
 
 TEST_CASE(flow_store_persistence_and_observers)
 {
@@ -350,4 +453,123 @@ TEST_CASE(extract_flow_template_variables_detects_placeholders)
     EXPECT_EQ(vars.size(), 2u);
     EXPECT_EQ(vars[0], "host"sv);
     EXPECT_EQ(vars[1], "token"sv);
+}
+
+TEST_CASE(download_flow_steps_roundtrip)
+{
+    auto flow_json = MUST(JsonValue::from_string(R"JSON({
+        "id": "download-and-capture",
+        "name": "Download and Capture",
+        "steps": [
+            {
+                "action": "wait_for_download",
+                "filename_contains": "export.csv",
+                "container_id": "agent",
+                "download_id": 42,
+                "save_as": "dl"
+            },
+            {
+                "action": "capture_download_artifact",
+                "download_id": "{{dl}}",
+                "label": "report.csv",
+                "save_as": "art"
+            }
+        ]
+    })JSON"sv));
+    auto parsed = MUST(WebView::parse_flow_definition(flow_json));
+    EXPECT_EQ(parsed.steps.size(), 2u);
+    EXPECT_EQ(parsed.steps[0].action, WebView::FlowStep::Action::WaitForDownload);
+    EXPECT_EQ(parsed.steps[0].filename_contains.value_or(String {}), "export.csv"sv);
+    EXPECT_EQ(parsed.steps[0].container_id.value_or(String {}), "agent"sv);
+    EXPECT_EQ(parsed.steps[0].download_id.value_or(String {}), "42"sv);
+    EXPECT_EQ(parsed.steps[0].save_as.value_or(String {}), "dl"sv);
+
+    EXPECT_EQ(parsed.steps[1].action, WebView::FlowStep::Action::CaptureDownloadArtifact);
+    EXPECT_EQ(parsed.steps[1].download_id.value_or(String {}), "{{dl}}"sv);
+    EXPECT_EQ(parsed.steps[1].label.value_or(String {}), "report.csv"sv);
+    EXPECT_EQ(parsed.steps[1].save_as.value_or(String {}), "art"sv);
+
+    auto serialized = WebView::serialize_flow_definition(parsed);
+    auto reparsed = MUST(WebView::parse_flow_definition(JsonValue { move(serialized) }));
+    EXPECT_EQ(reparsed.steps[0].action, WebView::FlowStep::Action::WaitForDownload);
+    EXPECT_EQ(reparsed.steps[0].download_id.value_or(String {}), "42"sv);
+    EXPECT_EQ(reparsed.steps[1].action, WebView::FlowStep::Action::CaptureDownloadArtifact);
+    EXPECT_EQ(reparsed.steps[1].download_id.value_or(String {}), "{{dl}}"sv);
+}
+
+TEST_CASE(flow_definition_wave1_actions_and_validation)
+{
+    auto json = MUST(JsonValue::from_string(R"JSON({
+        "id": "wave1-actions-flow",
+        "name": "Wave 1 Actions Flow",
+        "steps": [
+            { "action": "login_with_credential", "credential_id": "cred-{{env}}", "wait_for_load": true },
+            { "action": "call_page_tool", "tool_name": "fetchReport", "arguments": { "month": "{{m}}" }, "confirm_consequential": true, "save_as": "report" },
+            { "action": "capture_tab_artifact", "kind": "markdown", "root_selector": "main.article", "label": "rows.md", "save_as": "art" },
+            { "action": "open_artifact_preview", "artifact_id": "{{art}}", "activate": false, "wait_for_load": true }
+        ]
+    })JSON"sv));
+
+    auto parsed = MUST(WebView::parse_flow_definition(json));
+    EXPECT_EQ(parsed.steps.size(), 4u);
+    EXPECT_EQ(parsed.steps[0].action, WebView::FlowStep::Action::LoginWithCredential);
+    EXPECT_EQ(parsed.steps[0].credential_id.value_or(String {}), "cred-{{env}}"sv);
+    EXPECT_EQ(parsed.steps[0].wait_for_load, true);
+
+    EXPECT_EQ(parsed.steps[1].action, WebView::FlowStep::Action::CallPageTool);
+    EXPECT_EQ(parsed.steps[1].tool_name.value_or(String {}), "fetchReport"sv);
+    EXPECT(parsed.steps[1].arguments.has_value());
+    EXPECT_EQ(parsed.steps[1].confirm_consequential, true);
+    EXPECT_EQ(parsed.steps[1].save_as.value_or(String {}), "report"sv);
+
+    EXPECT_EQ(parsed.steps[2].action, WebView::FlowStep::Action::CaptureTabArtifact);
+    EXPECT_EQ(parsed.steps[2].kind.value_or(String {}), "markdown"sv);
+    EXPECT_EQ(parsed.steps[2].root_selector.value_or(String {}), "main.article"sv);
+    EXPECT_EQ(parsed.steps[2].label.value_or(String {}), "rows.md"sv);
+    EXPECT_EQ(parsed.steps[2].save_as.value_or(String {}), "art"sv);
+
+    EXPECT_EQ(parsed.steps[3].action, WebView::FlowStep::Action::OpenArtifactPreview);
+    EXPECT_EQ(parsed.steps[3].artifact_id.value_or(String {}), "{{art}}"sv);
+    EXPECT_EQ(parsed.steps[3].activate, false);
+    EXPECT_EQ(parsed.steps[3].wait_for_load, true);
+
+    auto serialized = WebView::serialize_flow_definition(parsed);
+    auto reparsed = MUST(WebView::parse_flow_definition(JsonValue { move(serialized) }));
+    EXPECT_EQ(reparsed.steps.size(), 4u);
+    EXPECT_EQ(reparsed.steps[0].action, WebView::FlowStep::Action::LoginWithCredential);
+    EXPECT_EQ(reparsed.steps[1].action, WebView::FlowStep::Action::CallPageTool);
+    EXPECT(reparsed.steps[1].arguments.has_value());
+    EXPECT_EQ(reparsed.steps[2].action, WebView::FlowStep::Action::CaptureTabArtifact);
+    EXPECT_EQ(reparsed.steps[2].kind.value_or(String {}), "markdown"sv);
+    EXPECT_EQ(reparsed.steps[3].action, WebView::FlowStep::Action::OpenArtifactPreview);
+    EXPECT_EQ(reparsed.steps[3].activate, false);
+
+    // Missing or invalid required fields must fail validation; open_artifact_preview may omit artifact_id to chain from last_artifact_id
+    EXPECT(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
+        "id": "bad-login",
+        "name": "Bad Login",
+        "steps": [{ "action": "login_with_credential" }]
+    })JSON"sv))).is_error());
+    EXPECT(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
+        "id": "bad-pagetool",
+        "name": "Bad PageTool",
+        "steps": [{ "action": "call_page_tool" }]
+    })JSON"sv))).is_error());
+    EXPECT(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
+        "id": "bad-capture",
+        "name": "Bad Capture",
+        "steps": [{ "action": "capture_tab_artifact", "kind": "invalid_kind" }]
+    })JSON"sv))).is_error());
+    EXPECT(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
+        "id": "bad-capture-webmcp",
+        "name": "Bad Capture WebMCP",
+        "steps": [{ "action": "capture_tab_artifact", "kind": "webmcp_tool" }]
+    })JSON"sv))).is_error());
+    auto chained_preview = MUST(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
+        "id": "chained-preview",
+        "name": "Chained Preview",
+        "steps": [{ "action": "open_artifact_preview" }]
+    })JSON"sv))));
+    EXPECT_EQ(chained_preview.steps[0].action, WebView::FlowStep::Action::OpenArtifactPreview);
+    EXPECT(!chained_preview.steps[0].artifact_id.has_value());
 }

@@ -14,6 +14,7 @@
 #include <AK/String.h>
 #include <AK/StringView.h>
 #include <AK/Vector.h>
+#include <LibURL/Forward.h>
 #include <LibWebView/Forward.h>
 
 namespace WebView {
@@ -55,6 +56,12 @@ struct WEBVIEW_API FlowStep {
         Sleep,
         Screenshot,
         UploadFile,
+        WaitForDownload,
+        CaptureDownloadArtifact,
+        CallPageTool,
+        CaptureTabArtifact,
+        OpenArtifactPreview,
+        LoginWithCredential,
     };
 
     Action action { Action::Open };
@@ -70,6 +77,25 @@ struct WEBVIEW_API FlowStep {
     bool wait_for_load { true };
     Optional<String> script;
     Optional<String> save_as;
+    Optional<String> filename_contains;
+    Optional<String> download_id;
+    Optional<String> container_id;
+    Optional<String> tool_name;
+    Optional<JsonObject> arguments;
+    bool confirm_consequential { false };
+    Optional<String> kind;
+    Optional<String> root_selector;
+    bool main_content_only { true };
+    bool include_links { true };
+    Optional<size_t> max_chars;
+    bool redact_media { false };
+    Optional<String> artifact_id;
+    bool activate { true };
+    Optional<String> credential_id;
+    Optional<String> username_selector;
+    Optional<String> password_selector;
+    Optional<String> totp_selector;
+    Optional<String> submit_selector;
     Optional<u32> timeout_ms;
     Optional<u32> ms;
 };
@@ -124,7 +150,9 @@ WEBVIEW_API JsonObject serialize_flow_summary(FlowDefinition const& flow);
 WEBVIEW_API JsonObject serialize_flow_run(FlowRunRecord const& run);
 WEBVIEW_API Vector<String> extract_flow_template_variables(StringView input);
 WEBVIEW_API String interpolate_flow_variables(StringView input, HashMap<String, String> const& vars);
-WEBVIEW_API String build_locator_action_script(StringView operation, FlowLocator const& locator, JsonObject const& params = {});
+WEBVIEW_API Optional<String> serialize_flow_web_origin(URL::URL const& url);
+WEBVIEW_API bool flow_url_matches_expected_origin(URL::URL const& url, Optional<String> const& expected_origin);
+WEBVIEW_API String build_locator_action_script(StringView operation, FlowLocator const& locator, JsonObject const& params = {}, Optional<String> expected_origin = {});
 WEBVIEW_API FlowDefinition make_example_flow();
 
 }

@@ -1794,15 +1794,7 @@ async fn apply_description(
         );
     };
     let result = if is_local {
-        let result = pc.set_local_description(desc).await;
-        if let Err(webrtc::Error::ErrSDPDoesNotMatchOffer | webrtc::Error::ErrSDPDoesNotMatchAnswer) = &result
-            && let Some(fallback) = empty_session_description(sdp_type)
-        {
-            log::debug!("applying munged local {sdp_type} SDP via last generated description for pc_id={pc_id}");
-            pc.set_local_description(fallback).await
-        } else {
-            result
-        }
+        pc.set_local_description(desc).await
     } else {
         pc.set_remote_description(desc).await
     };
@@ -2729,8 +2721,13 @@ mod tests {
         assert_ne!(munged_sdp, offer.sdp, "offer must include H264 rtpmap");
         assert!(offer.sdp.contains("VP8/90000"), "sendonly video offer must include VP8");
         assert!(offer.sdp.contains("H264/90000"), "sendonly video offer must include H264");
-        let (munged_ok, err_kind, err_msg) = apply_description(&state, 1, "offer", munged_sdp, true).await;
-        assert!(munged_ok, "valid munged offer SDP failed: {err_kind} {err_msg}");
+        let (munged_ok, err_kind, _) = apply_description(&state, 1, "offer", munged_sdp, true).await;
+        assert!(!munged_ok, "unsupported munged offer SDP must be rejected");
+        assert_eq!(err_kind, "OperationError");
+
+        let (offer_ok, offer_err_kind, offer_err_msg) =
+            apply_description(&state, 1, "offer", offer.sdp.clone(), true).await;
+        assert!(offer_ok, "generated offer SDP failed: {offer_err_kind} {offer_err_msg}");
 
         let mut media = MediaEngine::default();
         media

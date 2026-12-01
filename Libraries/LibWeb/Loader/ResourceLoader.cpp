@@ -561,6 +561,7 @@ RefPtr<Fetch::Engine::NetworkTransportHandle> ResourceLoader::load(LoadRequest& 
 
         NetworkRequestEnd network_request_end {
             .request_id = network_transport->request_id(),
+            .transport_epoch = network_transport->transport_epoch(),
             .total_size = total_size,
             .network_error = network_error,
         };

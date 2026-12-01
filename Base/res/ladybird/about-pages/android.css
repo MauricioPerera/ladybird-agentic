@@ -1,0 +1,79 @@
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+main {
+    max-width: 680px;
+    margin: 56px auto;
+    padding: 0 24px;
+}
+
+.file-picker {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+    margin-block: 26px 14px;
+}
+
+.file-picker label {
+    font-weight: 600;
+}
+
+input, button {
+    font: inherit;
+}
+
+#status[data-error] {
+    font-weight: 600;
+}
+
+#activity {
+    min-height: 200px;
+    margin-top: 18px;
+    padding: 24px;
+    border: 1px solid ButtonBorder;
+    border-radius: 12px;
+}
+
+#activity:not([hidden]) {
+    display: grid;
+    place-items: center;
+}
+
+#activity button {
+    min-width: 9em;
+    padding: 0.7em 1.1em;
+    border-radius: 8px;
+}
+
+#activity > *, #activity :is(button, p) {
+    max-width: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+#activity input[type="text"] {
+    box-sizing: border-box;
+    max-width: 100%;
+    min-height: 1.45em;
+    padding: 0.2em 0.35em;
+}
+
+#activity .android-layout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+}
+
+#activity .android-layout.vertical {
+    flex-direction: column;
+}
+
+#activity .android-layout p {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}

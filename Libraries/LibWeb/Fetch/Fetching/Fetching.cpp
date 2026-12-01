@@ -1071,6 +1071,16 @@ void fetch_response_handover(JS::Realm& realm, Infrastructure::FetchParams const
     auto body_view = create_body_view(realm, *response.unsafe_response(), controller);
     auto response_view = Infrastructure::ResponseView::create(response, body_view);
 
+    Optional<Engine::RequestId> exposed_body_request_id;
+    Optional<Engine::TransportEpoch> exposed_body_transport_epoch;
+    if (internal_body.has_value()
+        && (response.type() == Infrastructure::Response::Type::Basic || response.type() == Infrastructure::Response::Type::CORS)) {
+        if (auto const& transport = response.unsafe_response()->network_transport(); transport.has_value()) {
+            exposed_body_request_id = transport->handle->request_id();
+            exposed_body_transport_epoch = transport->handle->transport_epoch();
+        }
+    }
+
     // 1. Let timingInfo be fetchParams’s timing info.
     auto timing_info = fetch_params.timing_info();
 
@@ -1209,9 +1219,18 @@ void fetch_response_handover(JS::Realm& realm, Infrastructure::FetchParams const
     });
 
     // 4. Let processResponseEndOfBody be the following steps:
-    auto process_response_end_of_body = GC::create_function(GC::Heap::the(), GC::captures(NonnullRefPtr { fetch_params }, controller, response_view, agent_timing_info, setup_report_timing_steps, report_timing_if_appropriate), [](auto& fetch_params, auto& controller, auto& response_view, auto& agent_timing_info, auto& setup_report_timing_steps, auto& report_timing_if_appropriate) {
+    auto process_response_end_of_body = GC::create_function(GC::Heap::the(), GC::captures(NonnullRefPtr { fetch_params }, controller, response_view, agent_timing_info, setup_report_timing_steps, report_timing_if_appropriate, exposed_body_request_id, exposed_body_transport_epoch), [](auto& fetch_params, auto& controller, auto& response_view, auto& agent_timing_info, auto& setup_report_timing_steps, auto& report_timing_if_appropriate, auto& exposed_body_request_id, auto& exposed_body_transport_epoch) {
         // 1. Let unsafeEndTime be the unsafe shared current time.
         auto unsafe_end_time = HighResolutionTime::unsafe_shared_current_time();
+
+        // Network activity observers see transport bytes as they arrive. Do not make those bytes publishable until
+        // Fetch has produced a final exposed response and its body has ended successfully. In particular, this runs
+        // after response filtering, HTTP response blocking, and any integrity metadata check.
+        if (fetch_params->control_block().is_ongoing() && exposed_body_request_id.has_value() && exposed_body_transport_epoch.has_value()) {
+            auto* engine_record = fetch_params->engine_record();
+            VERIFY(engine_record);
+            engine_record->report_network_activity(*exposed_body_request_id, *exposed_body_transport_epoch, Engine::Event::NetworkActivity::ResponseBodyCompleted {});
+        }
 
         // 2. (See setup_report_timing_steps above)
         setup_report_timing_steps->function()(unsafe_end_time);
@@ -2887,12 +2906,26 @@ static Engine::Event::NetworkActivity::RequestStarted network_request_started(Lo
     if (load_request.initiator_type().has_value())
         initiator_type = MUST(Infrastructure::initiator_type_to_string(*load_request.initiator_type()).view().to_utf8());
 
+    Optional<URL::Origin> initiator_origin;
+    Optional<HTML::EnvironmentId> initiator_environment_id;
+    Optional<HTML::CrossProcessId> initiator_top_level_document_id;
+    if (auto const& client = request.client_snapshot()) {
+        initiator_origin = client->origin;
+        initiator_environment_id = client->environment_id;
+        initiator_top_level_document_id = client->top_level_document_id;
+    } else if (auto const* origin = request.origin().get_pointer<URL::Origin>()) {
+        initiator_origin = *origin;
+    }
+
     return {
         .url = load_request.url().value(),
         .method = load_request.method(),
         .headers = load_request.headers().headers(),
         .body = move(body),
         .initiator_type = move(initiator_type),
+        .initiator_origin = move(initiator_origin),
+        .initiator_environment_id = move(initiator_environment_id),
+        .initiator_top_level_document_id = move(initiator_top_level_document_id),
         .referrer_policy = load_request.referrer_policy(),
         .is_navigation_request = load_request.is_navigation_request(),
         .priority = load_request.priority(),
@@ -2990,7 +3023,7 @@ GC::Ref<PendingResponse> nonstandard_resource_loader_file_or_http_network_fetch(
                 .headers = response_headers.headers(),
                 .cache_state = cache_state,
             };
-            engine_record->report_network_activity(network_transport->request_id(), move(headers));
+            engine_record->report_network_activity(network_transport->request_id(), network_transport->transport_epoch(), move(headers));
         }
 
         if (pending_response->is_resolved()) {
@@ -3072,7 +3105,7 @@ GC::Ref<PendingResponse> nonstandard_resource_loader_file_or_http_network_fetch(
     auto on_data_received = GC::create_function(GC::Heap::the(), GC::captures(NonnullRefPtr { fetch_params.control_block() }, NonnullRefPtr { *engine_record }, deliver_body_data, whole_body_transport), [](auto& control_block, auto& engine_record, auto& deliver_body_data, auto& whole_body_transport, Engine::NetworkTransportHandle* network_transport, Requests::ResponseData data) {
         if (network_transport && control_block->is_ongoing() && engine_record->network_activity_observers().has_devtools_client()) {
             Engine::Event::NetworkActivity::ResponseBodyBytes body_bytes { MUST(Core::ImmutableBytes::copy(data.bytes())) };
-            engine_record->report_network_activity(network_transport->request_id(), move(body_bytes));
+            engine_record->report_network_activity(network_transport->request_id(), network_transport->transport_epoch(), move(body_bytes));
         }
 
         if (!whole_body_transport->is_attached()) {
@@ -3124,7 +3157,7 @@ GC::Ref<PendingResponse> nonstandard_resource_loader_file_or_http_network_fetch(
                 .timing_info = timing_info,
                 .network_error = network_request_end->network_error,
             };
-            engine_record->report_network_activity(network_request_end->request_id, move(finished));
+            engine_record->report_network_activity(network_request_end->request_id, network_request_end->transport_epoch, move(finished));
         }
 
         if (!success || !whole_body_transport->is_attached()) {
@@ -3147,7 +3180,7 @@ GC::Ref<PendingResponse> nonstandard_resource_loader_file_or_http_network_fetch(
         : Requests::RequestClient::TransferLease::No;
     auto network_transport = ResourceLoader::the().load(load_request, on_headers_received, on_data_received, on_cached_body_available, on_complete, transfer_lease);
     if (network_transport) {
-        engine_record->report_network_activity(network_transport->request_id(), network_request_started(load_request, *request));
+        engine_record->report_network_activity(network_transport->request_id(), network_transport->transport_epoch(), network_request_started(load_request, *request));
         body_pump->delivery_gate()->attach_transport(*network_transport);
         engine_record->add_network_transport(*network_transport, *body_pump->delivery_gate());
         network_transport->set_on_teardown([body_pump = GC::Root { body_pump }](Requests::Request::TeardownReason reason) {
