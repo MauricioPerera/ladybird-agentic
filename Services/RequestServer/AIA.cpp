@@ -86,7 +86,7 @@ static bool is_restricted_aia_ipv4(IPv4Address const& addr)
         return true;
     if (b0 == 192 && b1 == 0 && b2 == 2)
         return true;
-    if (b0 == 192 && b1 == 88 && b2 == 99 && b3 != 2)
+    if (b0 == 192 && b1 == 88 && b2 == 99)
         return true;
     if (b0 == 192 && b1 == 168)
         return true;
@@ -118,21 +118,19 @@ static IPv4Address ipv4_address_from_ipv6_tail(IPv6Address const& address)
 
 bool is_safe_public_aia_address(IPv6Address const& address)
 {
-    if (address.is_zero() || address == IPv6Address::loopback())
-        return false;
     if (auto mapped = address.ipv4_mapped_address(); mapped.has_value())
         return is_safe_public_aia_address(*mapped);
 
     auto const first = address[0];
-    // IPv4-compatible addresses are deprecated and are not public IPv6 destinations.
-    if (first == 0 && address[1] == 0 && address[2] == 0 && address[3] == 0 && address[4] == 0 && address[5] == 0)
-        return false;
     // For the well-known NAT64 prefix, apply the IPv4 policy to the actual translated endpoint.
     if (first == 0x0064 && address[1] == 0xff9b && address[2] == 0 && address[3] == 0 && address[4] == 0 && address[5] == 0)
         return is_safe_public_aia_address(ipv4_address_from_ipv6_tail(address));
-    if (first == 0x0064 && address[1] == 0xff9b && address[2] == 0x0001)
+
+    // IANA currently limits global unicast assignments to 2000::/3 (RFC 9812).
+    if ((first & 0xe000) != 0x2000)
         return false;
-    if (first == 0x0100 && address[1] == 0 && address[2] == 0 && address[3] == 0)
+    // Teredo is a special-purpose transition range, not a public AIA destination.
+    if (first == 0x2001 && address[1] == 0)
         return false;
     if (first == 0x2001 && address[1] == 0x0002 && address[2] == 0)
         return false;
@@ -152,9 +150,6 @@ bool is_safe_public_aia_address(IPv6Address const& address)
         });
     }
     if ((first & 0xfff0) == 0x3ff0)
-        return false;
-    // Reject unique-local, link-local, deprecated site-local, and multicast addresses.
-    if ((first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80 || (first & 0xffc0) == 0xfec0 || (first & 0xff00) == 0xff00)
         return false;
     return true;
 }

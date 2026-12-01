@@ -102,6 +102,7 @@ TEST_CASE(aia_address_policy_rejects_non_public_ipv4_addresses)
              "192.0.0.1"sv,
              "192.0.2.1"sv,
              "192.88.99.1"sv,
+             "192.88.99.2"sv,
              "192.168.0.1"sv,
              "198.18.0.1"sv,
              "198.51.100.1"sv,
@@ -112,7 +113,7 @@ TEST_CASE(aia_address_policy_rejects_non_public_ipv4_addresses)
         EXPECT(!RequestServer::is_safe_public_aia_address(parse_ipv4(address)));
     }
 
-    for (auto address : Array { "8.8.8.8"sv, "172.32.0.1"sv, "192.0.0.9"sv, "192.0.0.10"sv, "192.88.99.2"sv })
+    for (auto address : Array { "8.8.8.8"sv, "172.32.0.1"sv, "192.0.0.9"sv, "192.0.0.10"sv })
         EXPECT(RequestServer::is_safe_public_aia_address(parse_ipv4(address)));
 }
 
@@ -126,12 +127,15 @@ TEST_CASE(aia_address_policy_rejects_non_public_ipv6_addresses)
              "64:ff9b::7f00:1"sv,
              "64:ff9b:1::1"sv,
              "100::1"sv,
+             "100:0:0:1::1"sv,
+             "2001::1"sv,
              "2001:2::1"sv,
              "2001:db8::1"sv,
              "2001:10::1"sv,
              "2001:20::1"sv,
              "2002:7f00:1::"sv,
              "3fff::1"sv,
+             "4000::1"sv,
              "fc00::1"sv,
              "fe80::1"sv,
              "fec0::1"sv,
