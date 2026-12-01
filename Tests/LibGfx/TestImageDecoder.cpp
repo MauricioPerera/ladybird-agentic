@@ -992,12 +992,17 @@ TEST_CASE(test_apng)
 
     EXPECT_EQ(plugin_decoder->frame_count(), 1u);
     EXPECT_EQ(plugin_decoder->loop_count(), 0u);
+    EXPECT_EQ(plugin_decoder->frame_duration(0), 1000);
 
     auto frame = TRY_OR_FAIL(plugin_decoder->frame(0));
 
     EXPECT_EQ(frame.duration, 1000);
     EXPECT_EQ(frame.image->get_pixel(64, 32), Gfx::Color(117, 252, 76));
     EXPECT_EQ(frame.image->size(), Gfx::IntSize(128, 64));
+
+    auto repeated_frame = TRY_OR_FAIL(plugin_decoder->frame(0));
+    EXPECT_EQ(repeated_frame.duration, 1000);
+    EXPECT_EQ(repeated_frame.image->get_pixel(64, 32), Gfx::Color(117, 252, 76));
 }
 
 TEST_CASE(test_apng_idat_not_affecting_next_frame)
@@ -1014,6 +1019,27 @@ TEST_CASE(test_apng_idat_not_affecting_next_frame)
     EXPECT_EQ(frame.duration, 1000);
     EXPECT_EQ(frame.image->get_pixel(0, 0), Gfx::Color::NamedColor::Transparent);
     EXPECT_EQ(frame.image->size(), Gfx::IntSize(100, 100));
+}
+
+TEST_CASE(test_apng_seeking_preserves_previously_returned_frames)
+{
+    auto file = TRY_OR_FAIL(Core::MappedFile::map(TEST_INPUT("png/apng-seek.png"sv)));
+    auto decoder = TRY_OR_FAIL(Gfx::PNGImageDecoderPlugin::create(file->bytes()));
+    EXPECT_EQ(decoder->frame_count(), 3u);
+    EXPECT_EQ(decoder->loop_count(), 2u);
+    EXPECT_EQ(decoder->frame_duration(0), 50);
+    EXPECT_EQ(decoder->frame_duration(1), 125);
+    EXPECT_EQ(decoder->frame_duration(2), 200);
+
+    auto last = TRY_OR_FAIL(decoder->frame(2));
+    EXPECT_EQ(last.image->get_pixel(1, 1), Gfx::Color(0, 0, 255));
+
+    auto first = TRY_OR_FAIL(decoder->frame(0));
+    EXPECT_EQ(first.image->get_pixel(1, 1), Gfx::Color(255, 0, 0));
+    auto middle = TRY_OR_FAIL(decoder->frame(1));
+    EXPECT_EQ(middle.image->get_pixel(1, 1), Gfx::Color(0, 255, 0));
+    EXPECT_EQ(first.image->get_pixel(1, 1), Gfx::Color(255, 0, 0));
+    EXPECT_EQ(last.image->get_pixel(1, 1), Gfx::Color(0, 0, 255));
 }
 
 TEST_CASE(test_exif)
@@ -1142,14 +1168,14 @@ TEST_CASE(test_png_malformed_frame)
 }
 
 // Regression test: libpng longjmp() out of png_read_image() must not leak the in-flight row-pointers buffer or bitmap
-// from PNGLoadingContext::read_frames(). The fixture has a valid IHDR, but a corrupted IDAT body that decompresses past
+// from PNGLoadingContext::decode_frame(). The fixture has a valid IHDR, but a corrupted IDAT body that decompresses past
 // its zlib end-of-block marker — forcing libpng to longjmp mid-decode.
 TEST_CASE(test_png_corrupt_idat_does_not_leak_on_libpng_longjmp)
 {
     auto file = TRY_OR_FAIL(Core::MappedFile::map(TEST_INPUT("png/corrupt-idat.png"sv)));
     auto plugin_or_error = Gfx::PNGImageDecoderPlugin::create(file->bytes());
-    // PNGImageDecoderPlugin::create() catches the libpng error and falls back to a single-frame placeholder — so we
-    // don't assert on the result here. The test passes if the run completes without LeakSanitizer reports.
+    // PNGImageDecoderPlugin::frame() catches the libpng error and falls back to a single-frame placeholder — so we
+    // don't assert on the frame here. The test passes if the run completes without LeakSanitizer reports.
     if (!plugin_or_error.is_error())
         (void)plugin_or_error.release_value()->frame(0);
 }

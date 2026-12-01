@@ -26,69 +26,52 @@ struct PNGLoadingContext {
     png_infop info_ptr { nullptr };
 
     ReadonlyBytes data;
+    ReadonlyBytes read_data;
     IntSize size;
-    u32 frame_count { 0 };
+    IntSize unoriented_size;
+    bool is_apng { false };
+    u32 declared_frame_count { 0 };
+    size_t frame_count { 1 };
     u32 loop_count { 0 };
-    Vector<ImageFrameDescriptor> frame_descriptors;
+    Vector<int> frame_durations;
     Optional<Media::CodingIndependentCodePoints> cicp;
     Optional<ByteBuffer> icc_profile;
     OwnPtr<ExifMetadata> exif_metadata;
 
-    // Working state for read_frames(). These live as members (rather than as stack-locals inside read_frames()) — so
-    // that a libpng longjmp out of the setjmp scope below doesn't bypass C++ destructors, and leak the heap storage
-    // they own. The setjmp handler clears them, so the memory gets released promptly on the error path.
+    // These live as members so a libpng longjmp cannot bypass destructors for their heap storage.
     Vector<u8*> row_pointers;
     RefPtr<Bitmap> in_flight_bitmap;
-    RefPtr<Bitmap> output_buffer;
+    RefPtr<Bitmap> static_frame;
 
-    void clear_read_frames_working_state()
+    // Incremental APNG decoding state. Only the current compositing canvas and the optional restore-previous canvas
+    // are retained; requested frames are copied into shareable bitmaps owned by the caller.
+    RefPtr<Bitmap> output_buffer;
+    RefPtr<Bitmap> saved_output_buffer;
+    size_t image_frames_decoded { 0 };
+    size_t animation_frames_decoded { 0 };
+    bool decoder_needs_restart { false };
+    u8 current_frame_dispose_op { PNG_DISPOSE_OP_NONE };
+    IntRect current_frame_rect;
+
+    void clear_in_flight_decode_state()
     {
         row_pointers.clear();
         in_flight_bitmap = nullptr;
-        output_buffer = nullptr;
     }
 
-    ErrorOr<size_t> read_frames(png_structp, png_infop);
-    ErrorOr<void> apply_exif_orientation();
-
-    ErrorOr<void> read_all_frames()
-    {
-        // NOTE: We need to setjmp() here because libpng uses longjmp() for error handling.
-        if (auto error_value = setjmp(png_jmpbuf(png_ptr)); error_value) {
-            if (error_value != EIO || !in_flight_bitmap || output_buffer) {
-                clear_read_frames_working_state();
-                return Error::from_errno(error_value);
-            }
-            frame_descriptors.append({ in_flight_bitmap.release_nonnull(), 0 });
-            frame_count = 1;
-            clear_read_frames_working_state();
-        } else {
-            png_read_update_info(png_ptr, info_ptr);
-            frame_count = TRY(read_frames(png_ptr, info_ptr));
-        }
-
-        if (exif_metadata)
-            TRY(apply_exif_orientation());
-        return {};
-    }
+    ErrorOr<void> scan_animation_frame_metadata();
+    ErrorOr<NonnullRefPtr<Bitmap>> decode_frame(IntSize, bool shareable);
+    ErrorOr<NonnullRefPtr<Bitmap>> orient_frame(NonnullRefPtr<Bitmap>);
+    ErrorOr<void> restart_animation_decoding();
+    ErrorOr<void> decode_next_animation_frame();
+    ErrorOr<ImageFrameDescriptor> fallback_frame();
 };
 
 ErrorOr<NonnullOwnPtr<ImageDecoderPlugin>> PNGImageDecoderPlugin::create(ReadonlyBytes bytes)
 {
     auto decoder = adopt_own(*new PNGImageDecoderPlugin(bytes));
     TRY(decoder->initialize());
-
-    auto result = decoder->m_context->read_all_frames();
-    if (result.is_error()) {
-        // NOTE: If we didn't fail in initialize(), that means we have size information.
-        //       We can create a single-frame bitmap with that size and return it.
-        //       This is weird, but kinda matches the behavior of other browsers.
-        auto bitmap = TRY(Bitmap::create_shareable_with_gpu_access(BitmapFormat::BGRA8888, AlphaType::Premultiplied, decoder->m_context->size));
-        decoder->m_context->frame_descriptors.append({ move(bitmap), 0 });
-        decoder->m_context->frame_count = 1;
-        return decoder;
-    }
-
+    TRY(decoder->m_context->scan_animation_frame_metadata());
     return decoder;
 }
 
@@ -96,6 +79,7 @@ PNGImageDecoderPlugin::PNGImageDecoderPlugin(ReadonlyBytes data)
     : m_context(adopt_own(*new PNGLoadingContext))
 {
     m_context->data = data;
+    m_context->read_data = data;
 }
 
 size_t PNGImageDecoderPlugin::first_animated_frame_index()
@@ -125,17 +109,78 @@ size_t PNGImageDecoderPlugin::frame_count()
 
 int PNGImageDecoderPlugin::frame_duration(size_t index)
 {
-    if (index >= m_context->frame_descriptors.size())
+    if (index >= m_context->frame_durations.size())
         return 0;
-    return m_context->frame_descriptors[index].duration;
+    return m_context->frame_durations[index];
 }
 
 ErrorOr<ImageFrameDescriptor> PNGImageDecoderPlugin::frame(size_t index, Optional<IntSize>)
 {
-    if (index >= m_context->frame_descriptors.size())
+    auto& context = *m_context;
+    if (index >= context.frame_count)
         return Error::from_errno(EINVAL);
 
-    return m_context->frame_descriptors[index];
+    if (context.static_frame)
+        return ImageFrameDescriptor { NonnullRefPtr { *context.static_frame }, 0 };
+
+    bool const restart_decoder = context.decoder_needs_restart
+        || (context.output_buffer && index + 1 < context.animation_frames_decoded);
+    if (restart_decoder) {
+        TRY(initialize());
+        context.decoder_needs_restart = false;
+    }
+
+    // NOTE: We need to setjmp() here because libpng uses longjmp() for error handling. The bitmap and row-pointer
+    // storage that may be live when libpng jumps is kept in the context above.
+    if (auto error_value = setjmp(png_jmpbuf(context.png_ptr)); error_value) {
+        if (error_value == EIO && context.in_flight_bitmap && !context.output_buffer && index == 0) {
+            auto partial_frame = context.in_flight_bitmap.release_nonnull();
+            context.clear_in_flight_decode_state();
+            context.static_frame = TRY(context.orient_frame(move(partial_frame)));
+            return ImageFrameDescriptor { NonnullRefPtr { *context.static_frame }, 0 };
+        }
+
+        context.clear_in_flight_decode_state();
+        context.output_buffer = nullptr;
+        context.saved_output_buffer = nullptr;
+        context.decoder_needs_restart = true;
+        if (index == 0)
+            return context.fallback_frame();
+        return Error::from_errno(error_value);
+    }
+
+    auto frame_or_error = [&]() -> ErrorOr<ImageFrameDescriptor> {
+        if (!context.is_apng || context.frame_durations.is_empty()) {
+            png_read_update_info(context.png_ptr, context.info_ptr);
+            auto bitmap = TRY(context.decode_frame(context.unoriented_size, true));
+            context.static_frame = TRY(context.orient_frame(move(bitmap)));
+            return ImageFrameDescriptor { NonnullRefPtr { *context.static_frame }, 0 };
+        }
+
+        // Reset the decoder when requesting a frame before the currently composed frame.
+        if (!context.output_buffer || restart_decoder) {
+            png_read_update_info(context.png_ptr, context.info_ptr);
+            TRY(context.restart_animation_decoding());
+        }
+
+        while (context.animation_frames_decoded <= index)
+            TRY(context.decode_next_animation_frame());
+
+        auto bitmap = TRY(context.output_buffer->to_bitmap_shareable_with_gpu_access());
+        bitmap = TRY(context.orient_frame(move(bitmap)));
+        return ImageFrameDescriptor { move(bitmap), context.frame_durations[index] };
+    }();
+
+    if (!frame_or_error.is_error())
+        return frame_or_error.release_value();
+
+    context.clear_in_flight_decode_state();
+    context.output_buffer = nullptr;
+    context.saved_output_buffer = nullptr;
+    context.decoder_needs_restart = true;
+    if (index == 0)
+        return context.fallback_frame();
+    return frame_or_error.release_error();
 }
 
 ErrorOr<Optional<Media::CodingIndependentCodePoints>> PNGImageDecoderPlugin::cicp()
@@ -163,6 +208,9 @@ static void log_png_warning(png_structp, char const* warning_message)
 
 ErrorOr<void> PNGImageDecoderPlugin::initialize()
 {
+    png_destroy_read_struct(&m_context->png_ptr, &m_context->info_ptr, nullptr);
+    m_context->read_data = m_context->data;
+
     m_context->png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
     if (!m_context->png_ptr)
         return Error::from_string_view("Failed to allocate read struct"sv);
@@ -176,7 +224,7 @@ ErrorOr<void> PNGImageDecoderPlugin::initialize()
         return Error::from_errno(error_value);
     }
 
-    png_set_read_fn(m_context->png_ptr, &m_context->data, [](png_structp png_ptr, png_bytep data, png_size_t length) {
+    png_set_read_fn(m_context->png_ptr, &m_context->read_data, [](png_structp png_ptr, png_bytep data, png_size_t length) {
         auto* read_data = reinterpret_cast<ReadonlyBytes*>(png_get_io_ptr(png_ptr));
         if (read_data->size() < length)
             png_longjmp(png_ptr, EIO);
@@ -197,7 +245,12 @@ ErrorOr<void> PNGImageDecoderPlugin::initialize()
     int color_type = 0;
     int interlace_type = 0;
     png_get_IHDR(m_context->png_ptr, m_context->info_ptr, &width, &height, &bit_depth, &color_type, &interlace_type, nullptr, nullptr);
-    m_context->size = { static_cast<int>(width), static_cast<int>(height) };
+    m_context->unoriented_size = { static_cast<int>(width), static_cast<int>(height) };
+    m_context->size = m_context->unoriented_size;
+
+    m_context->declared_frame_count = 0;
+    m_context->loop_count = 0;
+    m_context->is_apng = png_get_acTL(m_context->png_ptr, m_context->info_ptr, &m_context->declared_frame_count, &m_context->loop_count);
 
     if (color_type == PNG_COLOR_TYPE_PALETTE)
         png_set_palette_to_rgb(m_context->png_ptr);
@@ -245,32 +298,92 @@ ErrorOr<void> PNGImageDecoderPlugin::initialize()
     if (num_exif_chunks > 0)
         m_context->exif_metadata = TRY(TIFF::read_exif_metadata({ exif_data, exif_length }));
 
+    if (m_context->exif_metadata) {
+        auto orientation = m_context->exif_metadata->orientation().value_or(TIFF::Orientation::Default);
+        m_context->size = ExifOrientedBitmap::oriented_size(m_context->unoriented_size, orientation);
+    }
+
     return {};
 }
 
-ErrorOr<void> PNGLoadingContext::apply_exif_orientation()
+static u32 read_big_endian_u32(ReadonlyBytes bytes)
 {
-    auto orientation = exif_metadata->orientation().value_or(TIFF::Orientation::Default);
-    if (orientation == TIFF::Orientation::Default)
+    return (static_cast<u32>(bytes[0]) << 24)
+        | (static_cast<u32>(bytes[1]) << 16)
+        | (static_cast<u32>(bytes[2]) << 8)
+        | static_cast<u32>(bytes[3]);
+}
+
+static u16 read_big_endian_u16(ReadonlyBytes bytes)
+{
+    return (static_cast<u16>(bytes[0]) << 8) | static_cast<u16>(bytes[1]);
+}
+
+static int apng_frame_duration(u16 delay_num, u16 delay_den)
+{
+    if (delay_num == 0)
+        return 1;
+    u32 const denominator = delay_den != 0 ? static_cast<u32>(delay_den) : 100u;
+    auto duration_ms = (static_cast<u32>(delay_num) * 1000) / denominator;
+    if (duration_ms > INT_MAX)
+        return INT_MAX;
+    return static_cast<int>(duration_ms);
+}
+
+ErrorOr<void> PNGLoadingContext::scan_animation_frame_metadata()
+{
+    frame_durations.clear();
+    frame_count = 1;
+
+    if (!is_apng || data.size() < 8)
         return {};
 
-    for (auto& img_frame_descriptor : frame_descriptors) {
-        auto& img = img_frame_descriptor.image;
-        auto oriented_bmp = TRY(ExifOrientedBitmap::create(orientation, img->size(), img->format()));
+    // Scan only chunk framing and fcTL delays. The number of retained entries is bounded by both the declared frame
+    // count and the encoded input size; pixel data remains undecoded until frame() requests it.
+    auto chunks = data.slice(8);
+    while (chunks.size() >= 12) {
+        auto chunk_data_size = read_big_endian_u32(chunks);
+        if (chunk_data_size > chunks.size() - 12)
+            break;
 
-        for (int y = 0; y < img->size().height(); ++y) {
-            for (int x = 0; x < img->size().width(); ++x) {
-                auto pixel = img->get_pixel(x, y);
-                oriented_bmp.set_pixel(x, y, pixel.value());
-            }
+        auto chunk_type = chunks.slice(4, 4);
+        auto chunk_data = chunks.slice(8, chunk_data_size);
+        if (chunk_type == "fcTL"sv.bytes() && chunk_data_size == 26 && frame_durations.size() < declared_frame_count) {
+            auto delay_num = read_big_endian_u16(chunk_data.slice(20, 2));
+            auto delay_den = read_big_endian_u16(chunk_data.slice(22, 2));
+            TRY(frame_durations.try_append(apng_frame_duration(delay_num, delay_den)));
         }
+        if (chunk_type == "IEND"sv.bytes())
+            break;
 
-        img_frame_descriptor.image = oriented_bmp.bitmap();
+        chunks = chunks.slice(static_cast<size_t>(chunk_data_size) + 12);
     }
 
-    size = ExifOrientedBitmap::oriented_size(size, orientation);
+    frame_count = frame_durations.size();
+    if (frame_count == 0)
+        frame_count = 1;
 
     return {};
+}
+
+ErrorOr<NonnullRefPtr<Bitmap>> PNGLoadingContext::orient_frame(NonnullRefPtr<Bitmap> bitmap)
+{
+    if (!exif_metadata)
+        return bitmap;
+
+    auto orientation = exif_metadata->orientation().value_or(TIFF::Orientation::Default);
+    if (orientation == TIFF::Orientation::Default)
+        return bitmap;
+
+    auto oriented_bitmap = TRY(ExifOrientedBitmap::create(orientation, bitmap->size(), bitmap->format()));
+    for (int y = 0; y < bitmap->height(); ++y) {
+        for (int x = 0; x < bitmap->width(); ++x) {
+            auto pixel = bitmap->get_pixel(x, y);
+            oriented_bitmap.set_pixel(x, y, pixel.value());
+        }
+    }
+
+    return oriented_bitmap.bitmap();
 }
 
 // The APNG output buffer and its frames are BGRA8888 with unpremultiplied alpha. These helpers take the same steps as
@@ -335,135 +448,129 @@ static void clear_frame_pixels(Bitmap& output_buffer, IntRect rect)
         __builtin_memset(output_buffer.scanline_u8(y) + rect.left() * 4, 0, rect.width() * 4);
 }
 
-ErrorOr<size_t> PNGLoadingContext::read_frames(png_structp png_ptr, png_infop info_ptr)
+ErrorOr<NonnullRefPtr<Bitmap>> PNGLoadingContext::decode_frame(IntSize frame_size, bool shareable)
 {
-    // NB: Only a frame that is handed out as it was decoded needs to be shareable. Animation frames are composed into
-    //     the output buffer first.
-    enum class DecodedFrameUse : u8 {
-        Output,
-        Composition,
-    };
-    auto decode_frame = [&](IntSize frame_size, DecodedFrameUse use) -> ErrorOr<NonnullRefPtr<Bitmap>> {
-        // Allocate into the in_flight_bitmap member — so the bitmap survives a potential libpng longjmp out of
-        // png_read_image() below.
-        if (use == DecodedFrameUse::Output)
-            in_flight_bitmap = TRY(Bitmap::create_shareable_with_gpu_access(BitmapFormat::BGRA8888, AlphaType::Unpremultiplied, frame_size));
-        else
-            in_flight_bitmap = TRY(Bitmap::create(BitmapFormat::BGRA8888, AlphaType::Unpremultiplied, frame_size));
+    // Allocate into the member so the bitmap survives a potential libpng longjmp out of png_read_image().
+    if (shareable)
+        in_flight_bitmap = TRY(Bitmap::create_shareable_with_gpu_access(BitmapFormat::BGRA8888, AlphaType::Unpremultiplied, frame_size));
+    else
+        in_flight_bitmap = TRY(Bitmap::create(BitmapFormat::BGRA8888, AlphaType::Unpremultiplied, frame_size));
 
-        // A partial static frame keeps the pixels that libpng never wrote transparent, including between interlace passes.
-        if (!output_buffer)
-            __builtin_memset(in_flight_bitmap->begin(), 0, in_flight_bitmap->size_in_bytes());
+    TRY(row_pointers.try_resize_and_keep_capacity(frame_size.height()));
 
-        row_pointers.resize_and_keep_capacity(frame_size.height());
-        for (auto i = 0; i < frame_size.height(); ++i)
-            row_pointers[i] = in_flight_bitmap->scanline_u8(i);
+    // A partial static frame keeps pixels that libpng never wrote transparent, including between interlace passes.
+    if (!output_buffer)
+        __builtin_memset(in_flight_bitmap->begin(), 0, in_flight_bitmap->size_in_bytes());
 
-        png_read_image(png_ptr, row_pointers.data());
-        // Past the longjmp window; hand the bitmap to the caller, and clear the member.
-        return in_flight_bitmap.release_nonnull();
-    };
+    for (auto i = 0; i < frame_size.height(); ++i)
+        row_pointers[i] = in_flight_bitmap->scanline_u8(i);
 
-    if (png_get_acTL(png_ptr, info_ptr, &frame_count, &loop_count)) {
-        // acTL chunk present: This is an APNG.
-        png_set_acTL(png_ptr, info_ptr, frame_count, loop_count);
+    png_read_image(png_ptr, row_pointers.data());
+    row_pointers.clear();
+    return in_flight_bitmap.release_nonnull();
+}
 
-        // Conceptually, at the beginning of each play the output buffer must be completely initialized to a fully transparent black rectangle, with width and height dimensions from the `IHDR` chunk.
-        output_buffer = TRY(Bitmap::create(BitmapFormat::BGRA8888, AlphaType::Unpremultiplied, size));
-        size_t animation_frame_count = 0;
-
-        for (size_t frame_index = 0; frame_index < frame_count; ++frame_index) {
-            png_read_frame_head(png_ptr, info_ptr);
-            u32 width = 0;
-            u32 height = 0;
-            u32 x = 0;
-            u32 y = 0;
-            u16 delay_num = 0;
-            u16 delay_den = 0;
-            u8 dispose_op = PNG_DISPOSE_OP_NONE;
-            u8 blend_op = PNG_BLEND_OP_SOURCE;
-
-            auto duration_ms = [&]() -> int {
-                if (delay_num == 0)
-                    return 1;
-                u32 const denominator = delay_den != 0 ? static_cast<u32>(delay_den) : 100u;
-                auto unsigned_duration_ms = (delay_num * 1000) / denominator;
-                if (unsigned_duration_ms > INT_MAX)
-                    return INT_MAX;
-                return static_cast<int>(unsigned_duration_ms);
-            };
-
-            bool has_fcTL = png_get_valid(png_ptr, info_ptr, PNG_INFO_fcTL);
-            if (has_fcTL) {
-                png_get_next_frame_fcTL(png_ptr, info_ptr, &width, &height, &x, &y, &delay_num, &delay_den, &dispose_op, &blend_op);
-            } else {
-                width = png_get_image_width(png_ptr, info_ptr);
-                height = png_get_image_height(png_ptr, info_ptr);
-            }
-            auto frame_rect = IntRect { static_cast<int>(x), static_cast<int>(y), static_cast<int>(width), static_cast<int>(height) };
-
-            auto decoded_frame_bitmap = TRY(decode_frame({ width, height }, DecodedFrameUse::Composition));
-
-            if (!has_fcTL)
-                continue;
-
-            RefPtr<Bitmap> prev_output_buffer;
-            if (dispose_op == PNG_DISPOSE_OP_PREVIOUS) // Only actually clone if it's necessary
-                prev_output_buffer = TRY(output_buffer->clone());
-
-            switch (blend_op) {
-            case PNG_BLEND_OP_SOURCE:
-                // All color components of the frame, including alpha, overwrite the current contents of the frame's output buffer region.
-                copy_frame_pixels(*output_buffer, frame_rect.location(), *decoded_frame_bitmap, decoded_frame_bitmap->rect());
-                break;
-            case PNG_BLEND_OP_OVER:
-                // The frame should be composited onto the output buffer based on its alpha, using a simple OVER operation as described in the "Alpha Channel Processing" section of the PNG specification.
-                blend_frame_pixels(*output_buffer, frame_rect.location(), *decoded_frame_bitmap);
-                break;
-            default:
-                VERIFY_NOT_REACHED();
-            }
-
-            animation_frame_count++;
-            frame_descriptors.append({ TRY(output_buffer->to_bitmap_shareable_with_gpu_access()), duration_ms() });
-
-            switch (dispose_op) {
-            case PNG_DISPOSE_OP_NONE:
-                // No disposal is done on this frame before rendering the next; the contents of the output buffer are left as is.
-                break;
-            case PNG_DISPOSE_OP_BACKGROUND:
-                // The frame's region of the output buffer is to be cleared to fully transparent black before rendering the next frame.
-                clear_frame_pixels(*output_buffer, frame_rect);
-                break;
-            case PNG_DISPOSE_OP_PREVIOUS:
-                // The frame's region of the output buffer is to be reverted to the previous contents before rendering the next frame.
-                copy_frame_pixels(*output_buffer, frame_rect.location(), *prev_output_buffer, frame_rect);
-                break;
-            default:
-                VERIFY_NOT_REACHED();
-            }
-        }
-
-        frame_count = animation_frame_count;
-
-        // If we didn't find any valid animation frames with fcTL chunks, fall back to using the base IDAT data as a single frame.
-        if (frame_count == 0) {
-            auto frame_bitmap = TRY(decode_frame(size, DecodedFrameUse::Output));
-            frame_descriptors.append({ move(frame_bitmap), 0 });
-            frame_count = 1;
-        }
+ErrorOr<void> PNGLoadingContext::restart_animation_decoding()
+{
+    if (output_buffer) {
+        __builtin_memset(output_buffer->begin(), 0, output_buffer->size_in_bytes());
     } else {
-        // This is a single-frame PNG.
-        frame_count = 1;
-        loop_count = 0;
-
-        auto decoded_frame_bitmap = TRY(decode_frame(size, DecodedFrameUse::Output));
-        frame_descriptors.append({ move(decoded_frame_bitmap), 0 });
+        // At the beginning of each play, the compositing canvas is fully transparent black.
+        output_buffer = TRY(Bitmap::create(BitmapFormat::BGRA8888, AlphaType::Unpremultiplied, unoriented_size));
+        __builtin_memset(output_buffer->begin(), 0, output_buffer->size_in_bytes());
     }
 
-    // Clear the working state — so it doesn't outlive read_frames() on the success path.
-    clear_read_frames_working_state();
-    return frame_count;
+    image_frames_decoded = 0;
+    animation_frames_decoded = 0;
+    current_frame_dispose_op = PNG_DISPOSE_OP_NONE;
+    current_frame_rect = {};
+    return {};
+}
+
+ErrorOr<void> PNGLoadingContext::decode_next_animation_frame()
+{
+    if (animation_frames_decoded > 0) {
+        switch (current_frame_dispose_op) {
+        case PNG_DISPOSE_OP_NONE:
+            break;
+        case PNG_DISPOSE_OP_BACKGROUND:
+            clear_frame_pixels(*output_buffer, current_frame_rect);
+            break;
+        case PNG_DISPOSE_OP_PREVIOUS:
+            if (!saved_output_buffer)
+                return Error::from_string_literal("PNGImageDecoderPlugin: Missing restore-previous canvas");
+            copy_frame_pixels(*output_buffer, current_frame_rect.location(), *saved_output_buffer, current_frame_rect);
+            break;
+        default:
+            return Error::from_string_literal("PNGImageDecoderPlugin: Invalid APNG disposal operation");
+        }
+    }
+
+    // A valid APNG may have one default image that is not part of its animation.
+    size_t const maximum_image_frames = frame_count + 1;
+    while (image_frames_decoded < maximum_image_frames) {
+        png_read_frame_head(png_ptr, info_ptr);
+
+        u32 width = 0;
+        u32 height = 0;
+        u32 x = 0;
+        u32 y = 0;
+        u16 delay_num = 0;
+        u16 delay_den = 0;
+        u8 dispose_op = PNG_DISPOSE_OP_NONE;
+        u8 blend_op = PNG_BLEND_OP_SOURCE;
+
+        bool const has_fcTL = png_get_valid(png_ptr, info_ptr, PNG_INFO_fcTL);
+        if (has_fcTL) {
+            png_get_next_frame_fcTL(png_ptr, info_ptr, &width, &height, &x, &y, &delay_num, &delay_den, &dispose_op, &blend_op);
+        } else {
+            width = png_get_image_width(png_ptr, info_ptr);
+            height = png_get_image_height(png_ptr, info_ptr);
+        }
+
+        auto decoded_frame_bitmap = TRY(decode_frame({ width, height }, false));
+        ++image_frames_decoded;
+
+        // The default image is decoded but does not affect an animation whose first fcTL follows IDAT.
+        if (!has_fcTL)
+            continue;
+
+        auto frame_rect = IntRect { static_cast<int>(x), static_cast<int>(y), static_cast<int>(width), static_cast<int>(height) };
+        if (dispose_op == PNG_DISPOSE_OP_PREVIOUS) {
+            if (!saved_output_buffer)
+                saved_output_buffer = TRY(output_buffer->clone());
+            else
+                __builtin_memcpy(saved_output_buffer->begin(), output_buffer->begin(), output_buffer->size_in_bytes());
+        }
+
+        switch (blend_op) {
+        case PNG_BLEND_OP_SOURCE:
+            copy_frame_pixels(*output_buffer, frame_rect.location(), *decoded_frame_bitmap, decoded_frame_bitmap->rect());
+            break;
+        case PNG_BLEND_OP_OVER:
+            blend_frame_pixels(*output_buffer, frame_rect.location(), *decoded_frame_bitmap);
+            break;
+        default:
+            return Error::from_string_literal("PNGImageDecoderPlugin: Invalid APNG blend operation");
+        }
+
+        current_frame_dispose_op = dispose_op;
+        current_frame_rect = frame_rect;
+        ++animation_frames_decoded;
+        return {};
+    }
+
+    return Error::from_string_literal("PNGImageDecoderPlugin: Missing APNG frame data");
+}
+
+ErrorOr<ImageFrameDescriptor> PNGLoadingContext::fallback_frame()
+{
+    auto bitmap = TRY(Bitmap::create_shareable_with_gpu_access(BitmapFormat::BGRA8888, AlphaType::Premultiplied, size));
+    static_frame = move(bitmap);
+    is_apng = false;
+    frame_count = 1;
+    frame_durations.clear();
+    return ImageFrameDescriptor { NonnullRefPtr { *static_frame }, 0 };
 }
 
 PNGImageDecoderPlugin::~PNGImageDecoderPlugin() = default;
