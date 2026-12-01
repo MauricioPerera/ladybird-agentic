@@ -1021,6 +1021,27 @@ TEST_CASE(test_apng_idat_not_affecting_next_frame)
     EXPECT_EQ(frame.image->size(), Gfx::IntSize(100, 100));
 }
 
+TEST_CASE(test_apng_seeking_preserves_previously_returned_frames)
+{
+    auto file = TRY_OR_FAIL(Core::MappedFile::map(TEST_INPUT("png/apng-seek.png"sv)));
+    auto decoder = TRY_OR_FAIL(Gfx::PNGImageDecoderPlugin::create(file->bytes()));
+    EXPECT_EQ(decoder->frame_count(), 3u);
+    EXPECT_EQ(decoder->loop_count(), 2u);
+    EXPECT_EQ(decoder->frame_duration(0), 50);
+    EXPECT_EQ(decoder->frame_duration(1), 125);
+    EXPECT_EQ(decoder->frame_duration(2), 200);
+
+    auto last = TRY_OR_FAIL(decoder->frame(2));
+    EXPECT_EQ(last.image->get_pixel(1, 1), Gfx::Color(0, 0, 255));
+
+    auto first = TRY_OR_FAIL(decoder->frame(0));
+    EXPECT_EQ(first.image->get_pixel(1, 1), Gfx::Color(255, 0, 0));
+    auto middle = TRY_OR_FAIL(decoder->frame(1));
+    EXPECT_EQ(middle.image->get_pixel(1, 1), Gfx::Color(0, 255, 0));
+    EXPECT_EQ(first.image->get_pixel(1, 1), Gfx::Color(255, 0, 0));
+    EXPECT_EQ(last.image->get_pixel(1, 1), Gfx::Color(0, 0, 255));
+}
+
 TEST_CASE(test_exif)
 {
     auto file = TRY_OR_FAIL(Core::MappedFile::map(TEST_INPUT("png/exif.png"sv)));
