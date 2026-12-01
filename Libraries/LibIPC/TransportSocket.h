@@ -191,7 +191,7 @@ private:
         Yes,
     };
     [[nodiscard]] MoreToRead read_incoming_messages();
-    void parse_unprocessed_messages(Vector<NonnullOwnPtr<Message>>&);
+    void parse_unprocessed_messages(Vector<NonnullOwnPtr<Message>>&, size_t incoming_payload_budget);
     void notify_read_available();
     void notify_incoming_message_observer(ReadonlyBytes);
     bool incoming_is_behind_socket() const;
