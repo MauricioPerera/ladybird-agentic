@@ -1217,7 +1217,7 @@ private:
         bool sensitive_source { false };
     };
     bool is_mcp_artifact_quarantined(MCPTabArtifact const&) const;
-    void call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, bool confirm_consequential, bool require_read_only, MCP::OnToolCallComplete);
+    void call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, MCP::OnToolCallComplete);
     String const& webmcp_shim_token() const;
     String build_mcp_webmcp_shim_js() const;
     Vector<MCPTabArtifact> m_mcp_tab_artifacts;
