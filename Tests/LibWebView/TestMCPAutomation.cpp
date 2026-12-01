@@ -35,6 +35,7 @@
 #include <LibWebView/Utilities.h>
 #include <LibWebView/Vault/VaultStore.h>
 #include <LibWebView/Vault/VaultTypes.h>
+#include <LibWebView/ViewImplementation.h>
 
 namespace {
 
@@ -3069,6 +3070,23 @@ TEST_CASE(mcp_ssrf_private_network_policy)
     WebView::MCPSecurityPolicy explicit_policy;
     explicit_policy.allowed_domains.append("*.example"_string);
     EXPECT(WebView::mcp_url_may_access_private_network(public_url, explicit_policy));
+}
+
+TEST_CASE(mcp_artifact_preview_url_allowlist)
+{
+    auto preview_url = URL::Parser::basic_parse("http://127.0.0.1:45000/preview/0123456789abcdef"sv).value();
+    auto same_resource_fragment = URL::Parser::basic_parse("http://127.0.0.1:45000/preview/0123456789abcdef#section"sv).value();
+    auto different_token = URL::Parser::basic_parse("http://127.0.0.1:45000/preview/fedcba9876543210"sv).value();
+    auto query_variant = URL::Parser::basic_parse("http://127.0.0.1:45000/preview/0123456789abcdef?data=secret"sv).value();
+    auto loopback_alias = URL::Parser::basic_parse("http://localhost:45000/preview/0123456789abcdef"sv).value();
+    auto external_url = URL::Parser::basic_parse("https://attacker.example/?data=secret"sv).value();
+
+    EXPECT(WebView::ViewImplementation::mcp_artifact_preview_url_matches(preview_url, preview_url));
+    EXPECT(WebView::ViewImplementation::mcp_artifact_preview_url_matches(preview_url, same_resource_fragment));
+    EXPECT(!WebView::ViewImplementation::mcp_artifact_preview_url_matches(preview_url, different_token));
+    EXPECT(!WebView::ViewImplementation::mcp_artifact_preview_url_matches(preview_url, query_variant));
+    EXPECT(!WebView::ViewImplementation::mcp_artifact_preview_url_matches(preview_url, loopback_alias));
+    EXPECT(!WebView::ViewImplementation::mcp_artifact_preview_url_matches(preview_url, external_url));
 }
 
 TEST_CASE(settings_user_agent_preset_roundtrip)

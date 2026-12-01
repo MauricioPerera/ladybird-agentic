@@ -190,6 +190,14 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
     auto user_involvement = navigation.user_involvement;
     auto const& navigation_id = navigation.navigation_id;
 
+    if (auto view = traversable.view(); view.has_value()
+        && view->mcp_artifact_preview_url().has_value()
+        && !view->mcp_artifact_preview_allows(url)) {
+        if (auto* webdriver_bidi = WebDriverBiDi::the())
+            webdriver_bidi->navigation_failed(*this, { .id = navigation_id, .status = WebDriverBiDi::NavigationStatusType::Canceled, .url = url });
+        return;
+    }
+
     if (Application::is_initialized() && Application::the().is_offline_app_mode_navigation_blocked(active_document_url(), navigation.initiator_origin_snapshot, url)) {
         if (auto* webdriver_bidi = WebDriverBiDi::the())
             webdriver_bidi->navigation_failed(*this, { .id = navigation_id, .status = WebDriverBiDi::NavigationStatusType::Canceled, .url = url });

@@ -3481,6 +3481,9 @@ void WebContentPage::did_request_delete_all_cookies(u64 request_id, URL::URL url
 
 Messages::WebContentClient::DidRequestNewWebViewResponse WebContentPage::did_request_new_web_view(Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints, Web::HTML::CrossProcessId current_navigable_id, Utf16String name, bool no_opener, Optional<URL::URL> current_document_base_url)
 {
+    if (view().mcp_artifact_preview_url().has_value())
+        return { {}, {}, {}, {}, {}, {}, {}, Web::HTML::VisibilityState::Hidden, {} };
+
     // The requesting navigable is one the requesting page hosts. A request naming one it does not is refused before the
     // chrome is asked for a view, so nothing is created for a traversable that never will be.
     auto current_navigable = hosted_navigable(current_navigable_id);

@@ -257,11 +257,15 @@ public:
     bool is_mcp_access_allowed() const { return m_is_private == IsPrivate::No && m_mcp_access_mode != MCPAccessMode::Blocked; }
     MCPAccessMode mcp_access_mode() const { return m_is_private == IsPrivate::Yes ? MCPAccessMode::Blocked : m_mcp_access_mode; }
     Optional<URL::Origin> const& mcp_pinned_origin() const { return m_mcp_pinned_origin; }
+    Optional<URL::URL> const& mcp_artifact_preview_url() const { return m_mcp_artifact_preview_url; }
+    static bool mcp_artifact_preview_url_matches(URL::URL const& preview_url, URL::URL const& target_url);
+    bool mcp_artifact_preview_allows(URL::URL const& url) const;
     Optional<MCPCapabilitySet> const& mcp_capability_ceiling() const { return m_mcp_capability_ceiling; }
     void set_mcp_access_allowed(bool);
     void set_mcp_access_mode(MCPAccessMode);
     void set_mcp_capability_ceiling(Optional<MCPCapabilitySet> ceiling) { m_mcp_capability_ceiling = ceiling; }
     void set_mcp_pinned_origin(Optional<URL::Origin> origin) { m_mcp_pinned_origin = move(origin); }
+    void set_mcp_artifact_preview_url(URL::URL url) { m_mcp_artifact_preview_url = move(url); }
     void set_current_tab_of_window(bool current_tab_of_window);
     // When the user last stopped seeing the view, if they don't see it now.
     Optional<MonotonicTime> hidden_since() const { return m_hidden_since; }
@@ -1408,6 +1412,7 @@ protected:
     bool m_pinned { false };
     MCPAccessMode m_mcp_access_mode { MCPAccessMode::Blocked };
     Optional<URL::Origin> m_mcp_pinned_origin;
+    Optional<URL::URL> m_mcp_artifact_preview_url;
     Optional<MCPCapabilitySet> m_mcp_capability_ceiling;
     // NB: The current tab of a minimized window is hidden, but the user sees it again as soon as they bring the window
     //     back.

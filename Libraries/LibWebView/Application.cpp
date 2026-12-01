@@ -3435,6 +3435,10 @@ void Application::configure_request_server_control_client(Requests::RequestContr
             if (!page || &client.session() != session.ptr())
                 return IterationDecision::Continue;
             auto& view = page->view();
+            if (view.mcp_artifact_preview_url().has_value()) {
+                originating_view = view;
+                return IterationDecision::Break;
+            }
             if (!view.is_mcp_access_allowed() || !mcp_container_is_allowed_by_policy(view.container_id(), policy))
                 return IterationDecision::Continue;
             originating_view = view;
@@ -3464,7 +3468,13 @@ void Application::configure_request_server_control_client(Requests::RequestContr
         if (!originating_view.has_value())
             return decision;
 
-        if (the().is_mcp_artifact_preview_url(url) || mcp_url_may_access_private_network(url, policy))
+        if (originating_view->mcp_artifact_preview_url().has_value()) {
+            decision.is_restricted = true;
+            decision.is_allowed = originating_view->mcp_artifact_preview_allows(url);
+            return decision;
+        }
+
+        if (mcp_url_may_access_private_network(url, policy))
             return decision;
 
         decision.is_restricted = true;
@@ -15694,6 +15704,7 @@ void Application::open_artifact_preview(String artifact_id, bool activate, bool 
     }
 
     view->set_mcp_access_mode(MCPAccessMode::ReadOnly);
+    view->set_mcp_artifact_preview_url(*parsed_url);
     if (!parsed_url->origin().is_opaque())
         view->set_mcp_pinned_origin(parsed_url->origin());
 
