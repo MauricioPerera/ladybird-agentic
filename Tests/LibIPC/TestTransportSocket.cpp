@@ -644,6 +644,39 @@ TEST_CASE(shared_memory_smaller_than_its_payload_disconnects_the_peer)
     EXPECT(reader_disconnects_after_receiving({ &header, sizeof(header) }, { shared_memory }));
 }
 
+TEST_CASE(shared_memory_payload_larger_than_the_message_limit_disconnects_the_peer)
+{
+    auto shared_memory = MUST(Core::System::anon_create(IPC::MAX_MESSAGE_PAYLOAD_SIZE + 1, O_CLOEXEC));
+    ScopeGuard close_shared_memory = [&] { MUST(Core::System::close(shared_memory)); };
+    IPC::SocketMessageHeader header {
+        .type = IPC::SocketMessageHeader::Type::SharedMemoryPayload,
+        .payload_size = IPC::MAX_MESSAGE_PAYLOAD_SIZE + 1,
+        .fd_count = 1,
+    };
+    EXPECT(reader_disconnects_after_receiving({ &header, sizeof(header) }, { shared_memory }));
+}
+
+TEST_CASE(shared_memory_payload_exceeding_the_incoming_budget_disconnects_the_peer)
+{
+    auto shared_memory = MUST(Core::System::anon_create(IPC::MAX_MESSAGE_PAYLOAD_SIZE, O_CLOEXEC));
+    ScopeGuard close_shared_memory = [&] { MUST(Core::System::close(shared_memory)); };
+    IPC::SocketMessageHeader inline_header {
+        .type = IPC::SocketMessageHeader::Type::Payload,
+        .payload_size = 1,
+        .fd_count = 0,
+    };
+    IPC::SocketMessageHeader shared_memory_header {
+        .type = IPC::SocketMessageHeader::Type::SharedMemoryPayload,
+        .payload_size = IPC::MAX_MESSAGE_PAYLOAD_SIZE,
+        .fd_count = 1,
+    };
+    ByteBuffer frames;
+    frames.append(&inline_header, sizeof(inline_header));
+    frames.append(static_cast<u8>('A'));
+    frames.append(&shared_memory_header, sizeof(shared_memory_header));
+    EXPECT(reader_disconnects_after_receiving(frames, { shared_memory }));
+}
+
 // The IO thread reads a bounded amount per round. A backlog larger than that must still arrive in full and in order,
 // including the part that is left for the drain that runs once the peer has hung up.
 TEST_CASE(a_backlog_larger_than_one_read_round_is_delivered_after_peer_hangup)

@@ -56,6 +56,10 @@ impl IncomingQueue {
         self.changed.notify_all();
     }
 
+    pub fn queued_payload_bytes(&self) -> usize {
+        self.lock().messages.iter().map(|message| message.bytes().len()).sum()
+    }
+
     pub fn mark_peer_eof(&self) {
         self.lock().peer_eof = true;
         self.changed.notify_all();

@@ -47,8 +47,8 @@ pub mod wire;
 /// The most attachments a message may carry, as `IPC::MAX_MESSAGE_FD_COUNT`.
 pub const MAX_MESSAGE_ATTACHMENT_COUNT: usize = 16000;
 
-/// The largest payload a socket frame or Mach descriptor can represent.
-pub const MAX_MESSAGE_PAYLOAD_SIZE: usize = u32::MAX as usize;
+/// The largest IPC payload LibIPC sends or copies into receiver-owned memory.
+pub const MAX_MESSAGE_PAYLOAD_SIZE: usize = 128 * 1024 * 1024;
 
 fn validate_message_size(payload_size: usize, attachment_count: usize) -> std::io::Result<()> {
     if payload_size > MAX_MESSAGE_PAYLOAD_SIZE || attachment_count > MAX_MESSAGE_ATTACHMENT_COUNT {

@@ -566,6 +566,11 @@ TransportWindows::ShouldShutdown TransportWindows::read_and_parse_messages(Funct
             break;
         }
         bool payload_is_in_shared_memory = header.payload_location == MessageHeader::PayloadLocation::SharedMemory;
+        if (header.payload_size > MAX_MESSAGE_PAYLOAD_SIZE) {
+            dbgln("TransportWindows: Rejecting message with payload_size {} exceeding limit {}", header.payload_size, MAX_MESSAGE_PAYLOAD_SIZE);
+            should_shutdown = ShouldShutdown::Yes;
+            break;
+        }
         if (!payload_is_in_shared_memory && header.payload_size > MAX_INLINE_PAYLOAD_SIZE) {
             dbgln("TransportWindows: Rejecting message with payload_size {} exceeding limit {}", header.payload_size, MAX_INLINE_PAYLOAD_SIZE);
             should_shutdown = ShouldShutdown::Yes;

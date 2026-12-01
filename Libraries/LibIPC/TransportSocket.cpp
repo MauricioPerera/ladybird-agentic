@@ -660,6 +660,9 @@ static ErrorOr<Vector<u8>> copy_payload_from_shared_memory(int fd, size_t size)
 
 ErrorOr<void> TransportSocket::post_message(MessageDataType bytes_to_write, Vector<Attachment>& attachments)
 {
+    VERIFY(bytes_to_write.size() <= MAX_MESSAGE_PAYLOAD_SIZE);
+    VERIFY(attachments.size() <= MAX_MESSAGE_FD_COUNT);
+
     SocketMessageHeader header {
         .type = SocketMessageHeader::Type::Payload,
         .payload_size = static_cast<u32>(bytes_to_write.size()),
@@ -756,8 +759,13 @@ TransportSocket::TransferState TransportSocket::transfer_data(ReadonlyBytes& byt
 }
 
 // Moves every complete message at the front of the unprocessed bytes, along with its descriptors, into the batch.
-void TransportSocket::parse_unprocessed_messages(Vector<NonnullOwnPtr<Message>>& batch)
+void TransportSocket::parse_unprocessed_messages(Vector<NonnullOwnPtr<Message>>& batch, size_t incoming_payload_budget)
 {
+    for (auto const& message : batch) {
+        VERIFY(message->bytes.bytes().size() <= incoming_payload_budget);
+        incoming_payload_budget -= message->bytes.bytes().size();
+    }
+
     size_t index = 0;
     while (index + sizeof(SocketMessageHeader) <= m_unprocessed_bytes.size()) {
         SocketMessageHeader header;
@@ -772,8 +780,18 @@ void TransportSocket::parse_unprocessed_messages(Vector<NonnullOwnPtr<Message>>&
             }
         } else if (header.type == SocketMessageHeader::Type::Payload || header.type == SocketMessageHeader::Type::SharedMemoryPayload) {
             bool payload_is_in_shared_memory = header.type == SocketMessageHeader::Type::SharedMemoryPayload;
+            if (header.payload_size > MAX_MESSAGE_PAYLOAD_SIZE) {
+                dbgln("TransportSocket: Rejecting message with payload_size {} exceeding limit {}", header.payload_size, MAX_MESSAGE_PAYLOAD_SIZE);
+                m_peer_eof = true;
+                break;
+            }
             if (!payload_is_in_shared_memory && header.payload_size > MAX_INLINE_PAYLOAD_SIZE) {
                 dbgln("TransportSocket: Rejecting message with payload_size {} exceeding limit {}", header.payload_size, MAX_INLINE_PAYLOAD_SIZE);
+                m_peer_eof = true;
+                break;
+            }
+            if (header.payload_size > incoming_payload_budget) {
+                dbgln("TransportSocket: Rejecting message with payload_size {} exceeding the remaining incoming payload budget {}", header.payload_size, incoming_payload_budget);
                 m_peer_eof = true;
                 break;
             }
@@ -817,6 +835,7 @@ void TransportSocket::parse_unprocessed_messages(Vector<NonnullOwnPtr<Message>>&
             }
             message->bytes = ReceivedMessageBytes::from_vector(move(payload_bytes));
             batch.append(move(message));
+            incoming_payload_budget -= header.payload_size;
         } else {
             dbgln("TransportSocket: Unknown message header type {}", static_cast<u8>(header.type));
             m_peer_eof = true;
@@ -919,7 +938,20 @@ TransportSocket::MoreToRead TransportSocket::read_incoming_messages()
 
         // NB: Parse after every read, so the unprocessed limits only ever count messages that are still incomplete. A
         //     peer that writes faster than we read would otherwise run into them with perfectly valid traffic.
-        parse_unprocessed_messages(batch);
+        // Complete messages already waiting for their consumer and this batch share one materialized-payload budget.
+        size_t incoming_payload_budget = MAX_MESSAGE_PAYLOAD_SIZE;
+        {
+            MutexLocker locker(m_incoming_mutex);
+            for (auto const& message : m_incoming_messages) {
+                auto payload_size = message->bytes.bytes().size();
+                if (payload_size > incoming_payload_budget) {
+                    incoming_payload_budget = 0;
+                    break;
+                }
+                incoming_payload_budget -= payload_size;
+            }
+        }
+        parse_unprocessed_messages(batch, incoming_payload_budget);
         if (m_peer_eof)
             break;
     }
