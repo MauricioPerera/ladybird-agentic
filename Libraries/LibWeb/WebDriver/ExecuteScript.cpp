@@ -198,7 +198,7 @@ GC::Ref<GC::Timer> execute_async_script(HTML::BrowsingContext const& browsing_co
         if (expected_document_id.has_value()) {
             auto* current_document = browsing_context.active_document();
             if (!current_document || current_document->id() != *expected_document_id) {
-                WebIDL::reject_promise(promise, JS::PrimitiveString::create(realm.vm(), "WebMCP document changed before execution"_utf16));
+                WebIDL::reject_promise(promise, JS::PrimitiveString::create(realm.vm(), "Expected document changed before execution"_utf16));
                 return;
             }
         }

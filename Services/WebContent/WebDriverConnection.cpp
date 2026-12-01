@@ -241,6 +241,7 @@ void WebDriverConnection::driver_execution_complete(Web::WebDriver::Response res
     m_pending_window_rect_requests.clear();
 
     auto command_id = m_current_command_id.release_value();
+    m_expected_document_id.clear();
     m_page_client->webdriver_command_complete(command_id, move(response));
 }
 
@@ -264,6 +265,24 @@ void WebDriverConnection::run_command(u64 command_id, Optional<Web::HTML::CrossP
         driver_execution_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::Timeout, "Command superseded by a newer request"sv));
     }
     m_current_command_id = command_id;
+    m_expected_document_id.clear();
+
+    if (payload.is_object()) {
+        if (auto document_id_value = payload.as_object().get("expected_document_id"sv); document_id_value.has_value()) {
+            if (!document_id_value->is_object()) {
+                driver_execution_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Invalid expected document ID"sv));
+                return;
+            }
+            auto const& document_id = document_id_value->as_object();
+            auto namespace_id = document_id.get_u64("namespace_id"sv);
+            auto local_id = document_id.get_u64("local_id"sv);
+            if (!namespace_id.has_value() || !local_id.has_value()) {
+                driver_execution_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Invalid expected document ID"sv));
+                return;
+            }
+            m_expected_document_id = Web::HTML::CrossProcessId { *namespace_id, *local_id };
+        }
+    }
 
     auto& page = m_page_client->page();
     GC::Ptr<Web::HTML::Navigable> navigable = navigable_id.has_value() ? page.navigable_with_id(*navigable_id) : GC::Ptr { page.top_level_traversable() };
@@ -281,6 +300,10 @@ void WebDriverConnection::run_command(u64 command_id, Optional<Web::HTML::CrossP
         }
 
         driver_execution_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, "Window not found"sv));
+        return;
+    }
+    if (auto result = ensure_expected_document_is_current(); result.is_error()) {
+        driver_execution_complete(result.release_error());
         return;
     }
 
@@ -2106,24 +2129,12 @@ Web::WebDriver::Response WebDriverConnection::get_source()
     return JsonValue {};
 }
 
-static ErrorOr<Optional<Web::HTML::CrossProcessId>, Web::WebDriver::Error> expected_document_id_from_payload(JsonObject const& payload)
-{
-    auto document_id = payload.get_object("expected_document_id"sv);
-    if (!document_id.has_value())
-        return Optional<Web::HTML::CrossProcessId> {};
-    auto namespace_id = document_id->get_u64("namespace_id"sv);
-    auto local_id = document_id->get_u64("local_id"sv);
-    if (!namespace_id.has_value() || !local_id.has_value())
-        return Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Invalid expected document ID"sv);
-    return Optional<Web::HTML::CrossProcessId> { Web::HTML::CrossProcessId { *namespace_id, *local_id } };
-}
-
 // 13.2.1 Execute Script, https://w3c.github.io/webdriver/#dfn-execute-script
 Web::WebDriver::Response WebDriverConnection::execute_script(JsonValue payload)
 {
     // 1. Let body and arguments be the result of trying to extract the script arguments from a request with argument parameters.
     auto [body, arguments] = TRY(extract_the_script_arguments_from_a_request(payload));
-    auto expected_document_id = TRY(expected_document_id_from_payload(payload.as_object()));
+    auto expected_document_id = m_expected_document_id;
 
     // 2. If the current browsing context is no longer open, return error with error code no such window.
     TRY(ensure_current_browsing_context_is_open());
@@ -2155,8 +2166,7 @@ Web::WebDriver::Response WebDriverConnection::execute_async_script(JsonValue pay
 {
     // 1. Let body and arguments by the result of trying to extract the script arguments from a request with argument parameters.
     auto [body, arguments] = TRY(extract_the_script_arguments_from_a_request(payload));
-
-    auto expected_document_id = TRY(expected_document_id_from_payload(payload.as_object()));
+    auto expected_document_id = m_expected_document_id;
 
     // 2. If the current browsing context is no longer open, return error with error code no such window.
     TRY(ensure_current_browsing_context_is_open());
@@ -2623,22 +2633,35 @@ Web::WebDriver::Response WebDriverConnection::take_screenshot()
     handle_any_user_prompts(GC::create_function(GC::Heap::the(), GC::captures(make_weak_ptr()), [](auto& connection) {
         if (!connection)
             return;
+        auto expected_document_id = connection->m_expected_document_id;
         auto* document = connection->current_top_level_browsing_context()->active_document();
         auto window = document->window();
 
         // 2. When the user agent is next to run the animation frame callbacks:
-        (void)window->animation_frame_callback_driver().add(GC::create_function(GC::Heap::the(), GC::captures(connection, document), [](auto& connection, auto& document, double) {
+        (void)window->animation_frame_callback_driver().add(GC::create_function(GC::Heap::the(), GC::captures(connection, document, expected_document_id), [](auto& connection, auto& document, auto& expected_document_id, double) {
             if (!connection)
                 return;
+            auto current_context = connection->current_top_level_browsing_context();
+            auto* current_document = current_context ? current_context->active_document() : nullptr;
+            if (expected_document_id.has_value() && (!current_document || current_document->id() != *expected_document_id)) {
+                connection->driver_execution_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Expected document changed before screenshot capture"sv));
+                return;
+            }
             // a. Let root rect be session's current top-level browsing context's document element's rectangle.
             auto root_rect = connection->calculate_absolute_rect_of_element(*document->document_element());
 
             // b. Let screenshot result be the result of trying to call draw a bounding box from the framebuffer, given root rect as an argument.
-            Web::WebDriver::draw_bounding_box_from_the_framebuffer(*connection->current_top_level_browsing_context(), *document->document_element(), root_rect, [connection](auto canvas_or_error) mutable {
+            Web::WebDriver::draw_bounding_box_from_the_framebuffer(*current_context, *document->document_element(), root_rect, [connection, expected_document_id](auto canvas_or_error) mutable {
                 if (!connection)
                     return;
                 if (canvas_or_error.is_error()) {
                     connection->driver_execution_complete(canvas_or_error.release_error());
+                    return;
+                }
+                auto current_context = connection->current_top_level_browsing_context();
+                auto* current_document = current_context ? current_context->active_document() : nullptr;
+                if (expected_document_id.has_value() && (!current_document || current_document->id() != *expected_document_id)) {
+                    connection->driver_execution_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Expected document changed during screenshot capture"sv));
                     return;
                 }
 
@@ -2757,6 +2780,20 @@ ErrorOr<void, Web::WebDriver::Error> WebDriverConnection::ensure_current_top_lev
     return Web::WebDriver::ensure_browsing_context_is_open(current_top_level_browsing_context());
 }
 
+ErrorOr<void, Web::WebDriver::Error> WebDriverConnection::ensure_expected_document_is_current()
+{
+    if (!m_expected_document_id.has_value())
+        return {};
+    if (!m_current_browsing_context) {
+        return Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, "Window not found"sv);
+    }
+    auto* document = m_current_browsing_context->active_document();
+    if (!document || document->id() != *m_expected_document_id) {
+        return Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Expected document changed before command execution"sv);
+    }
+    return {};
+}
+
 // https://w3c.github.io/webdriver/#dfn-handle-any-user-prompts
 void WebDriverConnection::handle_any_user_prompts(GC::Ref<GC::Function<void()>> on_dialog_closed)
 {
@@ -2766,6 +2803,10 @@ void WebDriverConnection::handle_any_user_prompts(GC::Ref<GC::Function<void()>> 
                 return;
             if (error.has_value()) {
                 connection->driver_execution_complete(error.release_value());
+                return;
+            }
+            if (auto result = connection->ensure_expected_document_is_current(); result.is_error()) {
+                connection->driver_execution_complete(result.release_error());
                 return;
             }
 

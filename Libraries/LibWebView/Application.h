@@ -86,6 +86,11 @@ struct PinchEvent;
 namespace WebView {
 
 enum class MCPAccessMode : u8;
+enum class AppServiceAutomationCapability : u8 {
+    Eval,
+    Flows,
+    FlowEval,
+};
 
 struct MCPAuditEntry {
     i64 timestamp_ms { 0 };
@@ -520,7 +525,8 @@ public:
     void traverse_mcp_history(u64 tab_id, int delta, String action_description, Function<void(Optional<String>)> on_complete);
     void request_mcp_user_approval(u64 tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback);
     Optional<ViewImplementation&> open_automation_tab(Web::HTML::ActivateTab, bool require_mcp_permission = false) const;
-    void enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files = {});
+    Optional<String> app_service_automation_authorization_error(StringView service_id, AppServiceAutomationCapability, u64 view_id, Web::HTML::CrossProcessId expected_document_id, StringView expected_origin, StringView expected_container);
+    void enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files = {}, Optional<String> app_service_id = {}, Optional<Web::HTML::CrossProcessId> expected_document_id = {}, Optional<String> expected_origin = {}, Optional<String> expected_container = {}, Optional<AppServiceAutomationCapability> app_service_capability = {});
     u64 start_automation_navigation_wait(u64 view_id, u32 timeout_ms, bool require_mcp_permission, Function<void(ErrorOr<void>)> on_complete);
     void cancel_automation_navigation_wait(u64 wait_id);
     u64 start_automation_download_wait(Optional<u64> download_id, Optional<String> filename_contains, Optional<String> container_id, Optional<i64> since_ms, u32 timeout_ms, bool enforce_mcp_policy, MCP::OnToolCallComplete on_complete);
@@ -1041,6 +1047,11 @@ private:
         bool require_mcp_permission { true };
         Function<void(Web::WebDriver::Response)> on_complete;
         Vector<NonnullRefPtr<MCPUploadFile>> approved_files;
+        Optional<String> app_service_id;
+        Optional<Web::HTML::CrossProcessId> expected_document_id;
+        Optional<String> expected_origin;
+        Optional<String> expected_container;
+        Optional<AppServiceAutomationCapability> app_service_capability;
     };
     struct MCPViewQueue {
         AK_ALLOC_WITH_KMALLOC;
