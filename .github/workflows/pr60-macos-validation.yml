@@ -1,0 +1,65 @@
+name: PR 60 macOS H.264 regression
+
+on:
+  push:
+    branches:
+      - codex-validation/pr-60-macos
+
+permissions:
+  contents: read
+
+jobs:
+  video-toolbox:
+    if: github.repository == 'MauricioPerera/ladybird-agentic' && !github.event.repository.private
+    name: macOS H.264 and VideoToolbox
+    runs-on: xcode-27
+    timeout-minutes: 150
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      VCPKG_MAX_CONCURRENCY: '3'
+      EXPECTED_SOURCE_SHA: 27e35c94a457f661ef9f31628b7cef98db77ebf1
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify candidate source and native host
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/pr60-macos-validation.yml'
+          printf 'Candidate source: %s\n' "$EXPECTED_SOURCE_SHA"
+          sw_vers
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+
+      - name: Install native build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install autoconf autoconf-archive automake libtool nasm ninja pkgconf wasm-tools
+          rustup toolchain install
+
+      - name: Build the native media test binary
+        shell: bash
+        run: python3 Meta/ladybird.py build --jobs 3 TestLibMedia
+
+      - name: Check H.264 profile constraints and VideoToolbox decoding
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_binary=$(find "$GITHUB_WORKSPACE/Build" -type f -name TestLibMedia -print -quit)
+          test -n "$test_binary"
+          test -x "$test_binary"
+          cd "$GITHUB_WORKSPACE/Tests/LibMedia"
+          for test in \
+            h264_sequence_parameter_set_reads_its_profile_constraints_chroma_format_and_bit_depth \
+            decodes_h264_onto_surfaces_in_display_order \
+            h264_parameter_sets_can_arrive_separately_and_outlive_their_frames
+          do
+            "$test_binary" --list | grep -F "::$test"
+            "$test_binary" "$test" 2>&1 | tee "$RUNNER_TEMP/$test.log"
+            grep -F 'All 1 tests passed.' "$RUNNER_TEMP/$test.log"
+          done
