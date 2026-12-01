@@ -5,6 +5,7 @@
  */
 
 #include <AK/RefCounted.h>
+#include <LibCore/EventLoop.h>
 #include <LibGC/CellAllocator.h>
 #include <LibGC/Function.h>
 #include <LibJS/Runtime/NativeFunction.h>
@@ -78,6 +79,7 @@ struct ListenerCall : RefCounted<ListenerCall> {
 
 TEST_CASE(per_world_windowproxy_and_window_wrapper)
 {
+    Core::EventLoop event_loop;
     Web::Platform::FontPlugin font_plugin(false);
     Web::Platform::FontPlugin::install(font_plugin);
 
@@ -250,5 +252,6 @@ TEST_CASE(per_world_windowproxy_and_window_wrapper)
 
     extension_world->detach();
     document->destroy();
+    event_loop.pump(Core::EventLoop::WaitMode::PollForEvents);
     vm.pop_execution_context();
 }
