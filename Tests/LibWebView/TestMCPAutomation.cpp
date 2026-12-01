@@ -15,6 +15,7 @@
 #include <AK/StringBuilder.h>
 #include <LibCore/Directory.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/File.h>
 #include <LibCore/Socket.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/Timer.h>
@@ -2324,11 +2325,11 @@ TEST_CASE(mcp_upload_path_security_guards)
         (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed);
     };
 
-    auto write_dummy = [](ByteString const& path) {
+    auto write_dummy = [](ByteString const& path, StringView contents = "data"sv) {
         auto parent = LexicalPath::dirname(path);
         MUST(Core::Directory::create(parent, Core::Directory::CreateDirectories::Yes));
         auto file = MUST(Core::File::open(path, Core::File::OpenMode::Write));
-        MUST(file->write_until_depleted("data"sv));
+        MUST(file->write_until_depleted(contents.bytes()));
     };
 
     auto allowed_dir = LexicalPath::join(temp_dir, "allowed"sv).string();
@@ -2379,6 +2380,24 @@ TEST_CASE(mcp_upload_path_security_guards)
     EXPECT(WebView::resolve_and_validate_upload_path("photo.png"sv, OptionalNone {}).is_error());
     EXPECT(WebView::resolve_and_validate_upload_path("../outside.txt"sv, allowed_dir).is_error());
     EXPECT(WebView::resolve_and_validate_upload_path(outside_path, allowed_dir).is_error());
+    EXPECT(WebView::open_and_validate_mcp_upload_file(outside_path, allowed_dir).is_error());
+
+    auto approved_file = TRY_OR_FAIL(WebView::open_and_validate_mcp_upload_file(photo_path, allowed_dir));
+    auto approved_original_path = LexicalPath::join(allowed_dir, "approved-original.png"sv).string();
+    TRY_OR_FAIL(FileSystem::move_file(approved_original_path, photo_path));
+    write_dummy(photo_path, "replacement"sv);
+
+    auto approved_descriptor = TRY_OR_FAIL(approved_file->take_file());
+    auto approved_reader = TRY_OR_FAIL(Core::File::adopt_fd(approved_descriptor.take_fd(), Core::File::OpenMode::Read));
+    auto approved_contents = TRY_OR_FAIL(approved_reader->read_until_eof());
+    EXPECT_EQ(StringView { approved_contents }, "data"sv);
+    EXPECT(approved_file->take_file().is_error());
+
+    auto unchanged_file = TRY_OR_FAIL(WebView::open_and_validate_mcp_upload_file(photo_path, allowed_dir));
+    auto unchanged_descriptor = TRY_OR_FAIL(unchanged_file->take_file());
+    auto unchanged_reader = TRY_OR_FAIL(Core::File::adopt_fd(unchanged_descriptor.take_fd(), Core::File::OpenMode::Read));
+    auto unchanged_contents = TRY_OR_FAIL(unchanged_reader->read_until_eof());
+    EXPECT_EQ(StringView { unchanged_contents }, "replacement"sv);
 }
 
 TEST_CASE(mcp_skills_store_and_url_matching)

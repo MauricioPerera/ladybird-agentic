@@ -1765,11 +1765,24 @@ void WebContentPage::did_request_file(ByteString path, i32 request_id)
 void WebContentPage::did_request_file_for_webdriver(u64 command_id, ByteString path, i32 request_id)
 {
     auto view = traversable().view();
-    if (!view.has_value() || !view->is_running_webdriver_command_to_select_file(*this, command_id, path)) {
+    if (!view.has_value()) {
         async_handle_file_return(EACCES, {}, request_id);
         return;
     }
 
+    auto approved_file = view->take_file_for_webdriver_command(*this, command_id, path);
+    if (approved_file.is_error()) {
+        async_handle_file_return(EACCES, {}, request_id);
+        return;
+    }
+    auto maybe_file = approved_file.release_value();
+    if (maybe_file.has_value()) {
+        async_handle_file_return(0, maybe_file.release_value(), request_id);
+        return;
+    }
+
+    // External WebDriver commands represent the user's file choice as a path. Application-owned automation never
+    // reaches this fallback: it carries an optional set of pre-opened upload capabilities, even when that set is empty.
     auto file = open_local_file_the_user_chose(path);
     if (file.is_error())
         async_handle_file_return(file.error().code(), {}, request_id);

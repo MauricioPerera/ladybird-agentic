@@ -854,19 +854,22 @@ void FlowRunner::run_next_step(String const& run_id)
         }
         auto upload_root = m_application.effective_upload_directory();
         Vector<String> validated_paths;
+        Vector<NonnullRefPtr<MCPUploadFile>> approved_files;
         validated_paths.ensure_capacity(step.paths.size());
+        approved_files.ensure_capacity(step.paths.size());
         for (auto const& raw_path : step.paths) {
             if (uses_tainted_var(raw_path, run.tainted_runtime_vars)) {
                 fail_run(run_id, "Refusing to interpolate untrusted page-extracted variable into upload_file path"_string);
                 return;
             }
             auto interpolated = interpolate_flow_variables(raw_path, run.runtime_vars);
-            auto validated = resolve_and_validate_upload_path(interpolated, upload_root);
-            if (validated.is_error()) {
-                fail_run(run_id, MUST(String::formatted("{}: {}", validated.error(), interpolated)));
+            auto approved_file = open_and_validate_mcp_upload_file(interpolated, upload_root);
+            if (approved_file.is_error()) {
+                fail_run(run_id, MUST(String::formatted("{}: {}", approved_file.error(), interpolated)));
                 return;
             }
-            validated_paths.unchecked_append(String::from_utf8_without_validation(validated.value().bytes()));
+            validated_paths.unchecked_append(String::from_utf8_without_validation(approved_file.value()->canonical_path().bytes()));
+            approved_files.unchecked_append(approved_file.release_value());
         }
         auto locator_or_err = interpolate_locator(*step.locator, run.runtime_vars);
         if (locator_or_err.is_error()) {
@@ -893,7 +896,7 @@ void FlowRunner::run_next_step(String const& run_id)
             auto details = MUST(String::formatted("Tab ID: {}\nURL: {}\nFiles:\n{}", run.tab_id, view->url().to_string(), MUST(String::join('\n', validated_paths))));
             auto expected_origin = view->url().origin().is_opaque() ? String {} : view->url().origin().serialize();
             auto tab_id = run.tab_id;
-            m_application.request_mcp_user_approval(tab_id, "upload_file"_string, move(summary), move(details), [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id, expected_origin = move(expected_origin), script = move(script), validated_paths = move(validated_paths), timeout_ms](bool approved) mutable {
+            m_application.request_mcp_user_approval(tab_id, "upload_file"_string, move(summary), move(details), [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id, expected_origin = move(expected_origin), script = move(script), validated_paths = move(validated_paths), approved_files = move(approved_files), timeout_ms](bool approved) mutable {
                 if (!weak_self)
                     return;
                 auto active = weak_self->m_active_runs.get(run_id);
@@ -924,11 +927,11 @@ void FlowRunner::run_next_step(String const& run_id)
                     weak_self->fail_run(run_id, "Tab origin changed during flow file upload approval prompt (aborting for safety)"_string);
                     return;
                 }
-                weak_self->execute_upload_step_attempt(run_id, idx, move(script), move(validated_paths), timeout_ms);
+                weak_self->execute_upload_step_attempt(run_id, idx, move(script), move(validated_paths), move(approved_files), timeout_ms);
             });
             return;
         }
-        execute_upload_step_attempt(run_id, idx, move(script), move(validated_paths), timeout_ms);
+        execute_upload_step_attempt(run_id, idx, move(script), move(validated_paths), move(approved_files), timeout_ms);
         return;
     }
 
@@ -1297,7 +1300,7 @@ void FlowRunner::run_mcp_egress_gated_action(String const& run_id, size_t step_i
     });
 }
 
-void FlowRunner::execute_upload_step_attempt(String const& run_id, size_t step_index, String script, Vector<String> validated_paths, u32 timeout_ms)
+void FlowRunner::execute_upload_step_attempt(String const& run_id, size_t step_index, String script, Vector<String> validated_paths, Vector<NonnullRefPtr<MCPUploadFile>> approved_files, u32 timeout_ms)
 {
     auto entry = m_active_runs.get(run_id);
     if (!entry.has_value())
@@ -1310,7 +1313,7 @@ void FlowRunner::execute_upload_step_attempt(String const& run_id, size_t step_i
     payload.set("script"sv, script);
     payload.set("args"sv, JsonArray {});
 
-    m_application.enqueue_automation_webdriver_command(run.tab_id, "execute_script"_string, move(payload), {}, run.require_mcp_permission, [weak_self = make_weak_ptr<FlowRunner>(), run_id, step_index, script = move(script), validated_paths = move(validated_paths), timeout_ms](Web::WebDriver::Response response) mutable {
+    m_application.enqueue_automation_webdriver_command(run.tab_id, "execute_script"_string, move(payload), {}, run.require_mcp_permission, [weak_self = make_weak_ptr<FlowRunner>(), run_id, step_index, script = move(script), validated_paths = move(validated_paths), approved_files = move(approved_files), timeout_ms](Web::WebDriver::Response response) mutable {
         if (!weak_self)
             return;
         auto active = weak_self->m_active_runs.get(run_id);
@@ -1370,7 +1373,7 @@ void FlowRunner::execute_upload_step_attempt(String const& run_id, size_t step_i
                 output.set("file_count"sv, static_cast<u64>(file_count));
                 output.set("paths"sv, move(paths_array));
                 weak_self->complete_current_step(run_id, step_index, JsonValue { move(output) });
-            });
+            }, move(approved_files));
             return;
         }
 
@@ -1382,9 +1385,9 @@ void FlowRunner::execute_upload_step_attempt(String const& run_id, size_t step_i
             return;
         }
 
-        run.step_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(step_poll_interval_ms), [weak_self, run_id, step_index, script = move(script), validated_paths = move(validated_paths), timeout_ms]() mutable {
+        run.step_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(step_poll_interval_ms), [weak_self, run_id, step_index, script = move(script), validated_paths = move(validated_paths), approved_files = move(approved_files), timeout_ms]() mutable {
             if (weak_self)
-                weak_self->execute_upload_step_attempt(run_id, step_index, move(script), move(validated_paths), timeout_ms);
+                weak_self->execute_upload_step_attempt(run_id, step_index, move(script), move(validated_paths), move(approved_files), timeout_ms);
         });
         run.step_timer->start();
     });

@@ -85,6 +85,7 @@
 #include <LibWebView/SpellChecker.h>
 #include <LibWebView/TabIndicators.h>
 #include <LibWebView/TabPerformanceStats.h>
+#include <LibWebView/Utilities.h>
 #include <LibWebView/Vault/VaultTypes.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
@@ -636,7 +637,7 @@ public:
     String ui_process_session_history_for_testing(Badge<WebContentPage>) const;
     JsonValue webdriver_session_history() const;
     void wait_for_webdriver_navigation_completion(Optional<u64> page_load_timeout, Function<void(Web::WebDriver::Response)>);
-    void run_webdriver_content_command(u64 command_id, Web::WebDriver::SessionBrowsingContext, String const& name, JsonValue payload, Vector<String> arguments);
+    void run_webdriver_content_command(u64 command_id, Web::WebDriver::SessionBrowsingContext, String const& name, JsonValue payload, Vector<String> arguments, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files = {});
     void cancel_webdriver_content_command(u64 command_id);
     // https://w3c.github.io/webdriver-bidi/#commands
     void run_webdriver_bidi_content_command(u64 command_id, Web::HTML::CrossProcessId navigable_id, String const& method, JsonValue params);
@@ -656,7 +657,7 @@ public:
     void did_open_user_prompt(Badge<WebContentPage>);
 
     // NB: Under WebDriver, a renderer has some of the browser's powers only while it runs a command that needs them.
-    bool is_running_webdriver_command_to_select_file(WebContentPage const&, u64 command_id, StringView path) const;
+    ErrorOr<Optional<IPC::File>> take_file_for_webdriver_command(WebContentPage const&, u64 command_id, StringView path);
     Optional<URL::URL> url_of_webdriver_cookie_command_running_in(WebContentClient const&) const;
     bool is_running_webdriver_input_command_in(WebContentPage const&) const;
     bool is_running_webdriver_window_command_in(WebContentPage const&) const;
@@ -1226,6 +1227,8 @@ protected:
         bool stays_on_page { false };
         // The paths an Element Send Keys command names, which the renderer may open to select them as files.
         Vector<ByteString> files_to_select {};
+        // Present for application-owned automation. Only these pre-opened files may satisfy its renderer requests.
+        Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files {};
         // A command whose page went away while it waited for a navigation, which its new page only waits for.
         bool only_waits_for_navigation { false };
         // The URL of the document a cookie command is for, whose cookies alone the renderer may reach.
@@ -1239,9 +1242,10 @@ protected:
         JsonValue payload;
         Vector<String> arguments;
         WebDriverProtocol protocol { WebDriverProtocol::Classic };
+        Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files {};
     };
     HashMap<u64, WebDriverCommandWaitingForADocument> m_webdriver_commands_waiting_for_a_document;
-    void run_webdriver_content_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, WebDriverProtocol = WebDriverProtocol::Classic);
+    void run_webdriver_content_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, WebDriverProtocol = WebDriverProtocol::Classic, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files = {});
     struct QueuedWebDriverInputCommand {
         u64 command_id;
         WebDriverCommandWaitingForADocument command;
@@ -1252,7 +1256,7 @@ protected:
     Optional<u64> m_running_webdriver_input_command_id;
     bool m_webdriver_input_state_was_lost { false };
     void discard_webdriver_input_commands(bool process_crashed = false);
-    void dispatch_webdriver_content_command(u64, Optional<Web::HTML::CrossProcessId>, String const&, JsonValue, Vector<String>, WebDriverProtocol);
+    void dispatch_webdriver_content_command(u64, Optional<Web::HTML::CrossProcessId>, String const&, JsonValue, Vector<String>, WebDriverProtocol, Optional<Vector<NonnullRefPtr<MCPUploadFile>>>);
     void complete_webdriver_input_command(u64, Web::WebDriver::Response);
     void dispatch_next_webdriver_input_command();
     static bool webdriver_content_command_outlives_its_page(StringView name);
