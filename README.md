@@ -40,6 +40,8 @@ Ladybird runs on Linux, macOS, Windows (native builds without renderer sandbox y
 
 Code-related documentation can be found in the [documentation](Documentation/) folder. For this fork's MCP, security shield, container, and extension capabilities, see [FORK.md](FORK.md) and the [Fork Architecture Manual](Documentation/ForkArchitectureAndCapabilities.md).
 
+For a Spanish overview of browser capabilities, platform support, and verification results, see [Capacidades de Ladybird Agentic (español)](Documentation/Capabilities.es.md).
+
 ## Get in touch and participate!
 
 Join [our Discord server](https://discord.gg/nvfjVJ4Svh) to participate in issue and development discussions.
