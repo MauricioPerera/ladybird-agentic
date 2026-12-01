@@ -21,13 +21,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Verify candidate and test Rust message sizing and transport
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "$EXPECTED_SOURCE_SHA"
-          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/pr55-linux-validation.yml'
+          git merge-base --is-ancestor "$EXPECTED_SOURCE_SHA" HEAD
+          test "$(git diff --name-only "$EXPECTED_SOURCE_SHA" HEAD)" = '.github/workflows/pr55-linux-validation.yml'
           printf 'Candidate source: %s\n' "$EXPECTED_SOURCE_SHA"
           rustup toolchain install 1.98.0 --profile minimal
           for test in outgoing_message_size_limits vectored_sends_keep_the_payload_and_descriptors_together; do
@@ -38,6 +38,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mapfile -t image_llvm_packages < <(
+            (dpkg-query -W -f='${Package}\t${db:Status-Status}\n' 'clang' 'clang-[0-9]*' 'lld' 'lld-[0-9]*' 'llvm' 'llvm-[0-9]*' 2>/dev/null || true) |
+              awk '$2 == "installed" {print $1}'
+          )
+          if (( ${#image_llvm_packages[@]} )); then
+            sudo apt-get remove -y "${image_llvm_packages[@]}"
+          fi
+          sudo rm -f /usr/bin/clang /usr/bin/clang++ /usr/bin/ld.lld /usr/bin/lld /usr/bin/llvm-symbolizer
           sudo --preserve-env=GITHUB_ENV,GITHUB_PATH ./Meta/Docker/ci/install-build-dependencies.sh
           sudo chown -R "$(id -u):$(id -g)" /opt/cargo /opt/rustup
       - name: Build and test native LibIPC
