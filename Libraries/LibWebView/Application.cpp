@@ -748,7 +748,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     args_parser.add_option(mcp_webmcp_only, "Restrict MCP server to WebMCP-only privacy mode (blocks DOM reads, screenshots, eval_js, navigation, console/network logs; allows only list_tabs, get_active_tab, list_page_tools, call_page_tool)", "mcp-webmcp-only", 0);
     args_parser.add_option(mcp_disable_screenshots, "Disable MCP take_screenshot tool and flow screenshot steps for visual prompt-injection hardening", "mcp-disable-screenshots", 0);
     args_parser.add_option(mcp_redact_screenshot_media, "Automatically redact untrusted visual media (<img>, <video>, <canvas>, <svg>, CSS backgrounds) during MCP screenshots", "mcp-redact-screenshot-media", 0);
-    args_parser.add_option(mcp_auto_approve, "Auto-approve sensitive MCP actions (uploads, blind logins, consequential WebMCP tools, egress decisions, extension installs and enabling) without UI prompt in --headless mode only (ignored with GUI)", "mcp-auto-approve", 0);
+    args_parser.add_option(mcp_auto_approve, "Auto-approve sensitive MCP actions (uploads, blind logins, WebMCP page-tool calls, egress decisions, extension installs and enabling) without UI prompt in --headless mode only (ignored with GUI)", "mcp-auto-approve", 0);
     args_parser.add_option(mcp_max_tabs, "Maximum concurrent MCP-accessible tabs allowed (default: 16)", "mcp-max-tabs", 0, "count");
     args_parser.add_option(app_manifest_path, "Launch Ladybird in App Mode using the specified ladybird-app.json manifest", "app-manifest", 0, "path");
     args_parser.add_option(app_dir_path, "Launch Ladybird in App Mode serving a local web app directory", "app-dir", 0, "directory");
@@ -13540,17 +13540,15 @@ Promise.all(paths.map(probeOne)).then(
     });
 }
 
-void Application::call_page_tool(u64 tab_id, String tool_name, JsonObject arguments, bool confirm_consequential, MCP::OnToolCallComplete on_complete)
+void Application::call_page_tool(u64 tab_id, String tool_name, JsonObject arguments, bool, MCP::OnToolCallComplete on_complete)
 {
-    call_page_tool_impl(tab_id, move(tool_name), move(arguments), confirm_consequential, false, move(on_complete));
+    call_page_tool_impl(tab_id, move(tool_name), move(arguments), move(on_complete));
 }
 
-void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, bool, bool require_read_only, MCP::OnToolCallComplete on_complete)
+void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, MCP::OnToolCallComplete on_complete)
 {
-    if (auto err = require_read_only
-            ? check_mcp_read_allowed(tab_id, "call read-only WebMCP page tool"sv, true)
-            : check_mcp_mutation_allowed(tab_id, "call WebMCP page tool"sv, {}, true);
-        err.has_value()) {
+    // Tool annotations are controlled by the page, so they cannot grant mutation authority.
+    if (auto err = check_mcp_mutation_allowed(tab_id, "call WebMCP page tool"sv, {}, true); err.has_value()) {
         on_complete(mcp_error_result(*err));
         return;
     }
@@ -13709,7 +13707,7 @@ return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_tic
 });
 )WEBMCP"sv);
 
-    execute_mcp_js_json(*this, tab_id, MUST(inspect_js.to_string()), move(inspect_cfg), [this, tab_id, expected_document_id, dest_origin = move(dest_origin), target_is_offline_app, artifact_cross_boundary, pending_handle_ids = move(pending_handle_ids), pending_egress_taint_origins = move(pending_egress_taint_origins), provenance_note = move(provenance_note), require_read_only, tool_name = move(tool_name), arguments = move(arguments), original_arguments = move(original_arguments), execute_tool = move(execute_tool), on_complete = move(on_complete)](MCP::ToolCallResult inspect_res) mutable {
+    execute_mcp_js_json(*this, tab_id, MUST(inspect_js.to_string()), move(inspect_cfg), [this, tab_id, expected_document_id, dest_origin = move(dest_origin), target_is_offline_app, artifact_cross_boundary, pending_handle_ids = move(pending_handle_ids), pending_egress_taint_origins = move(pending_egress_taint_origins), provenance_note = move(provenance_note), tool_name = move(tool_name), arguments = move(arguments), original_arguments = move(original_arguments), execute_tool = move(execute_tool), on_complete = move(on_complete)](MCP::ToolCallResult inspect_res) mutable {
         if (inspect_res.is_error) {
             on_complete(move(inspect_res));
             return;
@@ -13728,10 +13726,8 @@ return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_tic
             on_complete(mcp_error_result("WebMCP runtime integrity check failed"sv));
             return;
         }
-        auto is_consequential = obj.get_bool("consequential"sv);
-        bool is_read_only = obj.get_bool("read_only"sv).value_or(false);
         auto expected_href = obj.get_string("href"sv).value_or(String {});
-        if (!is_consequential.has_value() || expected_href.is_empty()) {
+        if (expected_href.is_empty()) {
             on_complete(mcp_error_result("Incomplete WebMCP inspection response"sv));
             return;
         }
@@ -13744,11 +13740,7 @@ return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_tic
             on_complete(mcp_error_result("WebMCP document changed during tool inspection"sv));
             return;
         }
-        bool need_mutating_cap = !require_read_only || !is_read_only;
-        if (auto error = need_mutating_cap
-                ? check_mcp_mutation_allowed(tab_id, "call WebMCP page tool"sv, {}, true)
-                : check_mcp_read_allowed(tab_id, "call read-only WebMCP page tool"sv, true);
-            error.has_value()) {
+        if (auto error = check_mcp_mutation_allowed(tab_id, "call WebMCP page tool"sv, {}, true); error.has_value()) {
             on_complete(mcp_error_result(*error));
             return;
         }
@@ -13827,81 +13819,69 @@ return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_tic
             if (!m_mcp_egress_allowed_origins.contains(cur_origin_check))
                 needs_egress_approval = true;
         }
-        bool needs_consequential_approval = *is_consequential || (require_read_only && !is_read_only);
         record_mcp_sensitive_read(*cur_view_before_call);
 
-        if (needs_consequential_approval || needs_egress_approval) {
-            auto expected_origin = cur_view_before_call->url().origin().is_opaque() ? String {} : cur_view_before_call->url().origin().serialize();
-            auto origin_display = origin.is_empty() ? expected_origin : origin;
-            auto kind = needs_egress_approval ? "egress_call_page_tool"_string : "call_page_tool"_string;
-            auto summary = needs_egress_approval
-                ? MUST(String::formatted("Run page tool '{}' on unapproved origin {} (egress guard active)", tool_name, origin_display))
-                : MUST(String::formatted("Run consequential page tool '{}' on {}", tool_name, origin_display));
-            auto serialized_original = JsonValue { original_arguments }.serialized();
-            String details;
-            if (!provenance_note.is_empty()) {
-                details = description.is_empty()
-                    ? MUST(String::formatted("{}\nArguments: {}", provenance_note, serialized_original))
-                    : MUST(String::formatted("{}\n{}\nArguments: {}", description, provenance_note, serialized_original));
-            } else {
-                details = description.is_empty() ? move(serialized_original) : MUST(String::formatted("{}\nArguments: {}", description, serialized_original));
-            }
-            request_mcp_user_approval(tab_id, move(kind), move(summary), move(details), [this, tab_id, expected_origin = move(expected_origin), expected_href = move(expected_href), expected_document_id, needs_egress_approval, need_mutating_cap, pending_handle_ids = move(pending_handle_ids), pending_egress_taint_origins = move(pending_egress_taint_origins), apply_pending_egress_taint = move(apply_pending_egress_taint), grant_handles_to_app_mode = move(grant_handles_to_app_mode), tool_name = move(tool_name), arguments = move(arguments), execute_tool = move(execute_tool), make_handle_response = move(make_handle_response)](bool approved) mutable {
-                if (m_mcp_paused) {
-                    make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "MCP automation is currently paused by the user"sv));
-                    return;
-                }
-                if (!approved) {
-                    make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, needs_egress_approval ? "WebMCP page tool rejected by user (egress guard)"sv : "Consequential WebMCP tool call rejected by user (or no interactive approval UI available)"sv));
-                    return;
-                }
-                if (auto err = need_mutating_cap
-                        ? check_mcp_mutation_allowed(tab_id, "call WebMCP page tool"sv, {}, true)
-                        : check_mcp_read_allowed(tab_id, "call read-only WebMCP page tool"sv, true);
-                    err.has_value()) {
-                    make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *err));
-                    return;
-                }
-                if (is_view_mcp_secret_tainted(tab_id)) {
-                    make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, String::from_utf8_without_validation(mcp_vault_quarantine_message.bytes())));
-                    return;
-                }
-                auto cur_view = find_allowed_mcp_view(tab_id);
-                if (!cur_view.has_value()) {
-                    make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, String::from_utf8_without_validation(mcp_denied_message.bytes())));
-                    return;
-                }
-                auto cur_origin = cur_view->url().origin().is_opaque() ? String {} : cur_view->url().origin().serialize();
-                if (cur_origin != expected_origin) {
-                    make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Tab origin changed during WebMCP tool approval prompt (aborting for safety)"sv));
-                    return;
-                }
-                if (!cur_view->has_traversable() || cur_view->traversable().active_document().id() != expected_document_id
-                    || cur_view->url().to_string() != expected_href) {
-                    make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Tab document URL changed during WebMCP tool approval prompt (aborting for safety)"sv));
-                    return;
-                }
-                auto approved_url = cur_view->url();
-                bool has_handle_refs = !pending_handle_ids.is_empty();
-                record_mcp_sensitive_read(*cur_view);
-                apply_pending_egress_taint(pending_egress_taint_origins);
-                auto newly_granted = grant_handles_to_app_mode(pending_handle_ids);
-                execute_tool(move(tool_name), move(arguments), true, [this, needs_egress_approval, has_handle_refs, approved_url = move(approved_url), newly_granted = move(newly_granted), make_handle_response = move(make_handle_response)](Web::WebDriver::Response response) mutable {
-                    if (needs_egress_approval && !has_handle_refs && !response.is_error() && response.value().is_object()
-                        && response.value().as_object().get_bool("ok"sv).value_or(false)) {
-                        approve_mcp_egress_origin(approved_url);
-                    }
-                    make_handle_response(move(newly_granted), move(response));
-                });
-            });
-            return;
+        auto expected_origin = cur_view_before_call->url().origin().is_opaque() ? String {} : cur_view_before_call->url().origin().serialize();
+        auto origin_display = origin.is_empty() ? expected_origin : origin;
+        auto kind = needs_egress_approval ? "egress_call_page_tool"_string : "call_page_tool"_string;
+        auto summary = needs_egress_approval
+            ? MUST(String::formatted("Run page tool '{}' on unapproved origin {} (egress guard active)", tool_name, origin_display))
+            : MUST(String::formatted("Run page tool '{}' on {}", tool_name, origin_display));
+        auto serialized_original = JsonValue { original_arguments }.serialized();
+        String details;
+        if (!provenance_note.is_empty()) {
+            details = description.is_empty()
+                ? MUST(String::formatted("{}\nArguments: {}", provenance_note, serialized_original))
+                : MUST(String::formatted("{}\n{}\nArguments: {}", description, provenance_note, serialized_original));
+        } else {
+            details = description.is_empty() ? move(serialized_original) : MUST(String::formatted("{}\nArguments: {}", description, serialized_original));
         }
-
-        apply_pending_egress_taint(pending_egress_taint_origins);
-        auto newly_granted = grant_handles_to_app_mode(pending_handle_ids);
-        execute_tool(move(tool_name), move(arguments), false, [newly_granted = move(newly_granted), make_handle_response = move(make_handle_response)](Web::WebDriver::Response response) mutable {
-            make_handle_response(move(newly_granted), move(response));
+        request_mcp_user_approval(tab_id, move(kind), move(summary), move(details), [this, tab_id, expected_origin = move(expected_origin), expected_href = move(expected_href), expected_document_id, needs_egress_approval, pending_handle_ids = move(pending_handle_ids), pending_egress_taint_origins = move(pending_egress_taint_origins), apply_pending_egress_taint = move(apply_pending_egress_taint), grant_handles_to_app_mode = move(grant_handles_to_app_mode), tool_name = move(tool_name), arguments = move(arguments), execute_tool = move(execute_tool), make_handle_response = move(make_handle_response)](bool approved) mutable {
+            if (m_mcp_paused) {
+                make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "MCP automation is currently paused by the user"sv));
+                return;
+            }
+            if (!approved) {
+                make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, needs_egress_approval ? "WebMCP page tool rejected by user (egress guard)"sv : "WebMCP page tool call rejected by user (or no interactive approval UI available)"sv));
+                return;
+            }
+            if (auto err = check_mcp_mutation_allowed(tab_id, "call WebMCP page tool"sv, {}, true); err.has_value()) {
+                make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *err));
+                return;
+            }
+            if (is_view_mcp_secret_tainted(tab_id)) {
+                make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, String::from_utf8_without_validation(mcp_vault_quarantine_message.bytes())));
+                return;
+            }
+            auto cur_view = find_allowed_mcp_view(tab_id);
+            if (!cur_view.has_value()) {
+                make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, String::from_utf8_without_validation(mcp_denied_message.bytes())));
+                return;
+            }
+            auto cur_origin = cur_view->url().origin().is_opaque() ? String {} : cur_view->url().origin().serialize();
+            if (cur_origin != expected_origin) {
+                make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Tab origin changed during WebMCP tool approval prompt (aborting for safety)"sv));
+                return;
+            }
+            if (!cur_view->has_traversable() || cur_view->traversable().active_document().id() != expected_document_id
+                || cur_view->url().to_string() != expected_href) {
+                make_handle_response({}, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Tab document URL changed during WebMCP tool approval prompt (aborting for safety)"sv));
+                return;
+            }
+            auto approved_url = cur_view->url();
+            bool has_handle_refs = !pending_handle_ids.is_empty();
+            record_mcp_sensitive_read(*cur_view);
+            apply_pending_egress_taint(pending_egress_taint_origins);
+            auto newly_granted = grant_handles_to_app_mode(pending_handle_ids);
+            execute_tool(move(tool_name), move(arguments), true, [this, needs_egress_approval, has_handle_refs, approved_url = move(approved_url), newly_granted = move(newly_granted), make_handle_response = move(make_handle_response)](Web::WebDriver::Response response) mutable {
+                if (needs_egress_approval && !has_handle_refs && !response.is_error() && response.value().is_object()
+                    && response.value().as_object().get_bool("ok"sv).value_or(false)) {
+                    approve_mcp_egress_origin(approved_url);
+                }
+                make_handle_response(move(newly_granted), move(response));
+            });
         });
+        return;
     });
 }
 
@@ -14176,9 +14156,8 @@ return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_tic
             on_complete({}, "WebMCP runtime integrity check failed"_string);
             return;
         }
-        auto is_consequential = obj.get_bool("consequential"sv);
         auto expected_href = obj.get_string("href"sv).value_or(String {});
-        if (!is_consequential.has_value() || expected_href.is_empty()) {
+        if (expected_href.is_empty()) {
             on_complete({}, "Incomplete WebMCP inspection response"_string);
             return;
         }
@@ -14198,41 +14177,37 @@ return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_tic
             return;
         }
 
-        if (*is_consequential) {
-            if (m_browser_options.headless_mode.has_value() && m_browser_options.mcp_auto_approve) {
-                execute_tool(move(tool_name), move(arguments), true, move(on_complete));
-                return;
-            }
-            auto summary = MUST(String::formatted("Run consequential tool '{}' on service '{}'", tool_name, service_key));
-            auto details = description.is_empty()
-                ? JsonValue { arguments }.serialized()
-                : MUST(String::formatted("{}\nArguments: {}", description, JsonValue { arguments }.serialized()));
-            request_mcp_approval_on_view(*cur_view, tab_id, "app_service_tool"_string, move(summary), move(details), [this, service_key = move(service_key), tab_id, expected_document_id, expected_href = move(expected_href), tool_name = move(tool_name), arguments = move(arguments), execute_tool = move(execute_tool), on_complete = move(on_complete)](bool approved) mutable {
-                if (!approved) {
-                    on_complete({}, "Consequential service tool call rejected by user"_string);
-                    return;
-                }
-                Optional<String> recheck_err;
-                Function<Optional<ViewImplementation&>(AppServiceConfig const&)> recheck_finder = [this](AppServiceConfig const& svc) {
-                    return find_mapped_service_view(svc);
-                };
-                auto verified_view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), recheck_finder, service_key, false, true, recheck_err);
-                if (!verified_view.has_value()) {
-                    on_complete({}, move(recheck_err));
-                    return;
-                }
-                if (verified_view->view_id() != tab_id || !verified_view->has_traversable()
-                    || verified_view->traversable().active_document().id() != expected_document_id
-                    || verified_view->url().to_string() != expected_href) {
-                    on_complete({}, "Service tab document changed during tool approval prompt"_string);
-                    return;
-                }
-                execute_tool(move(tool_name), move(arguments), true, move(on_complete));
-            });
+        if (m_browser_options.headless_mode.has_value() && m_browser_options.mcp_auto_approve) {
+            execute_tool(move(tool_name), move(arguments), true, move(on_complete));
             return;
         }
-
-        execute_tool(move(tool_name), move(arguments), false, move(on_complete));
+        auto summary = MUST(String::formatted("Run page tool '{}' on service '{}'", tool_name, service_key));
+        auto details = description.is_empty()
+            ? JsonValue { arguments }.serialized()
+            : MUST(String::formatted("{}\nArguments: {}", description, JsonValue { arguments }.serialized()));
+        request_mcp_approval_on_view(*cur_view, tab_id, "app_service_tool"_string, move(summary), move(details), [this, service_key = move(service_key), tab_id, expected_document_id, expected_href = move(expected_href), tool_name = move(tool_name), arguments = move(arguments), execute_tool = move(execute_tool), on_complete = move(on_complete)](bool approved) mutable {
+            if (!approved) {
+                on_complete({}, "Service page tool call rejected by user"_string);
+                return;
+            }
+            Optional<String> recheck_err;
+            Function<Optional<ViewImplementation&>(AppServiceConfig const&)> recheck_finder = [this](AppServiceConfig const& svc) {
+                return find_mapped_service_view(svc);
+            };
+            auto verified_view = resolve_authorized_service_view(*this, m_app_mode_server.ptr(), recheck_finder, service_key, false, true, recheck_err);
+            if (!verified_view.has_value()) {
+                on_complete({}, move(recheck_err));
+                return;
+            }
+            if (verified_view->view_id() != tab_id || !verified_view->has_traversable()
+                || verified_view->traversable().active_document().id() != expected_document_id
+                || verified_view->url().to_string() != expected_href) {
+                on_complete({}, "Service tab document changed during tool approval prompt"_string);
+                return;
+            }
+            execute_tool(move(tool_name), move(arguments), true, move(on_complete));
+        });
+        return;
     });
 }
 
@@ -14473,7 +14448,7 @@ void Application::capture_tab_artifact(u64 tab_id, String kind, Optional<String>
         auto src_container = initial_view->container_id();
         auto effective_label = label.value_or(*tool_name);
 
-        call_page_tool_impl(tab_id, *tool_name, move(arguments), false, true, [this, effective_label = move(effective_label), src_url = move(src_url), src_origin = move(src_origin), src_container = move(src_container), store_and_finish = move(store_and_finish), on_complete = move(on_complete)](MCP::ToolCallResult call_res) mutable {
+        call_page_tool_impl(tab_id, *tool_name, move(arguments), [this, effective_label = move(effective_label), src_url = move(src_url), src_origin = move(src_origin), src_container = move(src_container), store_and_finish = move(store_and_finish), on_complete = move(on_complete)](MCP::ToolCallResult call_res) mutable {
             if (call_res.is_error) {
                 on_complete(move(call_res));
                 return;
