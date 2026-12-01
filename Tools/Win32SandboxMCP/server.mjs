@@ -119,7 +119,7 @@ const TOOLS = [
   },
   {
     name: "win32_read_output",
-    description: "Read a generated output file strictly inside `C:\\out\\`.",
+    description: "Read a generated output file strictly inside `C:\\out\\`, optionally with its run and input provenance.",
     inputSchema: {
       type: "object",
       properties: {
@@ -138,6 +138,10 @@ const TOOLS = [
           maximum: 2097152,
           description: "Maximum bytes to return (default: 524288, max: 2097152).",
         },
+        include_lineage: {
+          type: "boolean",
+          description: "Include the producing run ID and input hashes. The returned file must be complete.",
+        },
       },
       required: ["path"],
       additionalProperties: false,
@@ -146,7 +150,7 @@ const TOOLS = [
   {
     name: "win32_publish_output",
     description:
-      "Publish a file generated inside `C:\\out\\` (up to 3 MiB) directly to Ladybird via `POST /mcp/artifacts` preserving `X-Ladybird-Artifact-Sensitive` taint provenance, returning an `artifact_id` ready for `open_artifact_preview`.",
+      "Publish a file generated inside `C:\\out\\` (up to 3 MiB) to Ladybird with its producing run, input hashes, and sensitivity. Returns an `artifact_id` for `open_artifact_preview`.",
     inputSchema: {
       type: "object",
       properties: {
@@ -246,6 +250,7 @@ async function handleToolCall(name, args, signal) {
         sandbox.readOutput(params.path, {
           encoding: params.encoding,
           maxBytes: params.max_bytes,
+          includeLineage: params.include_lineage === true,
         }),
       );
     case "win32_publish_output":

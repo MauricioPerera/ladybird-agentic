@@ -4,7 +4,7 @@ Unkernel exchanges artifacts with Ladybird over authenticated loopback HTTP. The
 
 An artifact download must return the requested `X-Ladybird-Artifact-Id`, a matching `X-Ladybird-Artifact-Sha256`, and an explicit `true` or `false` value for `X-Ladybird-Artifact-Sensitive`. The client accepts up to 8 MiB per mounted artifact. Unkernel manages its guest filesystem layout, quotas, and execution lifecycle.
 
-Sandbox outputs are published as `sandbox_output` with a nonempty body up to 3 MiB. The Unkernel adapter sets `X-Ladybird-Artifact-Runtime` to `unkernel`. Ladybird includes the publisher-declared runtime in artifact JSON as `sandbox_runtime` and returns the same HTTP header on download. Publications from older clients that omit the header have an empty `source_url` and omit `sandbox_runtime`.
+Sandbox outputs are published as `sandbox_output` with a nonempty body up to 3 MiB. The Unkernel and Win32 adapters set `X-Ladybird-Artifact-Runtime` to `unkernel` and `berrry-wine`, respectively. Ladybird includes the publisher-declared runtime in artifact JSON as `sandbox_runtime` and returns the same HTTP header on download. Publications from older clients that omit the header have an empty `source_url` and omit `sandbox_runtime`.
 
 Each run returns a `sandbox_run_id`. The adapter records the files made available to that run, including previously mounted files. Each input record contains a SHA-256 and either its Ladybird `artifact_id` or its guest `inline_path`. The inventory describes availability. Guest reads, host-directory mounts and preprovisioned disk images are outside this inventory.
 

@@ -1,9 +1,12 @@
 import { spawn } from "node:child_process";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { artifactSha256, MAX_PUBLISH_BYTES, openArtifactBus } from "../ArtifactBus/client.mjs";
+import { beginArtifactRun, OutputLineage, snapshotOutputs } from "../ArtifactBus/lineage.mjs";
+
+export { isAllowedLoopbackHost, validateLadybirdMcpUrl } from "../ArtifactBus/client.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -21,10 +24,8 @@ const MAX_OUTPUT_BYTES_LIMIT = 1_048_576;
 const MIN_OUTPUT_BYTES_LIMIT = 1024;
 const DEFAULT_READ_MAX_BYTES = 524_288;
 const MAX_READ_MAX_BYTES = 2_097_152;
-const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
 const MAX_TOTAL_MOUNTED_BYTES = 32 * 1024 * 1024;
 const MAX_INLINE_FILE_BYTES = 2 * 1024 * 1024;
-const MAX_PUBLISH_BYTES = 3 * 1024 * 1024;
 
 export function clampInt(value, fallback, min, max) {
   if (value === undefined || value === null) return fallback;
@@ -94,28 +95,6 @@ function sanitizeSingleLineText(value, fieldName, maxLen = 2048) {
     throw new Error(`Parameter '${fieldName}' exceeds ${maxLen} characters`);
   }
   return value;
-}
-
-export function isAllowedLoopbackHost(hostname) {
-  const lower = String(hostname || "").toLowerCase();
-  return lower === "127.0.0.1" || lower === "localhost" || lower === "[::1]" || lower === "::1";
-}
-
-export function validateLadybirdMcpUrl(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== "string") {
-    throw new Error("LADYBIRD_MCP_URL is not configured");
-  }
-  const parsed = new URL(rawUrl.trim());
-  if (parsed.protocol !== "http:") {
-    throw new Error("LADYBIRD_MCP_URL must use http:// on loopback");
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("LADYBIRD_MCP_URL must not contain URL credentials");
-  }
-  if (!isAllowedLoopbackHost(parsed.hostname)) {
-    throw new Error(`Refusing non-loopback Ladybird MCP host: ${parsed.hostname}`);
-  }
-  return parsed.origin;
 }
 
 export function extensionForArtifact(mimeType, kind, label = "") {
@@ -199,6 +178,10 @@ function writeConfinedFile(rootDir, relPath, data) {
   return { rel, hostPath: target };
 }
 
+function relativeRealPath(rootDir, target) {
+  return path.relative(fs.realpathSync.native(rootDir), fs.realpathSync.native(target)).split(path.sep).join("/");
+}
+
 function walkConfinedFiles(rootDir, currentDir = rootDir, prefix = "", out = []) {
   if (!fs.existsSync(currentDir)) return out;
   const entries = fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
@@ -258,7 +241,8 @@ export class Win32Sandbox {
     this.berrryWineDirOption = options.berrryWineDir || null;
     this.jailDir = null;
     this.mountedArtifacts = new Map();
-    this.inlineFiles = new Set();
+    this.inlineFiles = new Map();
+    this.outputLineage = new OutputLineage();
     this.sensitiveTainted = false;
     this.activeChild = null;
     this.totalMountedBytes = 0;
@@ -317,7 +301,7 @@ export class Win32Sandbox {
       guest_in_dir: "C:\\in",
       guest_out_dir: "C:\\out",
       mounted_artifacts: Array.from(this.mountedArtifacts.values()),
-      inline_files: Array.from(this.inlineFiles.values()),
+      inline_files: Array.from(this.inlineFiles.keys()),
       out_files: this.listOutFiles(),
     };
   }
@@ -328,7 +312,7 @@ export class Win32Sandbox {
       schema_version: 1,
       sensitive_tainted: this.sensitiveTainted,
       artifacts: Array.from(this.mountedArtifacts.values()),
-      inline_files: Array.from(this.inlineFiles.values()),
+      inline_files: Array.from(this.inlineFiles.keys()),
     };
     fs.writeFileSync(path.join(inDir, "manifest.json"), JSON.stringify(manifest, null, 2));
   }
@@ -341,92 +325,65 @@ export class Win32Sandbox {
       throw new Error("At most 32 artifacts can be mounted in a single call");
     }
 
-    const origin = validateLadybirdMcpUrl(ladybirdMcpUrl || process.env.LADYBIRD_MCP_URL);
-    const token = (process.env.LADYBIRD_MCP_TOKEN || "").trim();
-    if (!token) {
-      throw new Error("LADYBIRD_MCP_TOKEN is not configured");
-    }
-    const sessionId = (process.env.LADYBIRD_MCP_SESSION_ID || "").trim();
+    const bus = openArtifactBus(ladybirdMcpUrl);
     const { inDir } = this.ensureJail();
     const mounted = [];
 
     for (const rawItem of artifactIds) {
       const id = sanitizeArtifactId(rawItem);
-      const headers = { Authorization: `Bearer ${token}` };
-      if (sessionId) headers["Mcp-Session-Id"] = sessionId;
-
-      const resp = await fetch(`${origin}/mcp/artifacts/${encodeURIComponent(id)}`, { headers, signal });
-      if (!resp.ok) {
-        const errBody = await resp.text().catch(() => "");
-        throw new Error(`Ladybird MCP returned ${resp.status} for artifact '${id}': ${errBody}`);
-      }
-
-      const rawBuf = Buffer.from(await resp.arrayBuffer());
-      if (rawBuf.byteLength > MAX_ARTIFACT_BYTES) {
-        throw new Error(`Artifact '${id}' exceeds 8 MiB sandbox mount limit`);
-      }
-
-      const expectedSha = (resp.headers.get("x-ladybird-artifact-sha256") || "").trim().toLowerCase();
-      const actualSha = crypto.createHash("sha256").update(rawBuf).digest("hex").toLowerCase();
-      if (expectedSha && expectedSha !== actualSha) {
-        throw new Error(`SHA-256 mismatch for artifact '${id}'`);
-      }
+      const { bytes, metadata } = await bus.fetchArtifact(id, { signal });
 
       const previousMeta = this.mountedArtifacts.get(id);
       const previousLen = previousMeta ? previousMeta.byte_length : 0;
-      if (this.totalMountedBytes - previousLen + rawBuf.byteLength > MAX_TOTAL_MOUNTED_BYTES) {
+      const totalMountedBytes = this.totalMountedBytes - previousLen + bytes.byteLength;
+      if (totalMountedBytes > MAX_TOTAL_MOUNTED_BYTES) {
         throw new Error(`Mounting artifact '${id}' exceeds 32 MiB total mounted sandbox limit`);
       }
-      this.totalMountedBytes = this.totalMountedBytes - previousLen + rawBuf.byteLength;
 
-      const kind = resp.headers.get("x-ladybird-artifact-kind") || "unknown";
-      const label = resp.headers.get("x-ladybird-artifact-label") || "";
-      const container = resp.headers.get("x-ladybird-artifact-container") || "";
-      const sourceOrigin = resp.headers.get("x-ladybird-artifact-origin") || "";
-      const sensitiveHeader = (resp.headers.get("x-ladybird-artifact-sensitive") || "").trim().toLowerCase();
-      const sensitiveSource = sensitiveHeader === "true" || sensitiveHeader === "1" || sensitiveHeader === "yes";
-      if (sensitiveSource) {
+      if (metadata.sensitive_source) {
         this.sensitiveTainted = true;
       }
 
-      const mimeType = resp.headers.get("content-type") || "application/octet-stream";
-      const ext = extensionForArtifact(mimeType, kind, label);
+      const ext = extensionForArtifact(metadata.mime_type, metadata.kind, metadata.label);
       const idRel = `${id}${ext}`;
-      writeConfinedFile(inDir, idRel, rawBuf);
 
       const usedLabels = new Set(
         Array.from(this.mountedArtifacts.entries())
           .filter(([existingId]) => existingId !== id)
-          .map(([, m]) => m.label_filename)
-          .filter(Boolean),
+          .map(([, m]) => m.label_filename.toLowerCase()),
       );
-      let candidateLabel = sanitizeLabelFilename(label, id, ext);
-      if (usedLabels.has(candidateLabel)) {
+      let candidateLabel = sanitizeLabelFilename(metadata.label, id, ext);
+      if (usedLabels.has(candidateLabel.toLowerCase())) {
         const parsedExt = path.posix.extname(candidateLabel);
         const stem = parsedExt ? candidateLabel.slice(0, -parsedExt.length) : candidateLabel;
         let idx = 2;
-        while (usedLabels.has(`${stem}_${idx}${parsedExt}`)) {
+        while (usedLabels.has(`${stem}_${idx}${parsedExt}`.toLowerCase())) {
           idx += 1;
         }
         candidateLabel = `${stem}_${idx}${parsedExt}`;
       }
-      writeConfinedFile(inDir, `by-label/${candidateLabel}`, rawBuf);
+      const idFile = writeConfinedFile(inDir, idRel, bytes);
+      const labelFile = writeConfinedFile(inDir, `by-label/${candidateLabel}`, bytes);
+
+      if (previousMeta) {
+        // A remount can change the extension or label. Keep only the input version being recorded.
+        const currentPaths = new Set([idFile, labelFile].map(({ hostPath }) => relativeRealPath(inDir, hostPath)));
+        for (const oldRel of [previousMeta.rel_path, `by-label/${previousMeta.label_filename}`]) {
+          const oldTarget = assertInsideDir(inDir, path.join(inDir, ...oldRel.split("/")));
+          if (fs.existsSync(oldTarget) && !currentPaths.has(relativeRealPath(inDir, oldTarget))) {
+            fs.unlinkSync(oldTarget);
+          }
+        }
+      }
 
       const meta = {
-        id,
+        ...metadata,
         rel_path: idRel,
         guest_path: `C:\\in\\${idRel.replace(/\//g, "\\")}`,
         guest_label_path: `C:\\in\\by-label\\${candidateLabel}`,
         label_filename: candidateLabel,
-        kind,
-        label,
-        source_container: container,
-        source_origin: sourceOrigin,
-        sensitive_source: sensitiveSource,
-        mime_type: mimeType,
-        byte_length: rawBuf.byteLength,
-        sha256: actualSha,
       };
+      this.totalMountedBytes = totalMountedBytes;
       this.mountedArtifacts.set(id, meta);
       mounted.push(meta);
     }
@@ -456,10 +413,12 @@ export class Win32Sandbox {
         throw new Error("Inline files exceed 2 MiB limit");
       }
       const rel = sanitizeRelativePath(rawRel);
-      const inlineRel = `inline/${rel}`;
-      writeConfinedFile(inDir, inlineRel, bytes);
-      const guestPath = `C:\\in\\inline\\${rel.replace(/\//g, "\\")}`;
-      this.inlineFiles.add(guestPath);
+      const guestIn = "C:\\in\\";
+      const requestedPath = `${guestIn}inline\\${rel.replace(/\//g, "\\")}`;
+      const guestPath = Array.from(this.inlineFiles.keys())
+        .find((existingPath) => existingPath.toLowerCase() === requestedPath.toLowerCase()) ?? requestedPath;
+      writeConfinedFile(inDir, guestPath.slice(guestIn.length), bytes);
+      this.inlineFiles.set(guestPath, artifactSha256(bytes));
       staged.push(guestPath);
     }
     this.writeManifest();
@@ -565,6 +524,12 @@ export class Win32Sandbox {
       TMP: outDir,
     };
 
+    const run = beginArtifactRun(this.mountedArtifacts, this.inlineFiles);
+    const snapshot = (files) => snapshotOutputs(
+      files.map(({ path, byte_length }) => ({ path, size: byte_length })),
+      (relativePath) => fs.readFileSync(path.join(outDir, relativePath)),
+    );
+    const before = snapshot(this.listOutFiles());
     const started = Date.now();
     let timedOut = false;
     const childResult = await new Promise((resolve, reject) => {
@@ -638,8 +603,10 @@ export class Win32Sandbox {
     const outClipped = truncateText(childResult.stdout, boundedOutBytes);
     const errClipped = truncateText(childResult.stderr, boundedOutBytes);
     const outFiles = this.listOutFiles();
+    this.outputLineage.record(run, before, snapshot(outFiles));
 
     return {
+      sandbox_run_id: run.run_id,
       exit_code: childResult.exitCode,
       signal: childResult.signal,
       timed_out: timedOut,
@@ -654,7 +621,7 @@ export class Win32Sandbox {
     };
   }
 
-  readOutput(relativePath, { encoding = "utf8", maxBytes } = {}) {
+  readOutput(relativePath, { encoding = "utf8", maxBytes, includeLineage = false } = {}) {
     const rel = sanitizeRelativePath(relativePath);
     if (encoding !== "utf8" && encoding !== "base64") {
       throw new Error("Parameter 'encoding' must be 'utf8' or 'base64'");
@@ -667,6 +634,10 @@ export class Win32Sandbox {
     }
     const raw = fs.readFileSync(target);
     const truncated = raw.byteLength > boundedMax;
+    if (includeLineage && truncated) {
+      throw new Error("Reading output provenance requires the complete file");
+    }
+    const lineage = includeLineage ? this.outputLineage.require(relativeRealPath(outDir, target), raw) : null;
     const slice = truncated ? raw.subarray(0, boundedMax) : raw;
     return {
       path: rel,
@@ -676,6 +647,7 @@ export class Win32Sandbox {
       truncated,
       encoding,
       sensitive_tainted: this.sensitiveTainted,
+      ...(lineage ? { sandbox_lineage: lineage } : {}),
       content: encoding === "base64" ? slice.toString("base64") : slice.toString("utf8"),
     };
   }
@@ -684,49 +656,23 @@ export class Win32Sandbox {
     const rel = sanitizeRelativePath(relativePath);
     const { outDir } = this.ensureJail();
     const target = assertInsideDir(outDir, path.join(outDir, ...rel.split("/")));
-    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+    const output = fs.statSync(target, { throwIfNoEntry: false });
+    if (!output?.isFile()) {
       throw new Error(`Output file 'C:\\out\\${rel.replace(/\//g, "\\")}' does not exist`);
     }
-    const raw = fs.readFileSync(target);
-    if (raw.byteLength > MAX_PUBLISH_BYTES) {
-      throw new Error(`Output file 'C:\\out\\${rel.replace(/\//g, "\\")}' exceeds 3 MiB publish limit`);
+    if (output.size > MAX_PUBLISH_BYTES) {
+      throw new Error("Published artifact exceeds the 3 MiB limit");
     }
-
-    const origin = validateLadybirdMcpUrl(ladybirdMcpUrl || process.env.LADYBIRD_MCP_URL);
-    const token = (process.env.LADYBIRD_MCP_TOKEN || "").trim();
-    if (!token) {
-      throw new Error("LADYBIRD_MCP_TOKEN is not configured");
-    }
-    const sessionId = (process.env.LADYBIRD_MCP_SESSION_ID || "").trim();
-    const resolvedMime = String(mimeType || mimeTypeForOutputPath(rel)).replace(/[\r\n]+/g, " ").trim();
-    const resolvedLabel = String(label || path.posix.basename(rel))
-      .replace(/[^\x20-\x7e]+/g, "_")
-      .trim()
-      .slice(0, 128);
-
-    const headers = {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": resolvedMime,
-      "X-Ladybird-Artifact-Kind": "sandbox_output",
-      "X-Ladybird-Artifact-Label": resolvedLabel || path.posix.basename(rel),
-    };
-    if (this.sensitiveTainted) {
-      headers["X-Ladybird-Artifact-Sensitive"] = "true";
-    }
-    if (sessionId) {
-      headers["Mcp-Session-Id"] = sessionId;
-    }
-
-    const resp = await fetch(`${origin}/mcp/artifacts`, {
-      method: "POST",
-      headers,
-      body: raw,
+    const bytes = fs.readFileSync(target);
+    const lineage = this.outputLineage.require(relativeRealPath(outDir, target), bytes);
+    const bus = openArtifactBus(ladybirdMcpUrl);
+    return bus.publishArtifact(bytes, {
+      runtime: "berrry-wine",
+      label: String(label || path.posix.basename(rel)),
+      mimeType: String(mimeType || mimeTypeForOutputPath(rel)),
+      sensitive: this.sensitiveTainted,
+      lineage,
     });
-    const respText = await resp.text().catch(() => "");
-    if (!resp.ok) {
-      throw new Error(`Ladybird MCP refused artifact publish (${resp.status}): ${respText}`);
-    }
-    return JSON.parse(respText);
   }
 
   async reset() {
@@ -740,6 +686,7 @@ export class Win32Sandbox {
     }
     this.mountedArtifacts.clear();
     this.inlineFiles.clear();
+    this.outputLineage.clear();
     this.sensitiveTainted = false;
     this.totalMountedBytes = 0;
     return {

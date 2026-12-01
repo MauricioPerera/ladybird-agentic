@@ -112,6 +112,11 @@ class BrowserMCP:
             "/mcp/artifacts", data, {"Content-Type": "application/octet-stream", "X-Ladybird-Artifact-Label": label}
         )
 
+    def read_artifact(self, artifact_id):
+        request = urllib.request.Request(self.base + "/mcp/artifacts/" + artifact_id, headers=self.headers)
+        with self.opener.open(request, timeout=35) as response:
+            return response.read(), response.headers
+
 
 class SidecarMCP:
     def __init__(self, script, wine, browser, log):
@@ -243,21 +248,38 @@ def run(args):
                         "The mounted PE does not match the host fixture")
                 print(f"Sidecar mounted {executable_id} and matched the PE SHA-256", flush=True)
 
+                note = "synthetic inspector fixture\n"
                 result = sidecar.tool("win32_run", exe=matched[0]["guest_path"].removeprefix("C:\\in\\"),
-                                      render_png="win32-guest.png", max_batches=8, timeout_ms=45_000)
+                                      render_png="win32-guest.png", max_batches=8, timeout_ms=45_000,
+                                      files={"note.txt": note})
                 (args.output / "guest-run.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
                 require(result["exit_code"] == 0 and not result["timed_out"], f"Wine execution did not complete: {result['stderr']}")
+                lineage = {"run_id": result["sandbox_run_id"], "inputs": [
+                    {"artifact_id": executable_id, "sha256": fingerprints["fixture_sha256"]},
+                    {"inline_path": "C:\\in\\inline\\note.txt", "sha256": sha256(note.encode("utf-8"))},
+                ]}
                 result_files = [item["path"] for item in result["out_files"]
                                 if item["path"].replace("\\", "/").rsplit("/", 1)[-1] == "result.txt"]
                 require(len(result_files) == 1, "Wine did not export the guest result file")
-                output = sidecar.tool("win32_read_output", path=result_files[0])
+                output = sidecar.tool("win32_read_output", path=result_files[0], include_lineage=True)
                 require(output["content"].strip() == MARKER, "The PE failed to produce the expected guest output")
-                frame = sidecar.tool("win32_read_output", path="win32-guest.png", encoding="base64")
+                frame = sidecar.tool("win32_read_output", path="win32-guest.png", encoding="base64", include_lineage=True)
+                require(output["sandbox_lineage"] == frame["sandbox_lineage"] == lineage,
+                        "The guest result and the PNG must have the same run and input hashes")
                 frame_bytes = base64.b64decode(frame["content"], validate=True)
                 require(frame_bytes.startswith(b"\x89PNG\r\n\x1a\n"), "The guest capture is not a PNG")
                 (args.output / "win32-guest.png").write_bytes(frame_bytes)
                 published = sidecar.tool("win32_publish_output", path="win32-guest.png", mime_type="image/png")
                 screenshot_id = published["artifact_id"]
+                require(published["sandbox_runtime"] == "berrry-wine" and published["sandbox_lineage"] == lineage,
+                        "Ladybird did not confirm the screenshot's runtime and provenance")
+                fetched_frame, headers = mcp.read_artifact(screenshot_id)
+                fetched_lineage = json.loads(base64.b64decode(headers["X-Ladybird-Artifact-Lineage"], validate=True))
+                require(fetched_frame == frame_bytes and fetched_lineage == lineage and
+                        headers["X-Ladybird-Artifact-Runtime"] == "berrry-wine" and
+                        headers["X-Ladybird-Artifact-Sha256"] == sha256(frame_bytes),
+                        "The Artifact Bus download does not match the published PNG or its provenance")
+                (args.output / "published-artifact.json").write_text(json.dumps(published, indent=2) + "\n", encoding="utf-8")
                 print(f"Real guest output matched {MARKER} and published {screenshot_id}", flush=True)
 
                 def webmcp(name, **arguments):
