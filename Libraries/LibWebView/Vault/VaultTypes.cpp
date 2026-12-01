@@ -13,6 +13,7 @@
 #include <AK/StringBuilder.h>
 #include <AK/Time.h>
 #include <LibURL/Parser.h>
+#include <LibWebCommon/HTML/NavigationURLPolicy.h>
 #include <LibWebView/ContainerStore.h>
 #include <LibWebView/Vault/VaultTypes.h>
 #include <openssl/evp.h>
@@ -297,149 +298,26 @@ String scrub_secrets_from_string(StringView input, ReadonlySpan<String> secrets)
 
 bool mcp_domain_matches_pattern(StringView host, StringView pattern)
 {
-    auto pat = pattern.trim(" \t\r\n"sv);
-    while (pat.ends_with('.'))
-        pat = pat.substring_view(0, pat.length() - 1);
-    while (host.ends_with('.'))
-        host = host.substring_view(0, host.length() - 1);
-    if (pat.is_empty() || host.is_empty())
-        return false;
-    if (pat == "*"sv)
-        return true;
-    if (pat.starts_with("*."sv)) {
-        auto base = pat.substring_view(2);
-        if (base.is_empty() || base.contains('*'))
-            return false;
-        if (host.equals_ignoring_ascii_case(base))
-            return true;
-        return host.length() > base.length() + 1
-            && host.substring_view(host.length() - base.length()).equals_ignoring_ascii_case(base)
-            && host[host.length() - base.length() - 1] == '.';
-    }
-    return host.equals_ignoring_ascii_case(pat);
-}
-
-static bool is_private_ipv4_octets(u8 a, u8 b, u8 c, u8 d)
-{
-    if (a == 0 || a == 10 || a == 127)
-        return true;
-    if (a == 100 && b >= 64 && b <= 127) // CGNAT 100.64.0.0/10
-        return true;
-    if (a == 169 && b == 254) // Link-local & cloud metadata 169.254.0.0/16
-        return true;
-    if (a == 172 && b >= 16 && b <= 31) // RFC1918 172.16.0.0/12
-        return true;
-    if (a == 192 && b == 0 && c == 0 && d != 9 && d != 10) // IETF protocol assignments, except globally reachable anycast
-        return true;
-    if (a == 192 && b == 0 && c == 2) // Documentation 192.0.2.0/24
-        return true;
-    if (a == 192 && b == 168) // RFC1918 192.168.0.0/16
-        return true;
-    if (a == 192 && b == 88 && c == 99 && d != 2) // Deprecated 6to4 relay anycast block
-        return true;
-    if (a == 198 && (b == 18 || b == 19)) // Benchmarking 198.18.0.0/15
-        return true;
-    if (a == 198 && b == 51 && c == 100) // Documentation 198.51.100.0/24
-        return true;
-    if (a == 203 && b == 0 && c == 113) // Documentation 203.0.113.0/24
-        return true;
-    if (a >= 224) // Multicast & reserved 224.0.0.0/4+
-        return true;
-    return false;
+    return Web::HTML::navigation_domain_matches_pattern(host, pattern);
 }
 
 bool mcp_host_is_private_or_internal(StringView host)
 {
-    auto clean = host.trim_whitespace();
-    while (clean.ends_with('.'))
-        clean = clean.substring_view(0, clean.length() - 1);
-    if (clean.starts_with('[') && clean.ends_with(']') && clean.length() >= 2)
-        clean = clean.substring_view(1, clean.length() - 2);
-    if (clean.is_empty())
-        return true;
+    return Web::HTML::navigation_host_is_private_or_internal(host);
+}
 
-    if (clean.equals_ignoring_ascii_case("localhost"sv)
-        || clean.ends_with(".localhost"sv, CaseSensitivity::CaseInsensitive)
-        || clean.ends_with(".local"sv, CaseSensitivity::CaseInsensitive)
-        || clean.ends_with(".internal"sv, CaseSensitivity::CaseInsensitive)
-        || clean.ends_with(".home.arpa"sv, CaseSensitivity::CaseInsensitive))
-        return true;
-
-    if (auto ipv4 = IPv4Address::from_string(clean); ipv4.has_value())
-        return is_private_ipv4_octets((*ipv4)[0], (*ipv4)[1], (*ipv4)[2], (*ipv4)[3]);
-
-    if (auto ipv6 = IPv6Address::from_string(clean); ipv6.has_value()) {
-        if (ipv6->is_zero())
-            return true;
-        if (ipv6->is_ipv4_mapped()) {
-            auto p6 = (*ipv6)[6];
-            auto p7 = (*ipv6)[7];
-            return is_private_ipv4_octets(static_cast<u8>(p6 >> 8), static_cast<u8>(p6 & 0xff), static_cast<u8>(p7 >> 8), static_cast<u8>(p7 & 0xff));
-        }
-        bool is_loopback = true;
-        for (size_t i = 0; i < 7; ++i) {
-            if ((*ipv6)[i] != 0) {
-                is_loopback = false;
-                break;
-            }
-        }
-        if (is_loopback && (*ipv6)[7] == 1)
-            return true;
-        auto p0 = (*ipv6)[0];
-        if (p0 == 0 && (*ipv6)[1] == 0 && (*ipv6)[2] == 0 && (*ipv6)[3] == 0 && (*ipv6)[4] == 0 && (*ipv6)[5] == 0) // IPv4-compatible ::/96
-            return true;
-        if (p0 == 0x0064 && (*ipv6)[1] == 0xff9b && (*ipv6)[2] == 0 && (*ipv6)[3] == 0 && (*ipv6)[4] == 0 && (*ipv6)[5] == 0) { // Well-known translation 64:ff9b::/96
-            auto p6 = (*ipv6)[6];
-            auto p7 = (*ipv6)[7];
-            if (is_private_ipv4_octets(static_cast<u8>(p6 >> 8), static_cast<u8>(p6 & 0xff), static_cast<u8>(p7 >> 8), static_cast<u8>(p7 & 0xff)))
-                return true;
-        }
-        if (p0 == 0x0064 && (*ipv6)[1] == 0xff9b && (*ipv6)[2] == 0x0001) // Local-use translation 64:ff9b:1::/48
-            return true;
-        if (p0 == 0x0100 && (*ipv6)[1] == 0 && (*ipv6)[2] == 0 && (*ipv6)[3] == 0) // Discard-only 100::/64
-            return true;
-        if (p0 == 0x2001 && (*ipv6)[1] == 0x0002 && (*ipv6)[2] == 0) // Benchmarking 2001:2::/48
-            return true;
-        if (p0 == 0x2001 && (*ipv6)[1] == 0x0db8) // Documentation 2001:db8::/32
-            return true;
-        if (p0 == 0x2001 && ((*ipv6)[1] & 0xfff0) == 0x0010) // Deprecated ORCHID 2001:10::/28
-            return true;
-        if ((p0 & 0xfff0) == 0x3ff0) // Documentation 3fff::/20
-            return true;
-        if ((p0 & 0xfe00) == 0xfc00) // Unique local fc00::/7
-            return true;
-        if ((p0 & 0xffc0) == 0xfe80) // Link-local fe80::/10
-            return true;
-        if ((p0 & 0xffc0) == 0xfec0) // Deprecated site-local fec0::/10
-            return true;
-        if ((p0 & 0xff00) == 0xff00) // Multicast ff00::/8
-            return true;
-    }
-
-    return false;
+static Web::HTML::NavigationURLPolicy navigation_url_policy(MCPSecurityPolicy const& policy)
+{
+    return {
+        .allowed_domains = policy.allowed_domains,
+        .blocked_domains = policy.blocked_domains,
+        .allow_private_network = policy.allow_private_network,
+    };
 }
 
 bool mcp_url_may_access_private_network(URL::URL const& url, MCPSecurityPolicy const& policy)
 {
-    auto host = url.serialized_host();
-    if (host.is_empty())
-        return false;
-
-    for (auto const& blocked : policy.blocked_domains) {
-        if (mcp_domain_matches_pattern(host, blocked))
-            return false;
-    }
-
-    if (policy.allow_private_network)
-        return true;
-
-    for (auto const& allowed : policy.allowed_domains) {
-        auto pattern = allowed.bytes_as_string_view().trim_whitespace();
-        if (mcp_domain_matches_pattern(host, pattern))
-            return pattern != "*"sv;
-    }
-
-    return false;
+    return Web::HTML::navigation_url_may_access_private_network(url, navigation_url_policy(policy));
 }
 
 bool mcp_resolved_network_access_is_allowed(ReadonlySpan<ByteString> resolved_addresses, bool proxy_resolves_hostnames)
@@ -456,38 +334,25 @@ bool mcp_resolved_network_access_is_allowed(ReadonlySpan<ByteString> resolved_ad
 
 ErrorOr<void> mcp_validate_url_against_policy(URL::URL const& url, MCPSecurityPolicy const& policy)
 {
-    if (url == URL::about_blank())
+    auto error = Web::HTML::validate_url_against_navigation_url_policy(url, navigation_url_policy(policy));
+    if (!error.has_value())
         return {};
 
-    auto scheme = url.scheme();
-    if (scheme != "http"sv && scheme != "https"sv)
+    switch (*error) {
+    case Web::HTML::NavigationURLPolicyError::SchemeBlocked:
         return Error::from_string_literal("URL scheme blocked by MCP policy");
-
-    auto host = url.serialized_host();
-    if (host.is_empty())
+    case Web::HTML::NavigationURLPolicyError::EmptyHost:
         return Error::from_string_literal("URL has empty host");
-
-    for (auto const& blocked : policy.blocked_domains) {
-        if (mcp_domain_matches_pattern(host, blocked))
-            return Error::from_string_literal("Navigation blocked by MCP domain denylist policy (--mcp-blocked-domains)");
-    }
-
-    if (!policy.allowed_domains.is_empty()) {
-        bool allowed = false;
-        for (auto const& pat : policy.allowed_domains) {
-            if (mcp_domain_matches_pattern(host, pat)) {
-                allowed = true;
-                break;
-            }
-        }
-        if (!allowed)
-            return Error::from_string_literal("Navigation blocked by MCP domain allowlist policy (--mcp-allowed-domains)");
-    }
-
-    if (!mcp_url_may_access_private_network(url, policy) && mcp_host_is_private_or_internal(host))
+    case Web::HTML::NavigationURLPolicyError::BlockedDomain:
+        return Error::from_string_literal("Navigation blocked by MCP domain denylist policy (--mcp-blocked-domains)");
+    case Web::HTML::NavigationURLPolicyError::DomainNotAllowed:
+        return Error::from_string_literal("Navigation blocked by MCP domain allowlist policy (--mcp-allowed-domains)");
+    case Web::HTML::NavigationURLPolicyError::PrivateNetwork:
         return Error::from_string_literal("Navigation to private/local network address blocked by MCP SSRF protection (--mcp-allow-private-network or --mcp-allowed-domains required)");
-
-    return {};
+    case Web::HTML::NavigationURLPolicyError::RedirectOriginNotApproved:
+        VERIFY_NOT_REACHED();
+    }
+    VERIFY_NOT_REACHED();
 }
 
 bool mcp_url_is_within_same_origin_boundary(URL::URL const& url, Optional<URL::Origin> const& pinned_origin)

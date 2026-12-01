@@ -37,6 +37,7 @@
 #include <LibWebCommon/Fetch/Infrastructure/HTTP/RequestPriority.h>
 #include <LibWebCommon/Fetch/Infrastructure/HTTP/RequestReferrer.h>
 #include <LibWebCommon/HTML/CrossProcessId.h>
+#include <LibWebCommon/HTML/NavigationURLPolicy.h>
 #include <LibWebCommon/HTML/Scripting/EnvironmentId.h>
 
 namespace Web::Fetch::Infrastructure {
@@ -309,6 +310,9 @@ public:
     [[nodiscard]] u8 redirect_count() const { return m_redirect_count; }
     void set_redirect_count(u8 redirect_count) { m_redirect_count = redirect_count; }
 
+    [[nodiscard]] Optional<HTML::NavigationURLPolicy> const& navigation_url_policy() const { return m_navigation_url_policy; }
+    void set_navigation_url_policy(Optional<HTML::NavigationURLPolicy> policy) { m_navigation_url_policy = move(policy); }
+
     [[nodiscard]] ReferrerType const& referrer() const { return m_referrer; }
     void set_referrer(ReferrerType referrer) { m_referrer = move(referrer); }
 
@@ -567,6 +571,9 @@ private:
     // A request has an associated redirect count. Unless stated otherwise, it is zero.
     // NOTE: '4.4. HTTP-redirect fetch' infers a limit of 20.
     u8 m_redirect_count { 0 };
+
+    // A browser-supplied policy for redirects of an automation-initiated navigation.
+    Optional<HTML::NavigationURLPolicy> m_navigation_url_policy;
 
     // https://fetch.spec.whatwg.org/#concept-request-response-tainting
     // A request has an associated response tainting, which is "basic", "cors", or "opaque". Unless stated otherwise,
