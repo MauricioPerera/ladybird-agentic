@@ -6824,7 +6824,7 @@ void Application::enqueue_mcp_webdriver_command(u64 view_id, String name, JsonVa
     enqueue_automation_webdriver_command(view_id, move(name), move(payload), move(arguments), true, move(on_complete), move(approved_files));
 }
 
-Optional<String> Application::app_service_automation_authorization_error(StringView service_id, AppServiceAutomationCapability capability, u64 view_id, Web::HTML::CrossProcessId expected_document_id, StringView expected_origin, StringView expected_container)
+Optional<String> Application::app_service_automation_authorization_error(StringView service_id, AppServiceAutomationCapability capability, u64 view_id, Optional<Web::HTML::CrossProcessId> expected_document_id, StringView expected_origin, StringView expected_container, Optional<URL::URL> const& target_url)
 {
     if (!m_app_mode_server)
         return "App Mode service authorization is unavailable"_string;
@@ -6832,10 +6832,14 @@ Optional<String> Application::app_service_automation_authorization_error(StringV
     auto service = m_app_mode_server->find_effective_service(service_id);
     if (!service.has_value())
         return "App Mode service authorization changed before execution"_string;
-    if (capability != AppServiceAutomationCapability::Flows && !service->allow_eval)
+    if ((capability == AppServiceAutomationCapability::Eval || capability == AppServiceAutomationCapability::FlowEval) && !service->allow_eval)
         return "App Mode service eval permission changed before execution"_string;
-    if (capability != AppServiceAutomationCapability::Eval && !service->allow_flows)
+    if ((capability == AppServiceAutomationCapability::Flows || capability == AppServiceAutomationCapability::FlowEval) && !service->allow_flows)
         return "App Mode service flows permission changed before execution"_string;
+    if (capability == AppServiceAutomationCapability::Read && !service->allow_read)
+        return "App Mode service read permission changed before execution"_string;
+    if (capability == AppServiceAutomationCapability::WebMCP && !service->allow_webmcp)
+        return "App Mode service WebMCP permission changed before execution"_string;
 
     auto mapped_view_id = m_app_service_tabs.get(service->id);
     if (!mapped_view_id.has_value() || *mapped_view_id != view_id)
@@ -6846,16 +6850,25 @@ Optional<String> Application::app_service_automation_authorization_error(StringV
         || view->owner_view_id().has_value()
         || view->is_private() == IsPrivate::Yes
         || view->container_id() != expected_container
-        || view->container_id() != service->container
-        || !AppManifest::is_service_origin_allowed(*service, view->url())) {
+        || view->container_id() != service->container) {
         return "App Mode service target changed before execution"_string;
     }
+
+    if (target_url.has_value() && !AppManifest::is_service_origin_allowed(*service, *target_url))
+        return "Service flow blocked: target URL origin is not allowed for this service"_string;
+    if (!expected_document_id.has_value())
+        return {};
+    if (!AppManifest::is_service_origin_allowed(*service, view->url()))
+        return "App Mode service target changed before execution"_string;
 
     auto current_origin = view->url().origin().is_opaque() ? String {} : view->url().origin().serialize();
     if (current_origin != expected_origin)
         return "App Mode service origin changed before execution"_string;
-    if (!view->has_traversable() || view->traversable().active_document().id() != expected_document_id)
+    if (!view->has_traversable() || view->traversable().active_document().id() != *expected_document_id)
         return "App Mode service document changed before execution"_string;
+    if ((capability == AppServiceAutomationCapability::Read || capability == AppServiceAutomationCapability::WebMCP)
+        && is_view_mcp_secret_tainted(view_id))
+        return "Service tab is quarantined after credential autofill"_string;
     return {};
 }
 
@@ -14041,6 +14054,33 @@ static Optional<ViewImplementation&> resolve_authorized_service_view(
     return view;
 }
 
+Optional<Application::AppServiceAuthorizationBinding> Application::app_service_document_binding(ViewImplementation const& view, StringView service_id, AppServiceAutomationCapability capability)
+{
+    if (!view.has_traversable())
+        return {};
+    return AppServiceAuthorizationBinding {
+        .service_id = MUST(String::from_utf8(service_id)),
+        .tab_id = view.view_id(),
+        .document_id = view.traversable().active_document().id(),
+        .origin = view.url().origin().is_opaque() ? String {} : view.url().origin().serialize(),
+        .container = view.container_id(),
+        .capability = capability,
+    };
+}
+
+void Application::enqueue_app_service_document_command(AppServiceAuthorizationBinding const& binding, String name, JsonObject payload, Function<void(Web::WebDriver::Response)> on_complete)
+{
+    enqueue_automation_webdriver_command(binding.tab_id, move(name), move(payload), {}, false, [this, binding, on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
+        if (!response.is_error()) {
+            if (auto error = app_service_automation_authorization_error(binding.service_id, binding.capability, binding.tab_id, binding.document_id, binding.origin, binding.container); error.has_value()) {
+                on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, error->bytes_as_string_view()));
+                return;
+            }
+        }
+        on_complete(move(response));
+    }, {}, binding.service_id, binding.document_id, binding.origin, binding.container, binding.capability);
+}
+
 void Application::app_service_read_markdown(StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete)
 {
     Optional<String> err;
@@ -14067,8 +14107,13 @@ void Application::app_service_read_markdown(StringView service_id, Optional<Stri
     payload.set("script"sv, MUST(String::from_utf8(mcp_page_markdown_js.bytes())));
     payload.set("args"sv, move(args));
 
-    u64 tab_id = view->view_id();
-    enqueue_automation_webdriver_command(tab_id, "execute_script"_string, move(payload), {}, false, [this, tab_id, on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
+    auto binding = app_service_document_binding(*view, service_id, AppServiceAutomationCapability::Read);
+    if (!binding.has_value()) {
+        on_complete({}, "Service tab document is unavailable"_string);
+        return;
+    }
+    u64 tab_id = binding->tab_id;
+    enqueue_app_service_document_command(*binding, "execute_script"_string, move(payload), [this, tab_id, on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
         if (response.is_error()) {
             auto const& msg = response.error().message;
             on_complete({}, msg.is_empty() ? "Service markdown extraction failed"_string : scrub_mcp_secrets(msg));
@@ -14100,7 +14145,12 @@ void Application::app_service_list_tools(StringView service_id, bool include_dec
         return;
     }
 
-    u64 tab_id = view->view_id();
+    auto binding = app_service_document_binding(*view, service_id, AppServiceAutomationCapability::WebMCP);
+    if (!binding.has_value()) {
+        on_complete({}, "Service tab document is unavailable"_string);
+        return;
+    }
+    u64 tab_id = binding->tab_id;
     JsonObject cfg;
     cfg.set("tab_id"sv, tab_id);
     cfg.set("include_declarative"sv, include_declarative);
@@ -14124,7 +14174,7 @@ return Object.assign({ tab_id: cfg.tab_id }, res);
     payload.set("script"sv, MUST(js.to_string()));
     payload.set("args"sv, move(args));
 
-    enqueue_automation_webdriver_command(tab_id, "execute_script"_string, move(payload), {}, false, [this, on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
+    enqueue_app_service_document_command(*binding, "execute_script"_string, move(payload), [this, on_complete = move(on_complete)](Web::WebDriver::Response response) mutable {
         if (response.is_error()) {
             auto const& msg = response.error().message;
             on_complete({}, msg.is_empty() ? "Service WebMCP listing failed"_string : scrub_mcp_secrets(msg));
@@ -14152,19 +14202,20 @@ void Application::app_service_call_tool(StringView service_id, String tool_name,
         on_complete({}, move(err));
         return;
     }
-    if (!view->has_traversable()) {
+    auto binding = app_service_document_binding(*view, service_id, AppServiceAutomationCapability::WebMCP);
+    if (!binding.has_value()) {
         on_complete({}, "Service tab document is unavailable"_string);
         return;
     }
 
-    u64 tab_id = view->view_id();
-    auto expected_document_id = view->traversable().active_document().id();
+    u64 tab_id = binding->tab_id;
+    auto expected_document_id = binding->document_id;
     auto inspection_ticket = generate_random_uuid();
     auto native_invocation_token = ensure_webmcp_invocation_token(tab_id);
     auto native_api_name = ensure_webmcp_invocation_api_name(tab_id);
     auto service_key = MUST(String::from_utf8(service_id));
 
-    auto execute_tool = [this, tab_id, expected_document_id, inspection_ticket, native_invocation_token, native_api_name](String t_name, JsonObject t_args, bool approved_consequential, Function<void(Optional<JsonValue>, Optional<String>)> cb) {
+    auto execute_tool = [this, binding = *binding, tab_id, inspection_ticket, native_invocation_token, native_api_name](String t_name, JsonObject t_args, bool approved_consequential, Function<void(Optional<JsonValue>, Optional<String>)> cb) {
         JsonObject cfg;
         cfg.set("tab_id"sv, tab_id);
         cfg.set("tool_name"sv, move(t_name));
@@ -14193,15 +14244,11 @@ void Application::app_service_call_tool(StringView service_id, String tool_name,
 
         JsonArray args;
         args.must_append(move(cfg));
-        JsonObject document_id;
-        document_id.set("namespace_id"sv, expected_document_id.namespace_id);
-        document_id.set("local_id"sv, expected_document_id.local_id);
         JsonObject payload;
         payload.set("script"sv, MUST(js.to_string()));
         payload.set("args"sv, move(args));
-        payload.set("expected_document_id"sv, move(document_id));
 
-        enqueue_automation_webdriver_command(tab_id, "execute_async_script"_string, move(payload), {}, false, [this, tab_id, cb = move(cb)](Web::WebDriver::Response response) mutable {
+        enqueue_app_service_document_command(binding, "execute_async_script"_string, move(payload), [this, tab_id, cb = move(cb)](Web::WebDriver::Response response) mutable {
             if (response.is_error()) {
                 auto const& msg = response.error().message;
                 cb({}, msg.is_empty() ? "Service WebMCP call failed"_string : scrub_mcp_secrets(msg));
@@ -14243,7 +14290,7 @@ return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_tic
     inspect_payload.set("script"sv, MUST(inspect_js.to_string()));
     inspect_payload.set("args"sv, move(inspect_args));
 
-    enqueue_automation_webdriver_command(tab_id, "execute_script"_string, move(inspect_payload), {}, false, [this, service_key = move(service_key), tab_id, expected_document_id, tool_name = move(tool_name), arguments = move(arguments), execute_tool = move(execute_tool), on_complete = move(on_complete)](Web::WebDriver::Response inspect_resp) mutable {
+    enqueue_app_service_document_command(*binding, "execute_script"_string, move(inspect_payload), [this, service_key = move(service_key), tab_id, expected_document_id, tool_name = move(tool_name), arguments = move(arguments), execute_tool = move(execute_tool), on_complete = move(on_complete)](Web::WebDriver::Response inspect_resp) mutable {
         if (inspect_resp.is_error()) {
             auto const& msg = inspect_resp.error().message;
             on_complete({}, msg.is_empty() ? "Service WebMCP inspection failed"_string : scrub_mcp_secrets(msg));

@@ -90,6 +90,8 @@ enum class AppServiceAutomationCapability : u8 {
     Eval,
     Flows,
     FlowEval,
+    Read,
+    WebMCP,
 };
 
 struct MCPAuditEntry {
@@ -525,7 +527,7 @@ public:
     void traverse_mcp_history(u64 tab_id, int delta, String action_description, Function<void(Optional<String>)> on_complete);
     void request_mcp_user_approval(u64 tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback);
     Optional<ViewImplementation&> open_automation_tab(Web::HTML::ActivateTab, bool require_mcp_permission = false) const;
-    Optional<String> app_service_automation_authorization_error(StringView service_id, AppServiceAutomationCapability, u64 view_id, Web::HTML::CrossProcessId expected_document_id, StringView expected_origin, StringView expected_container);
+    Optional<String> app_service_automation_authorization_error(StringView service_id, AppServiceAutomationCapability, u64 view_id, Optional<Web::HTML::CrossProcessId> expected_document_id, StringView expected_origin, StringView expected_container, Optional<URL::URL> const& target_url = {});
     void enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files = {}, Optional<String> app_service_id = {}, Optional<Web::HTML::CrossProcessId> expected_document_id = {}, Optional<String> expected_origin = {}, Optional<String> expected_container = {}, Optional<AppServiceAutomationCapability> app_service_capability = {});
     u64 start_automation_navigation_wait(u64 view_id, u32 timeout_ms, bool require_mcp_permission, Function<void(ErrorOr<void>)> on_complete);
     void cancel_automation_navigation_wait(u64 wait_id);
@@ -650,6 +652,16 @@ private:
     void ensure_notification_observer();
     Optional<ViewImplementation&> find_mapped_service_view(AppServiceConfig const&);
     Optional<ViewImplementation&> find_or_adopt_service_view(AppServiceConfig const&);
+    struct AppServiceAuthorizationBinding {
+        String service_id;
+        u64 tab_id;
+        Web::HTML::CrossProcessId document_id;
+        String origin;
+        String container;
+        AppServiceAutomationCapability capability;
+    };
+    static Optional<AppServiceAuthorizationBinding> app_service_document_binding(ViewImplementation const&, StringView service_id, AppServiceAutomationCapability);
+    void enqueue_app_service_document_command(AppServiceAuthorizationBinding const&, String name, JsonObject payload, Function<void(Web::WebDriver::Response)> on_complete);
     void app_service_read_markdown(StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
     void app_service_list_tools(StringView service_id, bool include_declarative, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
     void app_service_call_tool(StringView service_id, String tool_name, JsonObject arguments, Function<void(Optional<JsonValue>, Optional<String>)> on_complete);
