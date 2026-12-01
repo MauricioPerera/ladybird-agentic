@@ -5987,7 +5987,10 @@ ErrorOr<void> Application::toggle_mcp_enabled()
 {
     if (m_mcp) {
         fail_all_mcp_requests("MCP server disabled"sv);
+        if (m_flow_runner)
+            m_flow_runner->cancel_mcp_runs("MCP server disabled"sv);
         clear_mcp_network_intercept_rules();
+        destroy_all_ephemeral_containers();
         m_mcp.clear();
         m_mcp_token.clear();
         m_mcp_secret_tainted_views.clear();
@@ -5996,10 +5999,6 @@ ErrorOr<void> Application::toggle_mcp_enabled()
         m_mcp_egress_source_origins.clear();
         m_mcp_egress_allowed_origins.clear();
         m_mcp_tab_artifacts.clear();
-        m_mcp_ephemeral_container_id.clear();
-        m_container_sessions.remove_all_matching([](auto const& key, auto const&) {
-            return is_ephemeral_container_id(key);
-        });
         if (m_mcp_paused) {
             m_mcp_paused = false;
             on_mcp_paused_changed(false);
@@ -7307,6 +7306,17 @@ String Application::ensure_mcp_ephemeral_container_id() const
     return id;
 }
 
+static void purge_ephemeral_container_data(BrowsingSession& session)
+{
+    auto earliest = UnixDateTime::earliest();
+    if (session.cookie_jar)
+        session.cookie_jar->expire_cookies_accessed_since(earliest);
+    if (session.storage_jar)
+        session.storage_jar->remove_items_accessed_since(earliest);
+    if (session.hsts_store)
+        session.hsts_store->remove_policies_observed_since(earliest);
+}
+
 bool Application::destroy_ephemeral_container(StringView container_id)
 {
     if (!is_ephemeral_container_id(container_id))
@@ -7314,13 +7324,7 @@ bool Application::destroy_ephemeral_container(StringView container_id)
 
     bool destroyed = false;
     if (auto taken = m_container_sessions.take(container_id); taken.has_value()) {
-        auto earliest = UnixDateTime::earliest();
-        if (taken.value()->cookie_jar)
-            taken.value()->cookie_jar->expire_cookies_accessed_since(earliest);
-        if (taken.value()->storage_jar)
-            taken.value()->storage_jar->remove_items_accessed_since(earliest);
-        if (taken.value()->hsts_store)
-            taken.value()->hsts_store->remove_policies_observed_since(earliest);
+        purge_ephemeral_container_data(*taken.value());
         destroyed = true;
     }
     if (m_mcp_ephemeral_container_id.has_value() && *m_mcp_ephemeral_container_id == container_id) {
@@ -7328,6 +7332,41 @@ bool Application::destroy_ephemeral_container(StringView container_id)
         destroyed = true;
     }
     return destroyed;
+}
+
+void Application::destroy_all_ephemeral_containers()
+{
+    HashTable<String> container_ids;
+    Vector<u64> view_ids;
+    ViewImplementation::for_each_view([&](ViewImplementation& view) {
+        if (!is_ephemeral_container_id(view.container_id()))
+            return IterationDecision::Continue;
+        container_ids.set(view.container_id());
+        view_ids.append(view.view_id());
+        return IterationDecision::Continue;
+    });
+    for (auto const& [container_id, _] : m_container_sessions) {
+        if (is_ephemeral_container_id(container_id))
+            container_ids.set(container_id);
+    }
+    if (m_mcp_ephemeral_container_id.has_value() && is_ephemeral_container_id(*m_mcp_ephemeral_container_id))
+        container_ids.set(*m_mcp_ephemeral_container_id);
+
+    // Closing a view is asynchronous. Revoke it first so neither the terminating session nor a newly enabled MCP
+    // server can route commands to the page while its frontend processes the forced close.
+    for (auto view_id : view_ids) {
+        if (auto view = ViewImplementation::find_view_by_id(view_id); view.has_value() && is_ephemeral_container_id(view->container_id())) {
+            view->set_mcp_access_mode(MCPAccessMode::Blocked);
+            purge_ephemeral_container_data(view->session());
+            view->force_close();
+        }
+    }
+
+    // A closing view still holds its BrowsingSession. Purge the shared stores explicitly before dropping the map's
+    // references so task data is gone even until the asynchronous close finishes.
+    for (auto const& container_id : container_ids)
+        destroy_ephemeral_container(container_id);
+    m_mcp_ephemeral_container_id.clear();
 }
 
 void Application::cleanup_unused_ephemeral_containers(Optional<u64> ignore_view_id)
@@ -7356,9 +7395,10 @@ void Application::cleanup_unused_ephemeral_containers(Optional<u64> ignore_view_
 void Application::on_mcp_session_closed()
 {
     cancel_all_mcp_approvals();
+    if (m_flow_runner)
+        m_flow_runner->cancel_mcp_runs("MCP session closed"sv);
     clear_mcp_network_intercept_rules();
-    cleanup_unused_ephemeral_containers();
-    m_mcp_ephemeral_container_id.clear();
+    destroy_all_ephemeral_containers();
     m_mcp_tab_artifacts.clear();
 }
 

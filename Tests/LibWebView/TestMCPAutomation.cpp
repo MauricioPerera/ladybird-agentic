@@ -3397,7 +3397,7 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
         EXPECT(!good_resp.has("error"sv));
     }
 
-    // Open SSE stream, call DELETE /mcp, and verify SSE stream closes & subscriptions are cleared.
+    // Open SSE stream, call DELETE /mcp, and verify SSE stream closes, subscriptions are cleared, and the session expires.
     {
         auto sse2 = MUST(Core::TCPSocket::connect(Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port }));
         StringBuilder sse2_req;
@@ -3430,6 +3430,7 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
         Core::EventLoop::current().spin_until([&] { return sse2_data.string_view().contains(": connected\n\n"sv); });
         t1->stop();
         EXPECT_EQ(server->sse_client_count(), 1u);
+        auto terminated_session_id = server->session_id();
 
         auto del_sock = MUST(Core::TCPSocket::connect(Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port }));
         StringBuilder del_req;
@@ -3448,6 +3449,9 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
         t2->stop();
         sse2->close();
         EXPECT_EQ(server->sse_client_count(), 0u);
+
+        auto expired_session = send_mcp_http(port, token, R"({"jsonrpc":"2.0","id":8,"method":"ping"})"sv, {}, terminated_session_id);
+        EXPECT_EQ(expired_session.status_code, 404);
     }
 }
 
@@ -3878,7 +3882,7 @@ TEST_CASE(mcp_custom_containers_ephemeral_and_migration)
         EXPECT(!delegate.last_migration_create_if_missing);
     }
 
-    // 6. Verify DELETE /mcp notifies delegate to clean up unused ephemeral containers
+    // 6. Verify DELETE /mcp notifies the delegate to terminate the ephemeral session
     auto del_http = send_mcp_http(port, token, ""sv, {}, {}, "DELETE"sv);
     EXPECT_EQ(del_http.status_code, 200);
     EXPECT_EQ(delegate.session_closed_count, 1uz);
