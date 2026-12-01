@@ -20,8 +20,8 @@ TEST_CASE(navigation_url_policy_checks_every_redirect_target)
     auto outside_allowlist = URL::Parser::basic_parse("https://outside.example/side-effect"sv).release_value();
 
     EXPECT(!Web::HTML::validate_redirect_against_navigation_url_policy(allowed, allowed_redirect, policy).has_value());
-    EXPECT_EQ(Web::HTML::validate_redirect_against_navigation_url_policy(allowed, blocked, policy), Optional<Web::HTML::NavigationURLPolicyError> { Web::HTML::NavigationURLPolicyError::BlockedDomain });
-    EXPECT_EQ(Web::HTML::validate_redirect_against_navigation_url_policy(allowed, outside_allowlist, policy), Optional<Web::HTML::NavigationURLPolicyError> { Web::HTML::NavigationURLPolicyError::DomainNotAllowed });
+    EXPECT(Web::HTML::validate_redirect_against_navigation_url_policy(allowed, blocked, policy) == Optional<Web::HTML::NavigationURLPolicyError> { Web::HTML::NavigationURLPolicyError::BlockedDomain });
+    EXPECT(Web::HTML::validate_redirect_against_navigation_url_policy(allowed, outside_allowlist, policy) == Optional<Web::HTML::NavigationURLPolicyError> { Web::HTML::NavigationURLPolicyError::DomainNotAllowed });
 }
 
 TEST_CASE(navigation_url_policy_blocks_private_redirects)
@@ -30,7 +30,7 @@ TEST_CASE(navigation_url_policy_blocks_private_redirects)
     auto public_url = URL::Parser::basic_parse("https://public.example/start"sv).release_value();
     auto loopback = URL::Parser::basic_parse("http://127.0.0.1/admin"sv).release_value();
 
-    EXPECT_EQ(Web::HTML::validate_redirect_against_navigation_url_policy(public_url, loopback, policy), Optional<Web::HTML::NavigationURLPolicyError> { Web::HTML::NavigationURLPolicyError::PrivateNetwork });
+    EXPECT(Web::HTML::validate_redirect_against_navigation_url_policy(public_url, loopback, policy) == Optional<Web::HTML::NavigationURLPolicyError> { Web::HTML::NavigationURLPolicyError::PrivateNetwork });
 
     policy.allowed_domains.append("127.0.0.1"_string);
     EXPECT(!Web::HTML::validate_redirect_against_navigation_url_policy(public_url, loopback, policy).has_value());
@@ -49,5 +49,5 @@ TEST_CASE(navigation_url_policy_requires_redirect_origin_approval)
 
     EXPECT(!Web::HTML::validate_redirect_against_navigation_url_policy(source, same_origin, policy).has_value());
     EXPECT(!Web::HTML::validate_redirect_against_navigation_url_policy(source, approved, policy).has_value());
-    EXPECT_EQ(Web::HTML::validate_redirect_against_navigation_url_policy(source, unapproved, policy), Optional<Web::HTML::NavigationURLPolicyError> { Web::HTML::NavigationURLPolicyError::RedirectOriginNotApproved });
+    EXPECT(Web::HTML::validate_redirect_against_navigation_url_policy(source, unapproved, policy) == Optional<Web::HTML::NavigationURLPolicyError> { Web::HTML::NavigationURLPolicyError::RedirectOriginNotApproved });
 }
