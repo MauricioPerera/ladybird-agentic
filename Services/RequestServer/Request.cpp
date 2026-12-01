@@ -40,9 +40,31 @@ static long s_connect_timeout_seconds = 90L;
 static constexpr long s_alternative_service_connect_timeout_seconds = 2L;
 
 static constexpr size_t max_response_header_count = 1000;
+static constexpr size_t response_buffer_low_water_mark = 256 * KiB;
+static constexpr size_t response_buffer_high_water_mark = 1 * MiB;
+static constexpr size_t max_total_response_buffer_allocation = 64 * MiB;
+static size_t s_total_response_buffer_allocation = 0;
+static_assert(response_buffer_low_water_mark < response_buffer_high_water_mark);
 static AK::Duration s_wait_for_cache_timeout = AK::Duration::from_seconds(10);
 static AK::Duration s_maximum_wait_for_cache = AK::Duration::from_seconds(30);
 static AK::Duration s_revalidation_stall_timeout = AK::Duration::from_seconds(30);
+
+static ErrorOr<size_t> response_buffer_allocation_charge(size_t buffered_size)
+{
+    if (buffered_size == 0)
+        return 0;
+
+    // AllocatingMemoryStream stores data in chunks. Round up and charge one extra chunk for chunk metadata and a
+    // partially consumed head, so many requests with small queues cannot bypass the process-wide ceiling.
+    Checked<size_t> charge = buffered_size;
+    charge += AllocatingMemoryStream::CHUNK_SIZE - 1;
+    charge /= AllocatingMemoryStream::CHUNK_SIZE;
+    charge += 1;
+    charge *= AllocatingMemoryStream::CHUNK_SIZE;
+    if (charge.has_overflow())
+        return Error::from_string_literal("Response buffer allocation charge overflowed");
+    return charge.value();
+}
 
 // Let Fetch authorize credentials; otherwise curl sends URL credentials itself.
 static ByteString url_without_credentials(URL::URL url)
@@ -613,6 +635,9 @@ Request::~Request()
 
     if constexpr (REQUESTSERVER_WIRE_DEBUG)
         wire_stats().remove(this);
+
+    VERIFY(s_total_response_buffer_allocation >= m_response_buffer_allocation_charge);
+    s_total_response_buffer_allocation -= m_response_buffer_allocation_charge;
 }
 
 void Request::notify_request_unblocked(Badge<HTTP::DiskCache>)
@@ -1298,7 +1323,7 @@ void Request::handle_serve_substitution_state()
         return;
     transfer_headers_to_client_if_needed();
 
-    auto write_result = m_response_buffer.write_some(content.value());
+    auto write_result = buffer_response_bytes(content.value());
     if (write_result.is_error()) {
         dbgln("Request::handle_serve_substitution_state: Failed to write content to response buffer: {}", write_result.error());
         m_network_error = Requests::NetworkError::Unknown;
@@ -1343,7 +1368,7 @@ void Request::handle_serve_intercept_state()
     transfer_headers_to_client_if_needed();
 
     if (!rule.body.is_empty()) {
-        auto write_result = m_response_buffer.write_some(rule.body);
+        auto write_result = buffer_response_bytes(rule.body);
         if (write_result.is_error()) {
             m_network_error = Requests::NetworkError::Unknown;
             transition_to_state(State::Error);
@@ -2040,7 +2065,16 @@ void Request::read_imported_body()
 {
     u8 buffer[64 * KiB];
     while (true) {
-        auto result = Core::System::recv(m_import->body_fd, { buffer, sizeof(buffer) }, 0);
+        auto buffered_size = m_response_buffer.used_buffer_size();
+        VERIFY(buffered_size <= response_buffer_high_water_mark);
+        auto available_capacity = response_buffer_high_water_mark - buffered_size;
+        if (available_capacity == 0) {
+            m_imported_body_paused = true;
+            m_import->body_notifier->set_enabled(false);
+            return;
+        }
+
+        auto result = Core::System::recv(m_import->body_fd, { buffer, min(sizeof(buffer), available_capacity) }, 0);
         if (result.is_error()) {
             if (first_is_one_of(result.error().code(), EAGAIN, EWOULDBLOCK))
                 return;
@@ -2056,7 +2090,7 @@ void Request::read_imported_body()
         mark_activity();
         ReadonlyBytes bytes { buffer, static_cast<size_t>(result.value()) };
         write_to_disk_cache(bytes);
-        if (auto write_result = m_response_buffer.write_some(bytes); write_result.is_error()) {
+        if (auto write_result = buffer_response_bytes(bytes); write_result.is_error()) {
             m_network_error = Requests::NetworkError::Unknown;
             transition_to_state(State::Error);
             return;
@@ -2180,8 +2214,26 @@ size_t Request::on_data_received(void* buffer, size_t size, size_t nmemb, void* 
     if (request.defer_until_response_cookies_and_hsts_policy_are_stored([&request] { curl_easy_pause(request.m_curl_easy_handle, CURLPAUSE_CONT); }))
         return CURL_WRITEFUNC_PAUSE;
 
+    Checked<size_t> checked_total_size = size;
+    checked_total_size *= nmemb;
+    if (checked_total_size.has_overflow())
+        return CURL_WRITEFUNC_ERROR;
+    auto total_size = checked_total_size.value();
+
+    if (request.m_type == RequestType::Fetch) {
+        auto buffered_size = request.m_response_buffer.used_buffer_size();
+        VERIFY(buffered_size <= response_buffer_high_water_mark);
+        if (total_size > response_buffer_high_water_mark)
+            return CURL_WRITEFUNC_ERROR;
+        if (total_size > response_buffer_high_water_mark - buffered_size) {
+            request.m_curl_download_paused = true;
+            request.m_paused_curl_chunk_size = total_size;
+            return CURL_WRITEFUNC_PAUSE;
+        }
+    }
+
     if (request.m_type == RequestType::Fetch || request.m_type == RequestType::BackgroundRevalidation)
-        record_chunk(&request, size * nmemb);
+        record_chunk(&request, total_size);
 
     if (request.is_revalidation_request()) {
         // If we arrive here, we did not receive an HTTP 304 response code. We must remove the cache entry and inform
@@ -2202,7 +2254,6 @@ size_t Request::on_data_received(void* buffer, size_t size, size_t nmemb, void* 
 
     request.transfer_headers_to_client_if_needed();
 
-    auto total_size = size * nmemb;
     ReadonlyBytes bytes { static_cast<u8 const*>(buffer), total_size };
 
     request.write_to_disk_cache(bytes);
@@ -2211,7 +2262,7 @@ size_t Request::on_data_received(void* buffer, size_t size, size_t nmemb, void* 
         return total_size;
 
     auto result = [&] -> ErrorOr<void> {
-        TRY(request.m_response_buffer.write_some(bytes));
+        TRY(request.buffer_response_bytes(bytes));
         return request.write_queued_bytes_without_blocking();
     }();
 
@@ -2254,6 +2305,8 @@ ErrorOr<void> Request::free_curl_structs()
     for (auto* string_list : m_curl_string_lists)
         curl_slist_free_all(string_list);
     m_curl_string_lists.clear();
+    m_curl_download_paused = false;
+    m_paused_curl_chunk_size = 0;
 
     return {};
 }
@@ -2476,6 +2529,72 @@ void Request::close_disk_cache_entry(DiskCacheEntryOutcome outcome)
     m_cache_entry_writer.clear();
 }
 
+ErrorOr<void> Request::buffer_response_bytes(ReadonlyBytes bytes)
+{
+    Checked<size_t> new_buffered_size = m_response_buffer.used_buffer_size();
+    new_buffered_size += bytes.size();
+    if (new_buffered_size.has_overflow())
+        return Error::from_string_literal("Response buffer size overflowed");
+
+    auto new_allocation_charge = TRY(response_buffer_allocation_charge(new_buffered_size.value()));
+    VERIFY(new_allocation_charge >= m_response_buffer_allocation_charge);
+    auto additional_allocation_charge = new_allocation_charge - m_response_buffer_allocation_charge;
+    VERIFY(s_total_response_buffer_allocation <= max_total_response_buffer_allocation);
+    if (additional_allocation_charge > max_total_response_buffer_allocation - s_total_response_buffer_allocation)
+        return Error::from_string_literal("Total response buffer allocation limit exceeded");
+
+    s_total_response_buffer_allocation += additional_allocation_charge;
+    m_response_buffer_allocation_charge = new_allocation_charge;
+
+    auto result = m_response_buffer.write_some(bytes);
+    auto actual_allocation_charge = MUST(response_buffer_allocation_charge(m_response_buffer.used_buffer_size()));
+    VERIFY(actual_allocation_charge <= m_response_buffer_allocation_charge);
+    s_total_response_buffer_allocation -= m_response_buffer_allocation_charge - actual_allocation_charge;
+    m_response_buffer_allocation_charge = actual_allocation_charge;
+
+    if (result.is_error())
+        return result.release_error();
+    if (result.value() != bytes.size())
+        return Error::from_string_literal("Failed to buffer the complete response chunk");
+    return {};
+}
+
+void Request::discard_response_bytes(size_t count)
+{
+    MUST(m_response_buffer.discard(count));
+
+    auto new_allocation_charge = MUST(response_buffer_allocation_charge(m_response_buffer.used_buffer_size()));
+    VERIFY(m_response_buffer_allocation_charge >= new_allocation_charge);
+    auto released_allocation_charge = m_response_buffer_allocation_charge - new_allocation_charge;
+    VERIFY(s_total_response_buffer_allocation >= released_allocation_charge);
+    s_total_response_buffer_allocation -= released_allocation_charge;
+    m_response_buffer_allocation_charge = new_allocation_charge;
+}
+
+void Request::resume_response_producer_if_needed()
+{
+    auto buffered_size = m_response_buffer.used_buffer_size();
+    if (buffered_size > response_buffer_low_water_mark)
+        return;
+
+    if (m_curl_download_paused && m_paused_curl_chunk_size <= response_buffer_high_water_mark - buffered_size) {
+        m_curl_download_paused = false;
+        m_paused_curl_chunk_size = 0;
+        auto result = curl_easy_pause(m_curl_easy_handle, CURLPAUSE_CONT);
+        if (result != CURLE_OK) {
+            dbgln("Request::resume_response_producer_if_needed: Failed to resume response: {}", curl_easy_strerror(result));
+            m_network_error = Requests::NetworkError::Unknown;
+            transition_to_state(State::Error);
+            return;
+        }
+    }
+
+    if (m_imported_body_paused && m_import.has_value() && m_import->body_notifier) {
+        m_imported_body_paused = false;
+        m_import->body_notifier->set_enabled(true);
+    }
+}
+
 ErrorOr<void> Request::write_queued_bytes_without_blocking()
 {
     if (!m_client_writer_notifier) {
@@ -2524,21 +2643,25 @@ ErrorOr<void> Request::write_queued_bytes_without_blocking()
             }
 
             m_client_writer_notifier->set_enabled(true);
+            resume_response_producer_if_needed();
             return {};
         }
 
         auto written = result.value();
-        MUST(m_response_buffer.discard(written));
+        discard_response_bytes(written);
 
         m_bytes_transferred_to_client += written;
 
         if (written < bytes.size()) {
             m_client_writer_notifier->set_enabled(true);
+            resume_response_producer_if_needed();
             return {};
         }
     }
 
     m_client_writer_notifier->set_enabled(false);
+    resume_response_producer_if_needed();
+
     if (m_curl_result_code.has_value())
         transition_to_state(State::Complete);
 
