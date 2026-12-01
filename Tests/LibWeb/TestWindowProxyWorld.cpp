@@ -234,5 +234,21 @@ TEST_CASE(per_world_windowproxy_and_window_wrapper)
     EXPECT(extension_proxy->window().ptr() == replacement_window.ptr());
     EXPECT(extension_proxy->object().shape().prototype() == nullptr);
 
+    auto extension_realm = window->extension_realm("storage-reader"sv);
+    EXPECT(extension_realm.ptr() == window->extension_realm("storage-reader"sv).ptr());
+    EXPECT(extension_realm.ptr() != window->extension_realm("other-extension"sv).ptr());
+
+    auto main_promise_resolve = run_script(window->principal_realm(), "Promise.resolve;"_utf16);
+    auto extension_promise_resolve = run_script(*extension_realm, "Promise.resolve;"_utf16);
+    EXPECT(main_promise_resolve.is_object() && extension_promise_resolve.is_object()
+        && &main_promise_resolve.as_object() != &extension_promise_resolve.as_object());
+
+    run_script(*extension_realm, "document.body.setAttribute('data-extension-ran', 'yes');"_utf16);
+    auto dom_value = run_script(window->principal_realm(), "document.body.getAttribute('data-extension-ran');"_utf16);
+    EXPECT(dom_value.is_string());
+    EXPECT_EQ(dom_value.as_string().utf16_string_view(), u"yes"sv);
+
+    extension_world->detach();
+    document->destroy();
     vm.pop_execution_context();
 }

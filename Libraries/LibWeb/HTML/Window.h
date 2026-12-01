@@ -112,6 +112,7 @@ public:
     ~Window();
 
     JS::Realm& principal_realm() const;
+    GC::Ref<JS::Realm> extension_realm(StringView extension_id);
     EnvironmentSettingsObject& relevant_settings_object() const;
     void set_environment_settings_object(Badge<WindowEnvironmentSettingsObject>, WindowEnvironmentSettingsObject&);
 
@@ -132,6 +133,7 @@ public:
     DOM::Document& associated_document() { return *m_associated_document; }
     GC::Ptr<DOM::Document> associated_document_if_any() const { return m_associated_document; }
     void set_associated_document(DOM::Document&);
+    void discard_extension_realms(Badge<DOM::Document>);
 
     // https://html.spec.whatwg.org/multipage/window-object.html#window-bc
     GC::Ptr<BrowsingContext const> browsing_context() const;
@@ -334,6 +336,7 @@ private:
 
     void invoke_idle_callbacks();
     void invoke_idle_callback_timeout(u32 handle);
+    void clear_extension_realms();
 
     bool cannot_show_simple_dialogs() const;
 
@@ -346,6 +349,7 @@ private:
     // https://html.spec.whatwg.org/multipage/window-object.html#concept-document-window
     GC::Ptr<DOM::Document> m_associated_document;
     GC::Ptr<WindowEnvironmentSettingsObject> m_environment_settings_object;
+    HashMap<String, GC::Ref<JS::Realm>> m_extension_realms;
 
     GC::Ptr<DOM::Event> m_current_event;
 

@@ -83,6 +83,7 @@ private:
     Web::WebDriver::Response element_send_keys(String element_id, JsonValue payload);
     Web::WebDriver::Response get_source();
     Web::WebDriver::Response execute_script(JsonValue payload);
+    Web::WebDriver::Response execute_extension_script(JsonValue payload);
     Web::WebDriver::Response execute_async_script(JsonValue payload);
     Web::WebDriver::Response get_all_cookies();
     Web::WebDriver::Response get_named_cookie(String name);
@@ -137,6 +138,7 @@ private:
         GC::RootVector<JS::Value> arguments;
     };
     ErrorOr<ScriptArguments, Web::WebDriver::Error> extract_the_script_arguments_from_a_request(JsonValue const& payload);
+    Web::WebDriver::Response execute_script_in_realm(String body, GC::RootVector<JS::Value> arguments, GC::Ptr<JS::Realm> realm, GC::Ptr<Web::HTML::Window> expected_window = {});
     void handle_script_response(Web::WebDriver::ExecutionResult, size_t script_execution_id);
 
     void delete_cookies(Optional<StringView> const& name = {});
