@@ -5,6 +5,7 @@
  */
 
 #include <AK/RefCounted.h>
+#include <LibCore/AnonymousBuffer.h>
 #include <LibCore/EventLoop.h>
 #include <LibGC/CellAllocator.h>
 #include <LibGC/Function.h>
@@ -42,7 +43,7 @@ public:
     virtual Web::Page& page() override { return *m_page; }
     virtual Web::Page const& page() const override { return *m_page; }
     virtual bool is_connection_open() const override { return true; }
-    virtual Gfx::Palette palette() const override { VERIFY_NOT_REACHED(); }
+    virtual Gfx::Palette palette() const override { return m_palette; }
     virtual Web::DevicePixelRect screen_rect() const override { return {}; }
     virtual double zoom_level() const override { return 1; }
     virtual double device_pixel_ratio() const override { return 1; }
@@ -63,6 +64,7 @@ public:
         visitor.visit(m_page);
     }
 
+    Gfx::Palette m_palette { Gfx::PaletteImpl::create_with_anonymous_buffer(MUST(Core::AnonymousBuffer::create_with_size(sizeof(Gfx::SystemTheme)))) };
     GC::Ptr<Web::Page> m_page;
     u64 m_next_cross_process_id { 1 };
 };
