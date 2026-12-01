@@ -338,6 +338,36 @@ void FlowRunner::run_next_step(String const& run_id)
         return;
 
     if (run.step_index >= run.flow.steps.size()) {
+        if (run.app_service_id.has_value()) {
+            auto view = m_application.find_automation_view(run.tab_id, run.require_mcp_permission);
+            if (!view.has_value()) {
+                fail_run(run_id, "Target tab disappeared or permission was revoked"_string);
+                return;
+            }
+            if (run.download_container_scope.has_value()
+                && normalized_download_container(view->container_id()) != *run.download_container_scope) {
+                fail_run(run_id, "Service tab container changed during flow execution"_string);
+                return;
+            }
+            auto action = run.flow.steps.last().action;
+            auto capability = action == FlowStep::Action::Eval ? AppServiceAutomationCapability::FlowEval : AppServiceAutomationCapability::Flows;
+            bool needs_document = action != FlowStep::Action::Sleep
+                && (action != FlowStep::Action::Open || view->url() != URL::about_blank());
+            Optional<Web::HTML::CrossProcessId> document_id;
+            String origin;
+            if (needs_document) {
+                if (!view->has_traversable()) {
+                    fail_run(run_id, "Service flow blocked: tab document is unavailable"_string);
+                    return;
+                }
+                document_id = view->traversable().active_document().id();
+                origin = view->url().origin().is_opaque() ? String {} : view->url().origin().serialize();
+            }
+            if (auto error = m_application.app_service_automation_authorization_error(*run.app_service_id, capability, run.tab_id, document_id, origin, view->container_id()); error.has_value()) {
+                fail_run(run_id, *error);
+                return;
+            }
+        }
         finish_run_success(run_id);
         return;
     }
@@ -389,7 +419,13 @@ void FlowRunner::run_next_step(String const& run_id)
     run.app_service_document_id.clear();
     run.app_service_origin.clear();
     run.app_service_container.clear();
-    if (run.app_service_id.has_value() && step.action != FlowStep::Action::Open && step.action != FlowStep::Action::Sleep) {
+    if (run.app_service_id.has_value() && !needs_committed_document) {
+        if (auto error = m_application.app_service_automation_authorization_error(*run.app_service_id, AppServiceAutomationCapability::Flows, run.tab_id, {}, {}, view->container_id()); error.has_value()) {
+            fail_run(run_id, *error);
+            return;
+        }
+    }
+    if (run.app_service_id.has_value() && needs_committed_document) {
         if (!view->has_traversable()) {
             fail_run(run_id, "Service flow blocked: tab document is unavailable"_string);
             return;
@@ -436,6 +472,12 @@ void FlowRunner::run_next_step(String const& run_id)
             return;
         }
         auto execute_open = [this, run_id, idx, tab_id = run.tab_id, require_mcp = run.require_mcp_permission, wait_for_load = step.wait_for_load, timeout_ms](ViewImplementation& target_view, ActiveRun& target_run, URL::URL const& target_url) {
+            if (target_run.app_service_id.has_value()) {
+                if (auto error = m_application.app_service_automation_authorization_error(*target_run.app_service_id, AppServiceAutomationCapability::Flows, target_run.tab_id, {}, {}, target_view.container_id(), target_url); error.has_value()) {
+                    fail_run(run_id, *error);
+                    return;
+                }
+            }
             target_run.expected_origin = serialize_flow_web_origin(target_url);
             target_run.pending_open.clear();
             auto load_target = [&](bool track_commit) {
