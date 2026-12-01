@@ -66,9 +66,15 @@ public:
         u8 seq_parameter_set_id;
         u8 max_num_reorder_frames;
         u8 profile_idc { 0 };
+        u8 constraint_set_flags { 0 };
         u8 chroma_format_idc { 1 };
         u8 bit_depth_luma { 8 };
         CodingIndependentCodePoints cicp;
+
+        Optional<Profile> profile() const
+        {
+            return Parameters { .profile_idc = profile_idc, .constraint_set_flags = constraint_set_flags, .level_idc = 0 }.profile();
+        }
     };
 
     struct PictureParameterSet {

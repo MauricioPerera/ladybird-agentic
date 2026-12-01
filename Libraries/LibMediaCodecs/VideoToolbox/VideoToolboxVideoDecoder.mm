@@ -249,9 +249,10 @@ RetainedRef<CFMutableDictionaryRef> destination_attributes(u8 bit_depth, Subsamp
 // High profile or below. Nothing short of decoding a frame reveals this.
 bool software_decoder_can_decode(Codecs::H264::SequenceParameterSet const& sequence_parameter_set)
 {
-    constexpr u8 high_profile_idc = 100;
     constexpr u8 chroma_format_420 = 1;
-    return sequence_parameter_set.profile_idc <= high_profile_idc
+    auto profile = sequence_parameter_set.profile();
+    return profile.has_value()
+        && *profile <= Codecs::H264::Profile::High
         && sequence_parameter_set.chroma_format_idc == chroma_format_420
         && sequence_parameter_set.bit_depth_luma == 8;
 }
