@@ -204,7 +204,7 @@ function estimateMutationBytes(methodName, args, memoryFs, usage) {
 }
 
 function destinationPath(methodName, args) {
-  if (/^(?:copy|cp|link|rename|symlink)$/i.test(methodName)) {
+  if (/^(?:copy|cp|link|rename)$/i.test(methodName)) {
     return typeof args[1] === "string" ? args[1] : null;
   }
   if (typeof args[0] === "string") return args[0];

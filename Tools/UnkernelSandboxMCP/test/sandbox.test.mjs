@@ -99,6 +99,24 @@ test("the output filesystem rejects entries beyond its inode quota", () => {
   ]);
 });
 
+test("symlink creation respects the output entry quota before modifying the filesystem", () => {
+  const sandbox = new UnkernelSandbox({ outMaxBytes: 64, outMaxEntries: 2, outMaxFiles: 2 });
+  sandbox.outFs.writeFile("/report.txt", "ok");
+  sandbox.outFs.symlink("/report-link", "/report.txt");
+  assert.equal(sandbox.outFs.readlink("/report-link"), "/report.txt");
+
+  const entries = sandbox.outFs.list("/");
+  assert.throws(() => sandbox.outFs.symlink("/extra-link", "/report.txt"), {
+    code: "ENOSPC",
+    message: /entry limit/,
+  });
+  assert.deepEqual(sandbox.outFs.list("/"), entries);
+
+  sandbox.outFs.remove("/report-link", false);
+  sandbox.outFs.symlink("/replacement-link", "/report.txt");
+  assert.equal(sandbox.outFs.readlink("/replacement-link"), "/report.txt");
+});
+
 test("output file descriptors share the byte quota", () => {
   const sandbox = new UnkernelSandbox({ outMaxBytes: 8 });
   const file = sandbox.outFs.create("/report.bin", 0o644);
