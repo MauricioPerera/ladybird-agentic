@@ -1,0 +1,55 @@
+name: PR 55 Linux IPC verification
+
+on:
+  push:
+    branches:
+      - codex-validation/pr-55-linux
+
+permissions:
+  contents: read
+
+jobs:
+  ipc:
+    if: github.repository == 'MauricioPerera/ladybird-agentic' && !github.event.repository.private
+    name: Linux IPC compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      EXPECTED_SOURCE_SHA: c330d63023b8bea4b375b593c3238b0b58f8f01d
+      VCPKG_MAX_CONCURRENCY: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify candidate and test Rust message sizing and transport
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/pr55-linux-validation.yml'
+          printf 'Candidate source: %s\n' "$EXPECTED_SOURCE_SHA"
+          rustup toolchain install 1.98.0 --profile minimal
+          for test in outgoing_message_size_limits vectored_sends_keep_the_payload_and_descriptors_together; do
+            cargo test --locked -p libipc_rust --lib "$test" 2>&1 | tee "$RUNNER_TEMP/$test.log"
+            grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/$test.log"
+          done
+      - name: Install repository Linux build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=GITHUB_ENV,GITHUB_PATH ./Meta/Docker/ci/install-build-dependencies.sh
+          sudo chown -R "$(id -u):$(id -g)" /opt/cargo /opt/rustup
+      - name: Build and test native LibIPC
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 Meta/ladybird.py build --jobs 2 TestLibIPC
+          test_binary=$(find "$GITHUB_WORKSPACE/Build" -type f -name TestLibIPC -print -quit)
+          test -n "$test_binary"
+          test -x "$test_binary"
+          for test in messages_posted_from_two_threads_arrive_with_their_descriptors a_frame_cut_in_two_by_a_transfer_arrives_whole; do
+            "$test_binary" --list | grep -F "::$test"
+            "$test_binary" "$test" 2>&1 | tee "$RUNNER_TEMP/$test.log"
+            grep -F 'All 1 tests passed.' "$RUNNER_TEMP/$test.log"
+          done
