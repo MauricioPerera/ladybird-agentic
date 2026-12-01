@@ -10,6 +10,7 @@
 #include <AK/IPv6Address.h>
 #include <AK/Math.h>
 #include <AK/NonnullOwnPtr.h>
+#include <AK/ScopeGuard.h>
 #include <AK/WeakPtr.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Socket.h>
@@ -647,9 +648,11 @@ void ConnectionFromClient::look_up_aia_host(ByteString const& url, ByteString co
 {
     auto weak_self = make_weak_ptr<ConnectionFromClient>();
 
-    // Avoid leaking hostnames resolved by the proxy.
+    // A hostname-resolving proxy hides the actual destination addresses, so it cannot enforce the AIA public-address
+    // policy. Fail closed instead of asking the proxy to resolve an attacker-controlled certificate URL.
     if (proxy.has_value() && proxy->resolves_hostnames()) {
-        start_aia_fetch(url, fetch_url, move(proxy), {});
+        dbgln_if(REQUESTSERVER_DEBUG, "AIA: Refusing proxy-resolved fetch for {}", url);
+        abandon_aia_lookup(url);
         return;
     }
 
@@ -666,8 +669,9 @@ void ConnectionFromClient::look_up_aia_host(ByteString const& url, ByteString co
             auto self = weak_self.strong_ref();
             if (!self)
                 return;
-            if (dns_result->is_empty() || !dns_result->has_cached_addresses()) {
-                dbgln_if(REQUESTSERVER_DEBUG, "AIA: DNS lookup returned no addresses for {}", url);
+            auto addresses = dns_result->cached_addresses();
+            if (!are_safe_public_aia_addresses(addresses)) {
+                dbgln_if(REQUESTSERVER_DEBUG, "AIA: DNS lookup returned an empty or non-public address set for {}", url);
                 self->abandon_aia_lookup(url);
                 return;
             }
@@ -687,28 +691,31 @@ void ConnectionFromClient::abandon_aia_lookup(ByteString const& url)
     }
 }
 
-void ConnectionFromClient::start_aia_fetch(ByteString const& url, ByteString const& fetch_url, Optional<HTTP::Proxy> proxy, Optional<ByteString> resolve_entry)
+void ConnectionFromClient::start_aia_fetch(ByteString const& url, ByteString const& fetch_url, Optional<HTTP::Proxy> proxy, ByteString const& resolve_entry)
 {
-    auto waiting = m_pending_aia_lookups.take(url);
+    auto waiting = m_pending_aia_lookups.get(url);
     if (!waiting.has_value() || waiting->is_empty())
         return;
 
     auto* easy_handle = curl_easy_init();
-    if (!easy_handle) {
-        for (auto request_id : *waiting) {
-            if (auto request = m_active_requests.get(request_id); request.has_value())
-                (*request)->retry_after_aia({});
-        }
-        return;
-    }
-
+    curl_slist* resolve_list = nullptr;
     auto fetch = make<AIAFetch>();
+    ArmedScopeGuard rollback = [&] {
+        if (easy_handle)
+            curl_easy_cleanup(easy_handle);
+        curl_slist_free_all(resolve_list);
+        abandon_aia_lookup(url);
+    };
+    if (!easy_handle)
+        return;
     fetch->url = url;
-    fetch->request_ids = move(*waiting);
 
+    bool configured = true;
     auto set_option = [&](auto option, auto value) {
-        if (auto result = curl_easy_setopt(easy_handle, option, value); result != CURLE_OK)
+        if (auto result = curl_easy_setopt(easy_handle, option, value); result != CURLE_OK) {
             dbgln("RequestServer: AIA fetch failed to set curl option: {}", curl_easy_strerror(result));
+            configured = false;
+        }
     };
     set_option(CURLOPT_PRIVATE, reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(fetch.ptr()) | aia_fetch_private_tag));
     set_option(CURLOPT_URL, fetch_url.characters());
@@ -721,20 +728,30 @@ void ConnectionFromClient::start_aia_fetch(ByteString const& url, ByteString con
     set_option(CURLOPT_WRITEFUNCTION, aia_write_body);
     set_option(CURLOPT_WRITEDATA, fetch.ptr());
     set_option(CURLOPT_PROXY, proxy.has_value() ? proxy->to_curl_url().characters() : "");
+    // AIA shares the ordinary request connection pool. Start a new connection using the checked resolution.
+    set_option(CURLOPT_FRESH_CONNECT, 1L);
 
-    curl_slist* resolve_list = nullptr;
-    for (auto const& entry : { move(resolve_entry), curl_resolve_entry_for_proxy(proxy) }) {
-        if (entry.has_value())
-            resolve_list = curl_slist_append(resolve_list, entry->characters());
+    resolve_list = curl_slist_append(nullptr, resolve_entry.characters());
+    if (!resolve_list)
+        return;
+    if (auto proxy_entry = curl_resolve_entry_for_proxy(proxy); proxy_entry.has_value()) {
+        auto* updated_list = curl_slist_append(resolve_list, proxy_entry->characters());
+        if (!updated_list)
+            return;
+        resolve_list = updated_list;
     }
-    if (resolve_list) {
-        set_option(CURLOPT_RESOLVE, resolve_list);
-        fetch->resolve_list = resolve_list;
+    set_option(CURLOPT_RESOLVE, resolve_list);
+    if (!configured)
+        return;
+
+    if (auto result = curl_multi_add_handle(m_fetch_curl.handle, easy_handle); result != CURLM_OK) {
+        dbgln("RequestServer: AIA fetch could not be started: {}", curl_multi_strerror(result));
+        return;
     }
 
-    auto result = curl_multi_add_handle(m_fetch_curl.handle, easy_handle);
-    VERIFY(result == CURLM_OK);
-
+    fetch->request_ids = m_pending_aia_lookups.take(url).release_value();
+    fetch->resolve_list = resolve_list;
+    rollback.disarm();
     m_aia_fetches.set(easy_handle, move(fetch));
 }
 
