@@ -1,8 +1,83 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 
 import { isSensitiveInputPath, pathContainsPath, UnkernelSandbox, wrapReadOnlyInputFs } from "../sandbox.mjs";
+
+test("artifact bus retains the originating run and validates input metadata", async (t) => {
+  const input = Buffer.from("example input");
+  const sha = createHash("sha256").update(input).digest("hex");
+  const requests = [];
+  const server = http.createServer(async (request, response) => {
+    if (request.method === "GET") {
+      const id = request.url.split("/").at(-1);
+      const headers = {
+        "Content-Type": "text/plain",
+        "X-Ladybird-Artifact-Id": id,
+        "X-Ladybird-Artifact-Sensitive": "true",
+        "X-Ladybird-Artifact-Runtime": "berrry-wine",
+      };
+      if (id !== "art-missing-hash") {
+        headers["X-Ladybird-Artifact-Sha256"] = sha;
+      }
+      response.writeHead(200, headers).end(input);
+      return;
+    }
+
+    const chunks = [];
+    for await (const chunk of request) {
+      chunks.push(chunk);
+    }
+    requests.push({ headers: request.headers, body: Buffer.concat(chunks).toString() });
+    response.writeHead(201, { "Content-Type": "application/json" }).end('{"artifact_id":"art-out"}');
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const oldToken = process.env.LADYBIRD_MCP_TOKEN;
+  process.env.LADYBIRD_MCP_TOKEN = "fixture-token";
+  t.after(() => {
+    if (oldToken === undefined) delete process.env.LADYBIRD_MCP_TOKEN;
+    else process.env.LADYBIRD_MCP_TOKEN = oldToken;
+  });
+
+  const sandbox = new UnkernelSandbox();
+  const ladybirdMcpUrl = `http://127.0.0.1:${server.address().port}`;
+  const mount = await sandbox.mountLadybirdArtifacts(["art-in"], { ladybirdMcpUrl });
+  assert.equal(mount.mounted[0].sandbox_runtime, "berrry-wine");
+  assert.equal(mount.mounted[0].sha256, sha);
+  await assert.rejects(
+    sandbox.mountLadybirdArtifacts(["art-missing-hash"], { ladybirdMcpUrl }),
+    /Missing or invalid SHA-256/,
+  );
+
+  t.mock.method(sandbox, "ensureBooted", async () => ({
+    async exec(_cmd, [name]) {
+      sandbox.outFs.writeFile(`/${name}`, Buffer.from("example output"));
+      return { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    },
+  }));
+  const first = await sandbox.exec({ cmd: "fixture", args: ["report.txt"], files: { "settings.txt": "first" } });
+  const second = await sandbox.exec({ cmd: "fixture", args: ["next.txt"], files: { "settings.txt": "second" } });
+  assert.notEqual(first.sandbox_run_id, second.sandbox_run_id);
+  assert.deepEqual(await sandbox.publishOutput("report.txt", { ladybirdMcpUrl }), { artifact_id: "art-out" });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].headers.authorization, "Bearer fixture-token");
+  assert.equal(requests[0].headers["x-ladybird-artifact-runtime"], "unkernel");
+  assert.equal(requests[0].headers["x-ladybird-artifact-sensitive"], "true");
+  assert.equal(requests[0].body, "example output");
+  const lineage = JSON.parse(Buffer.from(requests[0].headers["x-ladybird-artifact-lineage"], "base64").toString());
+  assert.deepEqual(lineage, {
+    run_id: first.sandbox_run_id,
+    inputs: [
+      { artifact_id: "art-in", sha256: sha },
+      { inline_path: "/mnt/artifacts/inline/settings.txt", sha256: createHash("sha256").update("first").digest("hex") },
+    ],
+  });
+  sandbox.outFs.writeFile("/report.txt", Buffer.from("changed outside the run"));
+  await assert.rejects(sandbox.publishOutput("report.txt", { ladybirdMcpUrl }), /no matching run provenance/);
+});
 
 test("input path policy recognizes parent mounts and sensitive descendants", () => {
   const root = path.parse(process.cwd()).root;

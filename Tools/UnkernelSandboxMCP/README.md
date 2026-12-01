@@ -1,5 +1,7 @@
 # Ladybird Unkernel Sandbox MCP (Air-Gapped Linux Sidecar)
 
+See the [shared Artifact Bus contract](../ArtifactBus/README.md) for mount validation and runtime provenance.
+
 `Tools/UnkernelSandboxMCP` is an optional **Node 24+ stdio MCP sidecar** that boots [`pithings/unkernel`](https://github.com/pithings/unkernel) (a real Linux 7.x kernel compiled to WebAssembly with an `aarch64` userland emulator) and connects it directly to Ladybird's **Tab Artifact Bus**.
 
 Because Ladybird does not yet implement WebAssembly JSPI (`WebAssembly.Suspending` / `WebAssembly.promising`) in `LibWasm` + `LibWeb`, `unkernel` cannot run inside a Ladybird tab today. Running it as an external Node 24 sidecar preserves **strict BSD-2-Clause vs. GPL-2.0 license isolation** while unlocking real Linux tools (`busybox`, or Alpine/Debian when cached/configured) for analyzing browser tab artifacts completely offline.

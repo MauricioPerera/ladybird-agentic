@@ -215,6 +215,8 @@ public:
                     .bytes = copied.release_value(),
                     .is_binary = art.is_binary,
                     .sensitive_source = art.sensitive_source,
+                    .sandbox_runtime = art.sandbox_runtime,
+                    .sandbox_lineage = art.sandbox_lineage,
                 },
             };
         }
@@ -1226,7 +1228,7 @@ public:
         cb(ok_json_result(JsonValue { move(out) }));
     }
 
-    virtual MCP::ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source) override
+    virtual MCP::ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source, String sandbox_runtime, Optional<JsonObject> sandbox_lineage) override
     {
         if (bytes.is_empty())
             return { .http_status = 400, .error = "Empty artifact"_string, .metadata = {} };
@@ -1242,6 +1244,8 @@ public:
             .bytes = move(bytes),
             .is_binary = true,
             .sensitive_source = sensitive_source,
+            .sandbox_runtime = sandbox_runtime,
+            .sandbox_lineage = sandbox_lineage,
         });
         JsonObject meta;
         meta.set("artifact_id"sv, id);
@@ -1249,6 +1253,10 @@ public:
         meta.set("label"sv, move(label));
         meta.set("mime_type"sv, move(mime_type));
         meta.set("sensitive_source"sv, sensitive_source);
+        if (!sandbox_runtime.is_empty())
+            meta.set("sandbox_runtime"sv, move(sandbox_runtime));
+        if (sandbox_lineage.has_value())
+            meta.set("sandbox_lineage"sv, sandbox_lineage.release_value());
         return { .http_status = 201, .error = {}, .metadata = move(meta) };
     }
 
@@ -4489,7 +4497,7 @@ TEST_CASE(mcp_artifact_publish_and_preview_guards)
     auto server = MUST(MCP::MCPServer::create(delegate, 0, token));
     auto port = *server->local_port();
 
-    auto send_publish = [&](Optional<StringView> auth, StringView body, Optional<StringView> origin = {}, StringView method = "POST"sv, StringView path = "/mcp/artifacts"sv, StringView ctype = "text/html; charset=utf-8"sv) -> HttpResponse {
+    auto send_publish = [&](Optional<StringView> auth, StringView body, Optional<StringView> origin = {}, StringView method = "POST"sv, StringView path = "/mcp/artifacts"sv, StringView ctype = "text/html; charset=utf-8"sv, Optional<StringView> runtime = {}, Optional<StringView> lineage = {}) -> HttpResponse {
         auto socket = MUST(Core::TCPSocket::connect(Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port }));
         StringBuilder req;
         req.appendff("{} {} HTTP/1.1\r\n", method, path);
@@ -4500,6 +4508,10 @@ TEST_CASE(mcp_artifact_publish_and_preview_guards)
             req.appendff("Origin: {}\r\n", *origin);
         req.appendff("Content-Type: {}\r\n", ctype);
         req.append("X-Ladybird-Artifact-Label: dash.html\r\n"sv);
+        if (runtime.has_value())
+            req.appendff("X-Ladybird-Artifact-Runtime: {}\r\n", *runtime);
+        if (lineage.has_value())
+            req.appendff("X-Ladybird-Artifact-Lineage: {}\r\n", *lineage);
         req.appendff("Content-Length: {}\r\nConnection: close\r\n\r\n", body.length());
         req.append(body);
         MUST(socket->write_until_depleted(req.string_view().bytes()));
@@ -4564,6 +4576,32 @@ TEST_CASE(mcp_artifact_publish_and_preview_guards)
     auto pub_json = MUST(JsonValue::from_string(pub.body)).as_object();
     auto pub_id = pub_json.get_string("artifact_id"sv).value();
     EXPECT_EQ(pub_id, "art-pub-1"_string);
+    EXPECT(!pub_json.has("sandbox_runtime"sv));
+    auto legacy = send_publish(token, {}, {}, "GET"sv, "/mcp/artifacts/art-pub-1"sv);
+    EXPECT_EQ(legacy.status_code, 200);
+    EXPECT(!legacy.headers.contains("X-Ladybird-Artifact-Runtime:"sv));
+    EXPECT(!legacy.headers.contains("X-Ladybird-Artifact-Lineage:"sv));
+
+    // Base64 for {"run_id":"fixture-run","inputs":[]}.
+    auto lineage = "eyJydW5faWQiOiJmaXh0dXJlLXJ1biIsImlucHV0cyI6W119"sv;
+    for (auto runtime : Array { "unkernel"sv, "berrry-wine"sv }) {
+        auto typed_pub = send_publish(token, "Fixture output"sv, {}, "POST"sv, "/mcp/artifacts"sv, "text/plain"sv, runtime, lineage);
+        EXPECT_EQ(typed_pub.status_code, 201);
+        auto typed_json = MUST(JsonValue::from_string(typed_pub.body)).as_object();
+        EXPECT_EQ(typed_json.get_string("sandbox_runtime"sv), MUST(String::from_utf8(runtime)));
+        EXPECT_EQ(typed_json.get_object("sandbox_lineage"sv)->get_string("run_id"sv), "fixture-run"_string);
+
+        auto path = MUST(String::formatted("/mcp/artifacts/{}", typed_json.get_string("artifact_id"sv).value()));
+        auto exported = send_publish(token, {}, {}, "GET"sv, path);
+        EXPECT_EQ(exported.status_code, 200);
+        auto runtime_header = MUST(String::formatted("X-Ladybird-Artifact-Runtime: {}", runtime));
+        EXPECT(exported.headers.contains(runtime_header.bytes_as_string_view()));
+        auto lineage_header = MUST(String::formatted("X-Ladybird-Artifact-Lineage: {}", lineage));
+        EXPECT(exported.headers.contains(lineage_header.bytes_as_string_view()));
+        EXPECT_EQ(exported.body, "Fixture output"_string);
+    }
+    EXPECT_EQ(send_publish(token, "Fixture output"sv, {}, "POST"sv, "/mcp/artifacts"sv, "text/plain"sv, "unrecognized"sv).status_code, 400);
+    EXPECT_EQ(send_publish(token, "Fixture output"sv, {}, "POST"sv, "/mcp/artifacts"sv, "text/plain"sv, {}, lineage).status_code, 400);
 
     JsonObject bad_prev;
     bad_prev.set("artifact_id"sv, "../etc/passwd"_string);

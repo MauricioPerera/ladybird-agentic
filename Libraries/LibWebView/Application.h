@@ -872,7 +872,7 @@ private:
     virtual void capture_download_artifact(u64 download_id, Optional<String> label, MCP::OnToolCallComplete) override;
     virtual void manage_download(u64 download_id, String action, MCP::OnToolCallComplete) override;
     virtual MCP::ArtifactReadResult read_tab_artifact(StringView artifact_id) override;
-    virtual MCP::ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source) override;
+    virtual MCP::ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source, String sandbox_runtime, Optional<JsonObject> sandbox_lineage) override;
     virtual void open_artifact_preview(String artifact_id, bool activate, bool wait_for_load, MCP::OnToolCallComplete) override;
     virtual void on_mcp_tool_audit(StringView tool_name, Optional<u64> tab_id, bool is_error, StringView summary) override;
 
@@ -1242,6 +1242,8 @@ private:
         bool tainted { false };
         bool sensitive_source { false };
         bool enforce_source_container_policy { false };
+        String sandbox_runtime {};
+        Optional<JsonObject> sandbox_lineage {};
     };
     bool is_mcp_artifact_quarantined(MCPTabArtifact const&) const;
     Optional<StringView> check_mcp_artifact_source_container_allowed(MCPTabArtifact const&) const;

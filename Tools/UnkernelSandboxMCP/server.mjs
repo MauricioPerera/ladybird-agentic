@@ -123,6 +123,10 @@ const TOOLS = [
           maximum: 2097152,
           description: "Maximum bytes to return (default: 524288, max: 2097152).",
         },
+        include_lineage: {
+          type: "boolean",
+          description: "Return the originating run and input digests for the complete, verified output.",
+        },
       },
       required: ["path"],
       additionalProperties: false,
@@ -227,6 +231,7 @@ async function handleToolCall(name, args) {
         sandbox.readOutput(params.path, {
           encoding: params.encoding,
           maxBytes: params.max_bytes,
+          includeLineage: params.include_lineage === true,
         }),
       );
     case "sandbox_publish_output":

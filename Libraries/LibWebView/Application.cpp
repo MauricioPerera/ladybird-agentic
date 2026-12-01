@@ -12375,6 +12375,10 @@ static JsonObject serialize_mcp_artifact_metadata(Artifact const& art)
     obj.set("granted_to_app_mode"sv, art.granted_to_app_mode);
     obj.set("tainted"sv, art.tainted);
     obj.set("sensitive_source"sv, art.sensitive_source);
+    if (!art.sandbox_runtime.is_empty())
+        obj.set("sandbox_runtime"sv, art.sandbox_runtime);
+    if (art.sandbox_lineage.has_value())
+        obj.set("sandbox_lineage"sv, *art.sandbox_lineage);
     return obj;
 }
 
@@ -14798,6 +14802,8 @@ MCP::ArtifactReadResult Application::read_tab_artifact(StringView artifact_id)
                 .bytes = copied.release_value(),
                 .is_binary = art.is_binary,
                 .sensitive_source = art.sensitive_source,
+                .sandbox_runtime = art.sandbox_runtime,
+                .sandbox_lineage = art.sandbox_lineage,
             },
         };
     }
@@ -15492,7 +15498,7 @@ static bool is_valid_preview_token(StringView token)
     return true;
 }
 
-MCP::ArtifactPublishResult Application::publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source)
+MCP::ArtifactPublishResult Application::publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source, String sandbox_runtime, Optional<JsonObject> sandbox_lineage)
 {
     if (m_mcp_paused)
         return { .http_status = 403, .error = "MCP automation is currently paused by the user"_string, .metadata = {} };
@@ -15511,6 +15517,11 @@ MCP::ArtifactPublishResult Application::publish_tab_artifact(String kind, String
     auto hash_hex = MUST(String::from_byte_string(encode_hex(Crypto::Hash::digest(Crypto::Hash::HashKind::SHA256, bytes.bytes()).bytes())));
     auto preview = MUST(String::formatted("[{} {}, {} bytes]", effective_kind, effective_mime, byte_length));
     auto now_ms = UnixDateTime::now().milliseconds_since_epoch();
+    String source_url;
+    if (sandbox_runtime == "unkernel"sv)
+        source_url = "unkernel://sandbox/mnt/out"_string;
+    else if (sandbox_runtime == "berrry-wine"sv)
+        source_url = "berrry-wine://sandbox/output"_string;
 
     auto total_artifact_bytes = [&]() -> size_t {
         size_t total = 0;
@@ -15531,7 +15542,7 @@ MCP::ArtifactPublishResult Application::publish_tab_artifact(String kind, String
         .id = MUST(String::formatted("art-{}", m_next_mcp_artifact_id++)),
         .label = move(safe_label),
         .source_tab_id = 0,
-        .source_url = "unkernel://sandbox/mnt/out"_string,
+        .source_url = move(source_url),
         .source_origin = {},
         .source_container = "sandbox"_string,
         .kind = move(effective_kind),
@@ -15548,6 +15559,8 @@ MCP::ArtifactPublishResult Application::publish_tab_artifact(String kind, String
         .granted_app_origin = {},
         .tainted = false,
         .sensitive_source = sensitive_source,
+        .sandbox_runtime = move(sandbox_runtime),
+        .sandbox_lineage = move(sandbox_lineage),
     };
     auto meta = serialize_mcp_artifact_metadata(art);
     m_mcp_tab_artifacts.append(move(art));
