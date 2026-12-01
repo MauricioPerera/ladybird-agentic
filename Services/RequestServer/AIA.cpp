@@ -9,6 +9,7 @@
 #include <RequestServer/CertificateExceptions.h>
 #include <RequestServer/Resolver.h>
 
+#include <AK/AllOf.h>
 #include <AK/AnyOf.h>
 #include <AK/ByteString.h>
 #include <AK/HashMap.h>
@@ -69,8 +70,10 @@ static bool is_restricted_aia_ipv4(IPv4Address const& addr)
 {
     auto const b0 = addr[0];
     auto const b1 = addr[1];
+    auto const b2 = addr[2];
+    auto const b3 = addr[3];
     // Reject unspecified (0.0.0.0/8), loopback (127.0.0.0/8), RFC1918 (10.0.0.0/8, 172.16.0.0/12,
-    // 192.168.0.0/16), CGNAT (100.64.0.0/10), link-local/metadata (169.254.0.0/16), and multicast/reserved.
+    // 192.168.0.0/16), CGNAT (100.64.0.0/10), link-local/metadata (169.254.0.0/16), and special-use ranges.
     if (b0 == 0 || b0 == 10 || b0 == 127 || b0 >= 224)
         return true;
     if (b0 == 100 && (b1 & 0xC0) == 64)
@@ -79,9 +82,88 @@ static bool is_restricted_aia_ipv4(IPv4Address const& addr)
         return true;
     if (b0 == 172 && b1 >= 16 && b1 <= 31)
         return true;
+    if (b0 == 192 && b1 == 0 && b2 == 0 && b3 != 9 && b3 != 10)
+        return true;
+    if (b0 == 192 && b1 == 0 && b2 == 2)
+        return true;
+    if (b0 == 192 && b1 == 88 && b2 == 99 && b3 != 2)
+        return true;
     if (b0 == 192 && b1 == 168)
         return true;
+    if (b0 == 198 && (b1 == 18 || b1 == 19))
+        return true;
+    if (b0 == 198 && b1 == 51 && b2 == 100)
+        return true;
+    if (b0 == 203 && b1 == 0 && b2 == 113)
+        return true;
     return false;
+}
+
+bool is_safe_public_aia_address(IPv4Address const& address)
+{
+    return !is_restricted_aia_ipv4(address);
+}
+
+static IPv4Address ipv4_address_from_ipv6_tail(IPv6Address const& address)
+{
+    auto const high = address[6];
+    auto const low = address[7];
+    return IPv4Address {
+        static_cast<u8>(high >> 8),
+        static_cast<u8>(high & 0xff),
+        static_cast<u8>(low >> 8),
+        static_cast<u8>(low & 0xff),
+    };
+}
+
+bool is_safe_public_aia_address(IPv6Address const& address)
+{
+    if (address.is_zero() || address == IPv6Address::loopback())
+        return false;
+    if (auto mapped = address.ipv4_mapped_address(); mapped.has_value())
+        return is_safe_public_aia_address(*mapped);
+
+    auto const first = address[0];
+    // IPv4-compatible addresses are deprecated and are not public IPv6 destinations.
+    if (first == 0 && address[1] == 0 && address[2] == 0 && address[3] == 0 && address[4] == 0 && address[5] == 0)
+        return false;
+    // For the well-known NAT64 prefix, apply the IPv4 policy to the actual translated endpoint.
+    if (first == 0x0064 && address[1] == 0xff9b && address[2] == 0 && address[3] == 0 && address[4] == 0 && address[5] == 0)
+        return is_safe_public_aia_address(ipv4_address_from_ipv6_tail(address));
+    if (first == 0x0064 && address[1] == 0xff9b && address[2] == 0x0001)
+        return false;
+    if (first == 0x0100 && address[1] == 0 && address[2] == 0 && address[3] == 0)
+        return false;
+    if (first == 0x2001 && address[1] == 0x0002 && address[2] == 0)
+        return false;
+    if (first == 0x2001 && address[1] == 0x0db8)
+        return false;
+    if (first == 0x2001 && ((address[1] & 0xfff0) == 0x0010 || (address[1] & 0xfff0) == 0x0020))
+        return false;
+    // 6to4 embeds its IPv4 connection endpoint directly after the 2002::/16 prefix.
+    if (first == 0x2002) {
+        auto const high = address[1];
+        auto const low = address[2];
+        return is_safe_public_aia_address(IPv4Address {
+            static_cast<u8>(high >> 8),
+            static_cast<u8>(high & 0xff),
+            static_cast<u8>(low >> 8),
+            static_cast<u8>(low & 0xff),
+        });
+    }
+    if ((first & 0xfff0) == 0x3ff0)
+        return false;
+    // Reject unique-local, link-local, deprecated site-local, and multicast addresses.
+    if ((first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80 || (first & 0xffc0) == 0xfec0 || (first & 0xff00) == 0xff00)
+        return false;
+    return true;
+}
+
+bool are_safe_public_aia_addresses(ReadonlySpan<Variant<IPv4Address, IPv6Address>> addresses)
+{
+    return !addresses.is_empty() && all_of(addresses, [](auto const& address) {
+        return address.visit([](auto const& address) { return is_safe_public_aia_address(address); });
+    });
 }
 
 static bool is_safe_public_aia_url(StringView raw_url)
@@ -102,20 +184,10 @@ static bool is_safe_public_aia_url(StringView raw_url)
         return false;
 
     if (host->has<IPv4Address>())
-        return !is_restricted_aia_ipv4(host->get<IPv4Address>());
+        return is_safe_public_aia_address(host->get<IPv4Address>());
 
-    if (host->has<IPv6Address>()) {
-        auto const& v6 = host->get<IPv6Address>();
-        if (v6.is_zero() || v6 == IPv6Address::loopback())
-            return false;
-        if (auto mapped = v6.ipv4_mapped_address(); mapped.has_value())
-            return !is_restricted_aia_ipv4(*mapped);
-        auto const first = v6[0];
-        // Reject link-local (fe80::/10), unique-local (fc00::/7), and multicast (ff00::/8).
-        if ((first & 0xFFC0) == 0xFE80 || (first & 0xFE00) == 0xFC00 || (first & 0xFF00) == 0xFF00)
-            return false;
-        return true;
-    }
+    if (host->has<IPv6Address>())
+        return is_safe_public_aia_address(host->get<IPv6Address>());
 
     auto domain = host->get<String>().bytes_as_string_view();
     if (domain.is_empty() || !domain.contains('.'))

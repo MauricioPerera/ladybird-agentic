@@ -647,9 +647,11 @@ void ConnectionFromClient::look_up_aia_host(ByteString const& url, ByteString co
 {
     auto weak_self = make_weak_ptr<ConnectionFromClient>();
 
-    // Avoid leaking hostnames resolved by the proxy.
+    // A hostname-resolving proxy hides the actual destination addresses, so it cannot enforce the AIA public-address
+    // policy. Fail closed instead of asking the proxy to resolve an attacker-controlled certificate URL.
     if (proxy.has_value() && proxy->resolves_hostnames()) {
-        start_aia_fetch(url, fetch_url, move(proxy), {});
+        dbgln_if(REQUESTSERVER_DEBUG, "AIA: Refusing proxy-resolved fetch for {}", url);
+        abandon_aia_lookup(url);
         return;
     }
 
@@ -666,8 +668,9 @@ void ConnectionFromClient::look_up_aia_host(ByteString const& url, ByteString co
             auto self = weak_self.strong_ref();
             if (!self)
                 return;
-            if (dns_result->is_empty() || !dns_result->has_cached_addresses()) {
-                dbgln_if(REQUESTSERVER_DEBUG, "AIA: DNS lookup returned no addresses for {}", url);
+            auto addresses = dns_result->cached_addresses();
+            if (!are_safe_public_aia_addresses(addresses)) {
+                dbgln_if(REQUESTSERVER_DEBUG, "AIA: DNS lookup returned an empty or non-public address set for {}", url);
                 self->abandon_aia_lookup(url);
                 return;
             }

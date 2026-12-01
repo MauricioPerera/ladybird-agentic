@@ -45,6 +45,16 @@ static ByteString subject_common_name(X509* certificate)
     return ByteString { buffer };
 }
 
+static IPv4Address parse_ipv4(StringView address)
+{
+    return IPv4Address::from_string(address).value();
+}
+
+static IPv6Address parse_ipv6(StringView address)
+{
+    return IPv6Address::from_string(address).value();
+}
+
 TEST_CASE(ca_issuers_urls_returns_only_http_ca_issuers)
 {
     auto* leaf = parse_der(leaf_der_base64);
@@ -78,6 +88,73 @@ TEST_CASE(ca_issuers_urls_empty_without_extension)
     EXPECT(RequestServer::ca_issuers_urls(ca).is_empty());
 
     X509_free(ca);
+}
+
+TEST_CASE(aia_address_policy_rejects_non_public_ipv4_addresses)
+{
+    for (auto address : Array {
+             "0.0.0.1"sv,
+             "10.0.0.1"sv,
+             "100.64.0.1"sv,
+             "127.0.0.1"sv,
+             "169.254.169.254"sv,
+             "172.16.0.1"sv,
+             "192.0.0.1"sv,
+             "192.0.2.1"sv,
+             "192.88.99.1"sv,
+             "192.168.0.1"sv,
+             "198.18.0.1"sv,
+             "198.51.100.1"sv,
+             "203.0.113.1"sv,
+             "224.0.0.1"sv,
+             "255.255.255.255"sv,
+         }) {
+        EXPECT(!RequestServer::is_safe_public_aia_address(parse_ipv4(address)));
+    }
+
+    for (auto address : Array { "8.8.8.8"sv, "172.32.0.1"sv, "192.0.0.9"sv, "192.0.0.10"sv, "192.88.99.2"sv })
+        EXPECT(RequestServer::is_safe_public_aia_address(parse_ipv4(address)));
+}
+
+TEST_CASE(aia_address_policy_rejects_non_public_ipv6_addresses)
+{
+    for (auto address : Array {
+             "::"sv,
+             "::1"sv,
+             "::ffff:127.0.0.1"sv,
+             "::7f00:1"sv,
+             "64:ff9b::7f00:1"sv,
+             "64:ff9b:1::1"sv,
+             "100::1"sv,
+             "2001:2::1"sv,
+             "2001:db8::1"sv,
+             "2001:10::1"sv,
+             "2001:20::1"sv,
+             "2002:7f00:1::"sv,
+             "3fff::1"sv,
+             "fc00::1"sv,
+             "fe80::1"sv,
+             "fec0::1"sv,
+             "ff00::1"sv,
+         }) {
+        EXPECT(!RequestServer::is_safe_public_aia_address(parse_ipv6(address)));
+    }
+
+    for (auto address : Array { "2606:4700:4700::1111"sv, "64:ff9b::808:808"sv, "2002:808:808::"sv })
+        EXPECT(RequestServer::is_safe_public_aia_address(parse_ipv6(address)));
+}
+
+TEST_CASE(aia_address_policy_rejects_mixed_and_empty_answers)
+{
+    Vector<Variant<IPv4Address, IPv6Address>> addresses;
+    EXPECT(!RequestServer::are_safe_public_aia_addresses(addresses));
+
+    addresses.append(parse_ipv4("8.8.8.8"sv));
+    addresses.append(parse_ipv6("2606:4700:4700::1111"sv));
+    EXPECT(RequestServer::are_safe_public_aia_addresses(addresses));
+
+    addresses.append(parse_ipv4("10.0.0.1"sv));
+    EXPECT(!RequestServer::are_safe_public_aia_addresses(addresses));
 }
 
 TEST_CASE(parse_certificates_reads_der)
