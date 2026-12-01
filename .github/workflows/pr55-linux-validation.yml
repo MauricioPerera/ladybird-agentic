@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Verify candidate and test Rust message sizing and transport
         shell: bash
         run: |
@@ -52,7 +52,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 Meta/ladybird.py build --jobs 2 TestLibIPC
+          python3 Meta/ladybird.py deps --jobs 3
+          mapfile -t triplets < <(find Build/release/vcpkg_installed -maxdepth 1 -type d -name 'x64-linux*' -printf '%f\n')
+          test "${#triplets[@]}" = 1
+          triplet="${triplets[0]}"
+          export VCPKG_ROOT="$GITHUB_WORKSPACE/Build/vcpkg-release"
+          cmake --preset Release -B Build/release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DENABLE_GUI_TARGETS=OFF -DVCPKG_MANIFEST_INSTALL=OFF \
+            -DVCPKG_TARGET_TRIPLET="$triplet" -DVCPKG_HOST_TRIPLET="$triplet"
+          cmake --build Build/release --target TestLibIPC --parallel 3
           test_binary=$(find "$GITHUB_WORKSPACE/Build" -type f -name TestLibIPC -print -quit)
           test -n "$test_binary"
           test -x "$test_binary"
