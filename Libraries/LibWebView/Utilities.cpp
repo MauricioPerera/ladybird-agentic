@@ -46,7 +46,8 @@ static ErrorOr<ByteString> final_path_for_file_handle(int fd)
         path = ByteString::formatted("\\\\{}", path.substring_view(8));
     else if (path.starts_with("\\\\?\\"sv))
         path = path.substring(4);
-    return LexicalPath::canonicalized_path(path).replace("\\"sv, "/"sv, ReplaceMode::All).to_lowercase();
+    // Normalized handle paths preserve the filesystem spelling, including case-sensitive components.
+    return LexicalPath::canonicalized_path(path).replace("\\"sv, "/"sv, ReplaceMode::All);
 }
 #endif
 
