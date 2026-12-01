@@ -7,6 +7,7 @@ set(TEST_SOURCES
     TestGamepadStateBuffer.cpp
     TestInsecureRequestsPolicy.cpp
     TestKeyEvent.cpp
+    TestNavigationURLPolicy.cpp
     TestPermissionSnapshot.cpp
     TestPermissionsPolicy.cpp
     TestProhibitsMixedSecurityContexts.cpp

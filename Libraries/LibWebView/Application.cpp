@@ -7199,6 +7199,35 @@ MCPSecurityPolicy Application::mcp_security_policy() const
     };
 }
 
+Web::HTML::NavigationURLPolicy Application::mcp_navigation_url_policy_for(ViewImplementation const& view, URL::URL const& initial_url) const
+{
+    auto mcp_policy = mcp_security_policy();
+    Web::HTML::NavigationURLPolicy navigation_policy {
+        .allowed_domains = move(mcp_policy.allowed_domains),
+        .blocked_domains = move(mcp_policy.blocked_domains),
+        .allow_private_network = mcp_policy.allow_private_network,
+    };
+
+    navigation_policy.require_redirect_origin_approval = m_mcp_egress_tainted || !is_agent_isolated_container_id(view.container_id());
+    if (!navigation_policy.require_redirect_origin_approval)
+        return navigation_policy;
+
+    auto append_origin = [&](URL::URL const& url) {
+        if (!url.scheme().is_one_of("http"sv, "https"sv) || url.origin().is_opaque())
+            return;
+        auto origin = url.origin().serialize();
+        if (!navigation_policy.approved_redirect_origins.contains_slow(origin))
+            navigation_policy.approved_redirect_origins.append(move(origin));
+    };
+    append_origin(initial_url);
+    append_origin(view.url());
+    for (auto const& origin : m_mcp_egress_allowed_origins) {
+        if (!navigation_policy.approved_redirect_origins.contains_slow(origin))
+            navigation_policy.approved_redirect_origins.append(origin);
+    }
+    return navigation_policy;
+}
+
 Vector<MCP::CredentialMatchHint> Application::matching_credential_hints_for_view(URL::URL const& url, StringView container_id) const
 {
     if (!m_vault_store)
@@ -7794,13 +7823,14 @@ void Application::open_tab(Optional<String> url, bool activate, bool wait_for_lo
             return;
         }
 
+        auto navigation_policy = mcp_navigation_url_policy_for(*view, *parsed_url);
         if (wait_for_load) {
             wait_for_mcp_navigation(view->view_id(), move(cb));
-            view->load_from_browser_ui(*parsed_url);
+            view->load_from_browser_ui(*parsed_url, move(navigation_policy));
             return;
         }
 
-        view->load_from_browser_ui(*parsed_url);
+        view->load_from_browser_ui(*parsed_url, move(navigation_policy));
         JsonObject result;
         result.set("tab_id"sv, view->view_id());
         result.set("url"sv, parsed_url->to_string());
@@ -8058,7 +8088,7 @@ void Application::migrate_tab_container(u64 tab_id, String target_container_id, 
 
         if (source_url == URL::about_blank() || !wait_for_load) {
             if (source_url != URL::about_blank())
-                new_view->load_from_browser_ui(source_url);
+                new_view->load_from_browser_ui(source_url, mcp_navigation_url_policy_for(*new_view, source_url));
             JsonObject result;
             merge_migration_fields(result);
             result.set("url"sv, source_url.to_string());
@@ -8081,7 +8111,7 @@ void Application::migrate_tab_container(u64 tab_id, String target_container_id, 
             }
             cb(move(nav_res));
         });
-        new_view->load_from_browser_ui(source_url);
+        new_view->load_from_browser_ui(source_url, mcp_navigation_url_policy_for(*new_view, source_url));
     };
 
     if (source_url != URL::about_blank() && mcp_egress_requires_approval(source_url)) {
@@ -8132,13 +8162,14 @@ void Application::navigate_tab(u64 tab_id, String url, bool wait_for_load, MCP::
         }
         bool is_same_document_hash_navigation = current_view->url().scheme().is_one_of("http"sv, "https"sv)
             && parsed_url.equals(current_view->url(), URL::ExcludeFragment::Yes);
+        auto navigation_policy = mcp_navigation_url_policy_for(*current_view, parsed_url);
         if (wait_for_load && parsed_url != URL::about_blank() && !is_same_document_hash_navigation) {
             wait_for_mcp_navigation(tab_id, move(cb));
-            current_view->load_from_browser_ui(parsed_url);
+            current_view->load_from_browser_ui(parsed_url, move(navigation_policy));
             return;
         }
 
-        current_view->load_from_browser_ui(parsed_url);
+        current_view->load_from_browser_ui(parsed_url, move(navigation_policy));
         JsonObject result;
         result.set("tab_id"sv, tab_id);
         result.set("url"sv, parsed_url.to_string());

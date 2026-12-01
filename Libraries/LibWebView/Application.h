@@ -501,6 +501,7 @@ public:
     SkillStore& skill_store();
     VaultStore& vault_store();
     MCPSecurityPolicy mcp_security_policy() const;
+    Web::HTML::NavigationURLPolicy mcp_navigation_url_policy_for(ViewImplementation const&, URL::URL const& initial_url) const;
     Optional<MCPAccessMode> effective_container_mcp_policy(StringView container_id) const;
     MCPCapabilitySet effective_tab_capabilities(ViewImplementation const& view) const;
     String effective_tab_mcp_access_mode_name(ViewImplementation const& view) const;

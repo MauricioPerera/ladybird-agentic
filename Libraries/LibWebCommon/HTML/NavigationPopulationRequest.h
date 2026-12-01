@@ -15,6 +15,7 @@
 #include <LibWebCommon/ContentSecurityPolicy/Directives/NavigationType.h>
 #include <LibWebCommon/Export.h>
 #include <LibWebCommon/HTML/NavigationParamsDescriptor.h>
+#include <LibWebCommon/HTML/NavigationURLPolicy.h>
 #include <LibWebCommon/HTML/NavigationSourceSnapshot.h>
 #include <LibWebCommon/HTML/SessionHistoryEntryDescriptor.h>
 #include <LibWebCommon/HTML/TargetSnapshotParams.h>
@@ -45,6 +46,7 @@ struct NavigationStartRequest {
     Utf16String navigation_api_id;
     CrossProcessId directive_state_id;
     Optional<String> directive_state_value;
+    Optional<NavigationURLPolicy> navigation_url_policy;
 };
 
 // The serializable inputs needed to continue the navigate algorithm in the process selected to
@@ -58,6 +60,7 @@ struct NavigationPopulationRequest {
     Bindings::NavigationHistoryBehavior history_handling;
     UserNavigationInvolvement user_involvement;
     Utf16String navigation_id;
+    Optional<NavigationURLPolicy> navigation_url_policy;
 };
 
 // The result of running population through step 4. The UI process applies the redirect

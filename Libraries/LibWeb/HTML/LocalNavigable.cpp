@@ -2598,6 +2598,7 @@ static void create_navigation_params_by_fetching(
     GC::Ptr<LocalNavigable> navigable,
     GC::Ref<SourceSnapshotParams> source_snapshot_params,
     TargetSnapshotParams const& target_snapshot_params,
+    Optional<NavigationURLPolicy> const& navigation_url_policy,
     ContentSecurityPolicy::Directives::Directive::NavigationType csp_navigation_type,
     UserNavigationInvolvement user_involvement,
     Optional<Utf16String> navigation_id,
@@ -2639,6 +2640,7 @@ static void create_navigation_params_by_fetching(
     request->set_credentials_mode(Fetch::Infrastructure::Request::CredentialsMode::Include);
     request->set_use_url_credentials(true);
     request->set_redirect_mode(Fetch::Infrastructure::Request::RedirectMode::Manual);
+    request->set_navigation_url_policy(navigation_url_policy);
     request->set_replaces_client_id(active_document.relevant_settings_object().id);
     request->set_mode(Fetch::Infrastructure::Request::Mode::Navigate);
     if (WebDriver::BiDi::network_events_enabled() || WebDriver::BiDi::network_configuration_enabled())
@@ -2988,6 +2990,7 @@ static void create_navigation_params_for_population(
     PendingSessionHistoryEntryDescriptor const& entry,
     GC::Ref<SourceSnapshotParams> source_snapshot_params,
     TargetSnapshotParams const& target_snapshot_params,
+    Optional<NavigationURLPolicy> const& navigation_url_policy,
     UserNavigationInvolvement user_involvement,
     Optional<Utf16String> navigation_id,
     LocalNavigable::NavigationParamsVariant navigation_params,
@@ -3030,6 +3033,7 @@ static void create_navigation_params_for_population(
                 &navigable,
                 source_snapshot_params,
                 target_snapshot_params,
+                navigation_url_policy,
                 csp_navigation_type,
                 user_involvement,
                 navigation_id,
@@ -3116,6 +3120,7 @@ void LocalNavigable::populate_session_history_entry_document(NavigationPopulatio
         request.history_entry,
         source_snapshot_params,
         request.target_snapshot_params,
+        request.navigation_url_policy,
         request.user_involvement,
         request.navigation_id.is_empty() ? Optional<Utf16String> {} : Optional<Utf16String> { request.navigation_id },
         NullOrError {},
@@ -3553,6 +3558,7 @@ void LocalNavigable::create_navigation_params_for_navigation(NavigationPopulatio
         request.history_entry,
         source_snapshot_params,
         request.target_snapshot_params,
+        request.navigation_url_policy,
         request.user_involvement,
         request.navigation_id,
         move(navigation_params),

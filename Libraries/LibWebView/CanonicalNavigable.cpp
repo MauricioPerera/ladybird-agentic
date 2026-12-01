@@ -113,6 +113,7 @@ Web::HTML::PreparedNavigationDescriptor prepare_navigation_to_retry(Web::HTML::N
         .source_snapshot_params = request.source_snapshot_params,
         .initiator_origin_snapshot = request.initiator_origin,
         .initiator_base_url_snapshot = request.initiator_base_url.value_or(URL::about_blank()),
+        .navigation_url_policy = request.navigation_url_policy,
     });
 }
 
@@ -343,6 +344,7 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
         .navigation_api_id = generate_a_random_uuid(),
         .directive_state_id = {},
         .directive_state_value = {},
+        .navigation_url_policy = move(navigation.navigation_url_policy),
     };
     auto retry = prepare_navigation_to_retry(start_request);
     set_ongoing_navigation({
