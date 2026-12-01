@@ -23,6 +23,7 @@
 #include <LibURL/RustIntegration.h>
 #include <LibWeb/Bindings/IdleRequest.h>
 #include <LibWeb/Bindings/Intrinsics.h>
+#include <LibWeb/Bindings/MainThreadVM.h>
 #include <LibWeb/Bindings/PlatformObject.h>
 #include <LibWeb/Bindings/PrincipalHostDefined.h>
 #include <LibWeb/Bindings/Window.h>
@@ -351,6 +352,36 @@ JS::Realm& Window::principal_realm() const
     return wrapper->shape().realm();
 }
 
+GC::Ref<JS::Realm> Window::extension_realm(StringView extension_id)
+{
+    auto id = MUST(String::from_utf8(extension_id));
+    if (auto it = m_extension_realms.find(id); it != m_extension_realms.end())
+        return it->value;
+
+    auto context = browsing_context();
+    VERIFY(context);
+
+    auto extension_world = GC::Heap::the().allocate<Bindings::WrapperWorld>(Bindings::WrapperWorld::Type::Extension);
+    auto extension_execution_context = Bindings::create_a_new_javascript_realm(
+        principal_realm().vm(),
+        relevant_settings_object().agent_cluster_cross_origin_isolation_mode(),
+        [&](JS::Realm& realm) -> GC::Ref<JS::Object> {
+            return Bindings::create_global_object_wrapper(realm, GC::Ref { *this });
+        },
+        [&](JS::Realm& realm) -> GC::Ref<JS::Object> {
+            return context->window_proxy_for(*extension_world, realm)->object();
+        });
+
+    GC::Ref<JS::Realm> realm { *extension_execution_context->realm() };
+    auto intrinsics = realm->create<Bindings::Intrinsics>(*realm);
+    realm->set_host_defined(realm->heap().allocate<Bindings::HostDefined>(intrinsics, *extension_world, principal_realm()));
+    Bindings::cache_global_object_wrapper(*realm);
+    MUST(Bindings::initialize_window_web_interfaces(*this, *realm));
+
+    m_extension_realms.set(move(id), realm);
+    return realm;
+}
+
 EnvironmentSettingsObject& Window::relevant_settings_object() const
 {
     if (m_environment_settings_object)
@@ -366,6 +397,8 @@ void Window::visit_edges(JS::Cell::Visitor& visitor)
 
     visitor.visit(m_associated_document);
     visitor.visit(m_environment_settings_object);
+    for (auto const& realm : m_extension_realms)
+        visitor.visit(realm.value);
     visitor.visit(m_current_event);
     visitor.visit(m_screen);
     visitor.visit(m_location);
@@ -390,6 +423,8 @@ void Window::visit_edges(JS::Cell::Visitor& visitor)
 
 void Window::finalize()
 {
+    VERIFY(heap().is_collecting_everything() || m_extension_realms.is_empty());
+
     Base::finalize();
     WindowOrWorkerGlobalScopeMixin::finalize();
 }
@@ -1082,6 +1117,8 @@ void Window::invoke_idle_callback_timeout(u32 handle)
 void Window::set_associated_document(DOM::Document& document)
 {
     if (m_associated_document.ptr() != &document) {
+        clear_extension_realms();
+
         // The main-world Window wrapper caches the document attribute's JS
         // value. Clear it before changing the native association so the next
         // access wraps the new Document.
@@ -1089,6 +1126,21 @@ void Window::set_associated_document(DOM::Document& document)
             wrapper->clear_cached_accessor_value("document"_utf16_fly_string);
     }
     m_associated_document = &document;
+}
+
+void Window::discard_extension_realms(Badge<DOM::Document>)
+{
+    clear_extension_realms();
+}
+
+void Window::clear_extension_realms()
+{
+    for (auto const& realm : m_extension_realms) {
+        auto& world = Bindings::host_defined_wrapper_world(*realm.value);
+        if (!world.is_detached())
+            world.detach();
+    }
+    m_extension_realms.clear();
 }
 
 void Window::set_environment_settings_object(Badge<WindowEnvironmentSettingsObject>, WindowEnvironmentSettingsObject& settings_object)

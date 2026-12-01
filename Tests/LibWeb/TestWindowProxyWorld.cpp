@@ -5,6 +5,8 @@
  */
 
 #include <AK/RefCounted.h>
+#include <LibCore/AnonymousBuffer.h>
+#include <LibCore/EventLoop.h>
 #include <LibGC/CellAllocator.h>
 #include <LibGC/Function.h>
 #include <LibJS/Runtime/NativeFunction.h>
@@ -37,11 +39,16 @@ class TestPageClient final : public Web::PageClient {
     GC_DECLARE_ALLOCATOR(TestPageClient);
 
 public:
+    TestPageClient()
+        : m_palette(Gfx::PaletteImpl::create_with_anonymous_buffer(MUST(Core::AnonymousBuffer::create_with_size(sizeof(Gfx::SystemTheme)))))
+    {
+    }
+
     virtual Web::PageId id() const override { return Web::PageId { 1 }; }
     virtual Web::Page& page() override { return *m_page; }
     virtual Web::Page const& page() const override { return *m_page; }
     virtual bool is_connection_open() const override { return true; }
-    virtual Gfx::Palette palette() const override { VERIFY_NOT_REACHED(); }
+    virtual Gfx::Palette palette() const override { return m_palette; }
     virtual Web::DevicePixelRect screen_rect() const override { return {}; }
     virtual double zoom_level() const override { return 1; }
     virtual double device_pixel_ratio() const override { return 1; }
@@ -62,6 +69,7 @@ public:
         visitor.visit(m_page);
     }
 
+    Gfx::Palette m_palette;
     GC::Ptr<Web::Page> m_page;
     u64 m_next_cross_process_id { 1 };
 };
@@ -78,6 +86,7 @@ struct ListenerCall : RefCounted<ListenerCall> {
 
 TEST_CASE(per_world_windowproxy_and_window_wrapper)
 {
+    Core::EventLoop event_loop;
     Web::Platform::FontPlugin font_plugin(false);
     Web::Platform::FontPlugin::install(font_plugin);
 
@@ -234,5 +243,22 @@ TEST_CASE(per_world_windowproxy_and_window_wrapper)
     EXPECT(extension_proxy->window().ptr() == replacement_window.ptr());
     EXPECT(extension_proxy->object().shape().prototype() == nullptr);
 
+    auto isolated_extension_realm = window->extension_realm("storage-reader"sv);
+    EXPECT(isolated_extension_realm.ptr() == window->extension_realm("storage-reader"sv).ptr());
+    EXPECT(isolated_extension_realm.ptr() != window->extension_realm("other-extension"sv).ptr());
+
+    auto main_promise_resolve = run_script(window->principal_realm(), "Promise.resolve;"_utf16);
+    auto extension_promise_resolve = run_script(*isolated_extension_realm, "Promise.resolve;"_utf16);
+    EXPECT(main_promise_resolve.is_object() && extension_promise_resolve.is_object()
+        && &main_promise_resolve.as_object() != &extension_promise_resolve.as_object());
+
+    run_script(*isolated_extension_realm, "document.body.setAttribute('data-extension-ran', 'yes');"_utf16);
+    auto dom_value = run_script(window->principal_realm(), "document.body.getAttribute('data-extension-ran');"_utf16);
+    EXPECT(dom_value.is_string());
+    EXPECT_EQ(dom_value.as_string().utf16_string_view(), u"yes"sv);
+
+    extension_world->detach();
+    document->destroy();
+    event_loop.pump(Core::EventLoop::WaitMode::PollForEvents);
     vm.pop_execution_context();
 }
