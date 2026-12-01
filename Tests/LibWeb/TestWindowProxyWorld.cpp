@@ -39,6 +39,11 @@ class TestPageClient final : public Web::PageClient {
     GC_DECLARE_ALLOCATOR(TestPageClient);
 
 public:
+    TestPageClient()
+        : m_palette(Gfx::PaletteImpl::create_with_anonymous_buffer(MUST(Core::AnonymousBuffer::create_with_size(sizeof(Gfx::SystemTheme)))))
+    {
+    }
+
     virtual Web::PageId id() const override { return Web::PageId { 1 }; }
     virtual Web::Page& page() override { return *m_page; }
     virtual Web::Page const& page() const override { return *m_page; }
@@ -64,7 +69,7 @@ public:
         visitor.visit(m_page);
     }
 
-    Gfx::Palette m_palette { Gfx::PaletteImpl::create_with_anonymous_buffer(MUST(Core::AnonymousBuffer::create_with_size(sizeof(Gfx::SystemTheme)))) };
+    Gfx::Palette m_palette;
     GC::Ptr<Web::Page> m_page;
     u64 m_next_cross_process_id { 1 };
 };
