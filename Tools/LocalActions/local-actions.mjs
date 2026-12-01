@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+import { AssertionError } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -290,10 +291,11 @@ async function runReconciliation(repo, sha, deadline) {
     if (!results.pass || results.inputs.length !== inputs.length ||
         !inputs.every(({ sha256 }, index) => sha256 === results.inputs[index].sha256) ||
         digest(payload) !== results.report_sha256)
-      throw new Error("The loopback evidence does not match the committed CSVs and report bytes");
+      return { state: "failed", fixtures: inputs, message: "The loopback evidence does not match the committed CSVs and report bytes" };
     return { state: "passed", fixtures: inputs, evidence: results, report_json: payload.toString("utf8") };
   } catch (error) {
-    return { state: signal.aborted ? "error" : "failed", fixtures: inputs,
+    const state = !signal.aborted && error instanceof AssertionError ? "failed" : "error";
+    return { state, fixtures: inputs,
       message: signal.aborted ? "Check deadline expired" : error.message };
   }
 }

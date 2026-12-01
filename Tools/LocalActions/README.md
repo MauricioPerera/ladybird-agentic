@@ -29,6 +29,8 @@ Set `"reconciliation": true` in that workflow to add the Reconciliation App loop
 
 Both checks must pass for an opted-in commit. Local Actions saves the combined JSON at `results/<sha>/<run-id>.json` under its directory in Git metadata. The result includes the exact pushed SHA, the workflow and checker revisions, both CSV paths and SHA-256 hashes, and the verified report and its provenance. The JSON stays available after the temporary browser profiles close.
 
+Browser startup and connection errors allow a retry for the same SHA on the next push. A failed assertion records a failed check for that SHA and checker revision.
+
 Install the hooks from a trusted Ladybird checkout.
 
 ```sh
@@ -56,4 +58,4 @@ python3 -B Tools/LocalActions/test_offline.py \
   --require-offline
 ```
 
-Run `test_reconciliation.py` with the same `--ladybird`, `--disk`, and `--output` arguments to check both workflow stages against a temporary bare remote. It saves the JSON for an accepted push and a push rejected by reconciliation.
+Run `test_reconciliation.py` with the same `--ladybird`, `--disk`, and `--output` arguments to check both workflow stages against a temporary bare remote. It saves the JSON for a browser startup error, an accepted retry of the same SHA, and a push rejected by reconciliation.

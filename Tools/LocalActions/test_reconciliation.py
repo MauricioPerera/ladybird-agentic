@@ -84,8 +84,20 @@ def exercise(args, root):
             if session:
                 env["LADYBIRD_MCP_SESSION_ID"] = session
             git("push", "origin", legacy + ":refs/heads/legacy")
+
+            unavailable = root / "unavailable-browser"
+            unavailable.write_text("Synthetic file without a browser executable", encoding="utf-8")
+            env["LADYBIRD_LOCAL_ACTIONS_BINARY"] = str(unavailable)
+            blocked = git("push", "origin", good + ":refs/heads/main", succeeds=False)
+            check("Local Actions error " + good in blocked.stderr, "A browser startup failure must be retryable")
+            startup_error = evidence(good, "error")
+            check(startup_error["checks"]["reconciliation"]["state"] == "error", "The runner error was recorded as a failed check")
+            git("--git-dir", str(remote), "show-ref", "--verify", "refs/heads/main", succeeds=False)
+
+            env["LADYBIRD_LOCAL_ACTIONS_BINARY"] = str(args.ladybird)
             git("push", "origin", good + ":refs/heads/main")
             passed = evidence(good, "passed")
+            check(passed["run_id"] != startup_error["run_id"], "Restoring Ladybird must start a new run for the same SHA")
             reconciliation = passed["checks"]["reconciliation"]
             expected = [{"path": file, "sha256": hashlib.sha256(data).hexdigest()} for file, data in inputs.items()]
             check(reconciliation["fixtures"] == expected, "The passing run must use the CSVs from the pushed SHA")
@@ -103,7 +115,9 @@ def exercise(args, root):
             check(git("--git-dir", str(remote), "rev-parse", "refs/heads/main").stdout.strip() == good,
                   "The approved ref does not contain the checked SHA")
             git("--git-dir", str(remote), "show-ref", "--verify", "refs/heads/rejected", succeeds=False)
-            print(json.dumps({"legacy": legacy, "passed": good, "failed": bad, "report_sha256": proof["report_sha256"]}))
+            print(json.dumps({"legacy": legacy, "passed": good, "failed": bad, "recovered": good,
+                              "startup_error_run_id": startup_error["run_id"], "retry_run_id": passed["run_id"],
+                              "report_sha256": proof["report_sha256"]}))
         finally:
             if browser.poll() is None:
                 browser.terminate()

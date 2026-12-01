@@ -59,14 +59,16 @@ export async function startBrowser(binary, url, { app = false, signal } = {}) {
             body: JSON.stringify({ jsonrpc: "2.0", ...(notification ? {} : { id: ++sequence }), method, params }),
             signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
-        assert.equal(response.ok, true, "HTTP del MCP del navegador " + response.status);
+        if (!response.ok)
+            throw new Error("HTTP del MCP del navegador " + response.status);
         sessionId = response.headers.get("Mcp-Session-Id") || sessionId;
         const text = await response.text();
         if (notification && !text.trim())
             return;
         const line = text.split("\n").find(line => line.startsWith("data:"));
         const message = JSON.parse(line ? line.slice(5) : text);
-        assert.equal(message.error, undefined, method);
+        if (message.error !== undefined)
+            throw new Error("El MCP de Ladybird rechazó " + method);
         return message.result;
     }
 
@@ -118,6 +120,6 @@ export async function startBrowser(binary, url, { app = false, signal } = {}) {
         };
     } catch (error) {
         await close();
-        throw error;
+        throw new Error("No se pudo iniciar el navegador de prueba: " + error.message, { cause: error });
     }
 }
