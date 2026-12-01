@@ -14,6 +14,7 @@ Because Ladybird does not yet implement WebAssembly JSPI (`WebAssembly.Suspendin
 - **Snapshot-Isolated Prebuilt Data Disk (`UNKERNEL_DATA_DISK`):** Optional pre-provisioned `.img` (e.g., Alpine + `python3`) attached via `openDisk(..., { snapshot: true })` so guest writes never mutate the host `.img` across resets.
 - **Loopback-Only Artifact Fetch:** Fetches `GET /mcp/artifacts/<id>` strictly from `127.0.0.1` / `localhost` / `[::1]` using `Authorization: Bearer <LADYBIRD_MCP_TOKEN>` with **no `Origin` header**, inheriting Ladybird's pause kill-switch, `webmcp_only` restrictions, and Blind Vault secret-taint quarantine. Verifies `SHA-256` against `X-Ladybird-Artifact-Sha256`.
 - **Bounded Execution:** `timeout_ms` capped at `60000` (aborted VMs are reset cleanly) and output per stream capped at `1 MiB`.
+- **Bounded Output Filesystem**. `/mnt/out` applies a `64 MiB` quota to the combined file sizes and a `512`-entry limit. A file's largest recorded size still counts while its backing buffer is retained after truncation or unlinking. Inventories contain up to `256` files and `64 KiB` of JSON.
 
 ## Setup & Usage
 
