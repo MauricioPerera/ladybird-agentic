@@ -15,6 +15,7 @@
 #include <LibWebCommon/ContentSecurityPolicy/Directives/NavigationType.h>
 #include <LibWebCommon/Export.h>
 #include <LibWebCommon/HTML/InitialInsertion.h>
+#include <LibWebCommon/HTML/NavigationURLPolicy.h>
 #include <LibWebCommon/HTML/NavigationSourceSnapshot.h>
 #include <LibWebCommon/HTML/POSTResource.h>
 #include <LibWebCommon/HTML/SerializationRecords.h>
@@ -36,6 +37,7 @@ struct PreparedNavigationDescriptor {
     NavigationSourceSnapshot source_snapshot_params;
     URL::Origin initiator_origin_snapshot;
     URL::URL initiator_base_url_snapshot;
+    Optional<NavigationURLPolicy> navigation_url_policy;
 };
 
 }

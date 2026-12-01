@@ -438,6 +438,27 @@ void FlowRunner::run_next_step(String const& run_id)
         auto execute_open = [this, run_id, idx, tab_id = run.tab_id, require_mcp = run.require_mcp_permission, wait_for_load = step.wait_for_load, timeout_ms](ViewImplementation& target_view, ActiveRun& target_run, URL::URL const& target_url) {
             target_run.expected_origin = serialize_flow_web_origin(target_url);
             target_run.pending_open.clear();
+            auto load_target = [&](bool track_commit) {
+                auto navigation = target_view.traversable().prepare_navigation(target_url);
+                if (require_mcp) {
+                    auto navigation_policy = m_application.mcp_navigation_url_policy_for(target_view, target_url);
+                    if (target_run.allowed_origins.has_value()) {
+                        navigation_policy.require_redirect_origin_approval = true;
+                        for (auto const& origin : *target_run.allowed_origins) {
+                            if (!navigation_policy.approved_redirect_origins.contains_slow(origin))
+                                navigation_policy.approved_redirect_origins.append(origin);
+                        }
+                    }
+                    navigation.navigation_url_policy = move(navigation_policy);
+                }
+                if (track_commit) {
+                    target_run.pending_open = PendingOpen {
+                        navigation.navigation_id,
+                        MonotonicTime::now() + AK::Duration::from_milliseconds(timeout_ms),
+                    };
+                }
+                target_view.load(move(navigation), UserSelectedLocalFile {});
+            };
             if (wait_for_load && target_url != URL::about_blank()) {
                 auto expected_origin = target_run.expected_origin;
                 target_run.nav_wait_id = m_application.start_automation_navigation_wait(tab_id, timeout_ms, require_mcp, [weak_self = make_weak_ptr<FlowRunner>(), run_id, idx, tab_id, require_mcp, expected_origin = move(expected_origin)](ErrorOr<void> result) {
@@ -470,15 +491,10 @@ void FlowRunner::run_next_step(String const& run_id)
                     }
                     weak_self->complete_current_step(run_id, idx);
                 });
-                target_view.load_from_browser_ui(target_url);
+                load_target(false);
                 return;
             }
-            auto navigation = target_view.traversable().prepare_navigation(target_url);
-            target_run.pending_open = PendingOpen {
-                navigation.navigation_id,
-                MonotonicTime::now() + AK::Duration::from_milliseconds(timeout_ms),
-            };
-            target_view.load(move(navigation), UserSelectedLocalFile {});
+            load_target(true);
             complete_current_step(run_id, idx);
         };
         if (run.require_mcp_permission) {

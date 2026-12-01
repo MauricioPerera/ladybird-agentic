@@ -308,6 +308,7 @@ public:
 
     // A URL the user chose in the browser's UI. Loading a file: URL this way grants a root for that file.
     void load_from_browser_ui(URL::URL const&, Web::Bindings::NavigationHistoryBehavior = Web::Bindings::NavigationHistoryBehavior::Auto);
+    void load_from_browser_ui(URL::URL const&, Web::HTML::NavigationURLPolicy, Web::Bindings::NavigationHistoryBehavior = Web::Bindings::NavigationHistoryBehavior::Auto);
 
     // Shown by about:certificate so only the user, never a web page, can answer it.
     struct CertificateWarning {
