@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Base64.h>
 #include <AK/ByteBuffer.h>
 #include <AK/ByteString.h>
 #include <AK/IPv4Address.h>
@@ -26,6 +27,7 @@
 namespace MCP {
 
 static constexpr size_t MAX_REQUEST_BYTES = 4 * 1024 * 1024;
+static constexpr size_t MAX_ARTIFACT_LINEAGE_HEADER_BYTES = 12 * 1024;
 static constexpr size_t MAX_ACTIVE_CONNECTIONS = 64;
 static constexpr size_t MAX_SSE_CLIENTS = 8;
 static constexpr size_t MAX_SUBSCRIBED_RESOURCES = 128;
@@ -52,6 +54,41 @@ static bool is_valid_artifact_id(StringView id)
             return false;
     }
     return true;
+}
+
+static Optional<JsonObject> decode_artifact_lineage(StringView encoded)
+{
+    if (encoded.is_empty() || encoded.length() > MAX_ARTIFACT_LINEAGE_HEADER_BYTES)
+        return {};
+    auto decoded = AK::decode_base64(encoded, AK::LastChunkHandling::Strict);
+    if (decoded.is_error())
+        return {};
+    auto parsed = JsonValue::from_string(StringView { decoded.value().bytes() });
+    if (parsed.is_error() || !parsed.value().is_object())
+        return {};
+    auto const& lineage = parsed.value().as_object();
+    auto run_id = lineage.get_string("run_id"sv);
+    auto inputs = lineage.get_array("inputs"sv);
+    if (lineage.size() != 2 || !run_id.has_value() || !is_valid_artifact_id(*run_id) || !inputs.has_value())
+        return {};
+    for (auto const& input : inputs->values()) {
+        if (!input.is_object())
+            return {};
+        auto const& file = input.as_object();
+        auto digest = file.get_string("sha256"sv);
+        auto artifact_id = file.get_string("artifact_id"sv);
+        auto inline_path = file.get_string("inline_path"sv);
+        if (file.size() != 2 || !digest.has_value() || digest->bytes().size() != 64 || artifact_id.has_value() == inline_path.has_value())
+            return {};
+        for (auto ch : digest->bytes()) {
+            if (!(ch >= 'a' && ch <= 'f') && !(ch >= '0' && ch <= '9'))
+                return {};
+        }
+        if ((artifact_id.has_value() && !is_valid_artifact_id(*artifact_id))
+            || (inline_path.has_value() && (inline_path->is_empty() || inline_path->bytes_as_string_view().contains('\0'))))
+            return {};
+    }
+    return lineage;
 }
 
 static String sanitize_artifact_header_value(StringView value)
@@ -1682,6 +1719,23 @@ private:
             auto sens_hdr = find_header(request, "X-Ladybird-Artifact-Sensitive"sv);
             bool sensitive_source = sens_hdr.has_value()
                 && (sens_hdr->trim_whitespace().equals_ignoring_ascii_case("true"sv) || sens_hdr->trim_whitespace() == "1"sv);
+            String sandbox_runtime;
+            if (auto runtime_header = find_header(request, "X-Ladybird-Artifact-Runtime"sv); runtime_header.has_value()) {
+                auto runtime = runtime_header->trim_whitespace();
+                if (!runtime.is_one_of("unkernel"sv, "berrry-wine"sv)) {
+                    send_http_text_error(400, "Bad Request: Invalid X-Ladybird-Artifact-Runtime"sv);
+                    return;
+                }
+                sandbox_runtime = MUST(String::from_utf8(runtime));
+            }
+            Optional<JsonObject> sandbox_lineage;
+            if (auto lineage_header = find_header(request, "X-Ladybird-Artifact-Lineage"sv); lineage_header.has_value()) {
+                sandbox_lineage = decode_artifact_lineage(lineage_header->trim_whitespace());
+                if (sandbox_runtime.is_empty() || !sandbox_lineage.has_value()) {
+                    send_http_text_error(400, "Bad Request: Invalid X-Ladybird-Artifact-Lineage"sv);
+                    return;
+                }
+            }
             auto mime = sanitize_artifact_header_value(raw_ctype.trim_whitespace());
             auto copied = ByteBuffer::copy(request.body().bytes());
             if (copied.is_error()) {
@@ -1689,7 +1743,7 @@ private:
                 return;
             }
 
-            auto res = m_server->m_delegate.publish_tab_artifact(move(kind), move(label), move(mime), copied.release_value(), sensitive_source);
+            auto res = m_server->m_delegate.publish_tab_artifact(move(kind), move(label), move(mime), copied.release_value(), sensitive_source, move(sandbox_runtime), move(sandbox_lineage));
             auto audited_id = res.metadata.has_value()
                 ? res.metadata->get_string("artifact_id"sv).value_or(String {})
                 : res.error;
@@ -1748,6 +1802,12 @@ private:
             if (!result.payload->source_origin.is_empty())
                 extra_headers.appendff("X-Ladybird-Artifact-Origin: {}\r\n", sanitize_artifact_header_value(result.payload->source_origin));
             extra_headers.appendff("X-Ladybird-Artifact-Sensitive: {}\r\n", result.payload->sensitive_source ? "true"sv : "false"sv);
+            if (!result.payload->sandbox_runtime.is_empty())
+                extra_headers.appendff("X-Ladybird-Artifact-Runtime: {}\r\n", sanitize_artifact_header_value(result.payload->sandbox_runtime));
+            if (result.payload->sandbox_lineage.has_value()) {
+                auto lineage = JsonValue { *result.payload->sandbox_lineage }.serialized();
+                extra_headers.appendff("X-Ladybird-Artifact-Lineage: {}\r\n", MUST(encode_base64(lineage.bytes())));
+            }
             if (!result.payload->label.is_empty())
                 extra_headers.appendff("X-Ladybird-Artifact-Label: {}\r\n", sanitize_artifact_header_value(result.payload->label));
             auto mime = result.payload->mime_type.is_empty() ? "application/octet-stream"_string : sanitize_artifact_header_value(result.payload->mime_type);

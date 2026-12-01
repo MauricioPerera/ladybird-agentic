@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mesa de conciliación</title>
+<link rel="stylesheet" href="styles.css">
+<script src="app.js" defer></script>
+<main>
+    <header class="page-header">
+        <h1>Mesa de conciliación</h1>
+        <p>Compara pedidos y pagos por folio. Revisa las diferencias antes de descargar el informe.</p>
+    </header>
+    <form id="inputs" class="panel">
+        <h2>Archivos de entrada</h2>
+        <div class="files">
+            <label>Pedidos <input id="orders" type="file" accept=".csv,text/csv" required></label>
+            <label>Pagos <input id="payments" type="file" accept=".csv,text/csv" required></label>
+        </div>
+        <p class="hint">CSV UTF-8 con encabezado <code>folio,importe</code>, punto decimal y hasta 64 KiB por archivo.</p>
+        <div class="actions">
+            <button id="start" type="submit">Conciliar archivos</button>
+            <p id="status" role="status">Selecciona los dos archivos para empezar.</p>
+        </div>
+        <p id="error" class="error" role="alert" hidden></p>
+    </form>
+    <section id="result" class="panel" aria-labelledby="result-title" hidden>
+        <div class="section-header">
+            <h2 id="result-title">Resultado</h2>
+            <a id="download" download="conciliacion.json">Descargar informe JSON</a>
+        </div>
+        <dl id="metrics" class="metrics"></dl>
+        <label class="filter"><input id="differences" type="checkbox"> Mostrar solo diferencias</label>
+        <div class="table-scroll">
+            <table>
+                <caption class="sr-only">Comparación de pedidos y pagos por folio</caption>
+                <thead><tr><th scope="col">Folio</th><th scope="col">Pedido</th><th scope="col">Pago</th><th scope="col">Estado</th></tr></thead>
+                <tbody id="rows"></tbody>
+            </table>
+        </div>
+        <p id="empty" class="hint" hidden>Sin filas para mostrar.</p>
+        <details>
+            <summary>Ejecución y archivos de origen</summary>
+            <dl id="lineage"></dl>
+        </details>
+    </section>
+</main>
+</html>

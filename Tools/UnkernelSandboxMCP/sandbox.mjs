@@ -1,8 +1,9 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createKernel, defaultCacheDir, fetchDistro, FsError, MemoryFs, nodeFs, openDisk } from "unkernel/node";
+import { artifactSha256, openArtifactBus } from "../ArtifactBus/client.mjs";
+import { beginArtifactRun, OutputLineage, snapshotOutputs } from "../ArtifactBus/lineage.mjs";
 
 const ARTIFACT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const DEFAULT_EXEC_TIMEOUT_MS = 15_000;
@@ -14,8 +15,6 @@ const MIN_OUTPUT_BYTES_LIMIT = 1024;
 const DEFAULT_READ_MAX_BYTES = 524_288;
 const MAX_READ_MAX_BYTES = 2_097_152;
 const MAX_INLINE_FILE_BYTES = 2 * 1024 * 1024;
-const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
-const MAX_PUBLISH_BYTES = 3 * 1024 * 1024;
 const DEFAULT_OUT_MAX_BYTES = 64 * 1024 * 1024;
 const DEFAULT_OUT_MAX_ENTRIES = 512;
 const DEFAULT_OUT_MAX_FILES = 256;
@@ -356,25 +355,6 @@ function sanitizeRelativePath(relPath) {
   return segments.join("/");
 }
 
-function isAllowedLoopbackHost(hostname) {
-  const lower = hostname.toLowerCase();
-  return lower === "127.0.0.1" || lower === "localhost" || lower === "[::1]" || lower === "::1";
-}
-
-function validateLadybirdMcpUrl(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== "string") {
-    throw new Error("LADYBIRD_MCP_URL is not configured");
-  }
-  const parsed = new URL(rawUrl.trim());
-  if (parsed.protocol !== "http:") {
-    throw new Error("LADYBIRD_MCP_URL must use http:// on loopback");
-  }
-  if (!isAllowedLoopbackHost(parsed.hostname)) {
-    throw new Error(`Refusing non-loopback Ladybird MCP host: ${parsed.hostname}`);
-  }
-  return parsed.origin;
-}
-
 function extensionForArtifact(mimeType, kind) {
   const baseMime = String(mimeType || "").split(";")[0].trim().toLowerCase();
   if (baseMime === "image/png" || kind === "screenshot") return ".png";
@@ -598,7 +578,8 @@ export class UnkernelSandbox {
     }
     this.outFs = createBoundedMemoryFs(this.outLimits);
     this.mountedArtifacts = new Map();
-    this.inlineFiles = new Set();
+    this.inlineFiles = new Map();
+    this.outputLineage = new OutputLineage();
     this.sensitiveTainted = false;
   }
 
@@ -744,7 +725,7 @@ export class UnkernelSandbox {
         max_inventory_bytes: this.outLimits.maxInventoryBytes,
       },
       mounted_artifacts: Array.from(this.mountedArtifacts.values()),
-      inline_files: Array.from(this.inlineFiles.values()),
+      inline_files: Array.from(this.inlineFiles.keys()),
       out_files: this.listOutFiles(),
       vm_stats: this.vm ? this.vm.stats() : null,
     };
@@ -758,19 +739,7 @@ export class UnkernelSandbox {
       throw new Error("Cannot mount more than 32 artifacts per call");
     }
 
-    const origin = validateLadybirdMcpUrl(opts.ladybirdMcpUrl || process.env.LADYBIRD_MCP_URL);
-    const token = (process.env.LADYBIRD_MCP_TOKEN || "").trim();
-    if (!token) {
-      throw new Error("LADYBIRD_MCP_TOKEN is not configured");
-    }
-    const sessionId = (process.env.LADYBIRD_MCP_SESSION_ID || "").trim();
-
-    const headers = {
-      Authorization: `Bearer ${token}`,
-    };
-    if (sessionId) {
-      headers["Mcp-Session-Id"] = sessionId;
-    }
+    const bus = openArtifactBus(opts.ladybirdMcpUrl);
 
     const mounted = [];
     for (const rawId of artifactIds) {
@@ -778,47 +747,21 @@ export class UnkernelSandbox {
         throw new Error(`Invalid artifact ID '${String(rawId)}'`);
       }
 
-      const resp = await fetch(`${origin}/mcp/artifacts/${encodeURIComponent(rawId)}`, {
-        method: "GET",
-        headers,
-      });
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => "");
-        throw new Error(`Ladybird MCP refused artifact '${rawId}' (${resp.status}): ${errText}`);
-      }
-
-      const rawBuf = Buffer.from(await resp.arrayBuffer());
-      if (rawBuf.byteLength > MAX_ARTIFACT_BYTES) {
-        throw new Error(`Artifact '${rawId}' exceeds 8 MiB sandbox mount limit`);
-      }
-
-      const actualSha = crypto.createHash("sha256").update(rawBuf).digest("hex");
-      const declaredSha = (resp.headers.get("x-ladybird-artifact-sha256") || "").trim().toLowerCase();
-      if (declaredSha && actualSha !== declaredSha) {
-        throw new Error(`SHA-256 mismatch while fetching artifact '${rawId}'`);
-      }
-
-      const kind = resp.headers.get("x-ladybird-artifact-kind") || "unknown";
-      const label = resp.headers.get("x-ladybird-artifact-label") || "";
-      const container = resp.headers.get("x-ladybird-artifact-container") || "";
-      const sourceOrigin = resp.headers.get("x-ladybird-artifact-origin") || "";
-      const sensitiveHeader = (resp.headers.get("x-ladybird-artifact-sensitive") || "").trim().toLowerCase();
-      const sensitiveSource = sensitiveHeader === "true" || sensitiveHeader === "1" || sensitiveHeader === "yes";
-      if (sensitiveSource) {
+      const { bytes, metadata } = await bus.fetchArtifact(rawId);
+      if (metadata.sensitive_source) {
         this.sensitiveTainted = true;
       }
-      const mimeType = resp.headers.get("content-type") || "application/octet-stream";
-      const ext = extensionForArtifact(mimeType, kind);
+      const ext = extensionForArtifact(metadata.mime_type, metadata.kind);
       const guestRel = `${rawId}${ext}`;
 
-      this.artifactsFs.writeFile(`/${guestRel}`, new Uint8Array(rawBuf), { mode: 0o444 });
+      this.artifactsFs.writeFile(`/${guestRel}`, new Uint8Array(bytes), { mode: 0o444 });
       this.artifactsFs.mkdirp("/by-label", { mode: 0o555 });
       const usedLabels = new Set(
         Array.from(this.mountedArtifacts.values())
           .map((m) => m.guest_label_path && path.posix.basename(m.guest_label_path))
           .filter(Boolean),
       );
-      let candidateLabel = sanitizeLabelFilename(label, rawId, ext);
+      let candidateLabel = sanitizeLabelFilename(metadata.label, rawId, ext);
       if (usedLabels.has(candidateLabel)) {
         const parsedExt = path.posix.extname(candidateLabel);
         const stem = parsedExt ? candidateLabel.slice(0, -parsedExt.length) : candidateLabel;
@@ -828,19 +771,11 @@ export class UnkernelSandbox {
         }
         candidateLabel = `${stem}_${idx}${parsedExt}`;
       }
-      this.artifactsFs.writeFile(`/by-label/${candidateLabel}`, new Uint8Array(rawBuf), { mode: 0o444 });
+      this.artifactsFs.writeFile(`/by-label/${candidateLabel}`, new Uint8Array(bytes), { mode: 0o444 });
       const meta = {
-        id: rawId,
+        ...metadata,
         guest_path: `/mnt/artifacts/${guestRel}`,
         guest_label_path: `/mnt/artifacts/by-label/${candidateLabel}`,
-        kind,
-        label,
-        source_container: container,
-        source_origin: sourceOrigin,
-        sensitive_source: sensitiveSource,
-        mime_type: mimeType,
-        byte_length: rawBuf.byteLength,
-        sha256: actualSha,
       };
       this.mountedArtifacts.set(rawId, meta);
       mounted.push(meta);
@@ -872,7 +807,7 @@ export class UnkernelSandbox {
       }
       const fsPath = `/inline/${rel}`;
       this.artifactsFs.writeFile(fsPath, new Uint8Array(encoded), { mode: 0o444 });
-      this.inlineFiles.add(`/mnt/artifacts${fsPath}`);
+      this.inlineFiles.set(`/mnt/artifacts${fsPath}`, artifactSha256(encoded));
     }
   }
 
@@ -915,6 +850,9 @@ export class UnkernelSandbox {
     }
 
     const vm = await this.ensureBooted();
+    const run = beginArtifactRun(this.mountedArtifacts, this.inlineFiles);
+    const readOutputBytes = (relativePath) => this.outFs.readFile(`/${relativePath}`);
+    const before = snapshotOutputs(this.listOutFiles(), readOutputBytes);
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -952,20 +890,23 @@ export class UnkernelSandbox {
 
     const stdoutClipped = truncateUtf8OrBytes(result.stdout, boundedMaxOut);
     const stderrClipped = truncateUtf8OrBytes(result.stderr, boundedMaxOut);
+    const outFiles = this.listOutFiles();
+    this.outputLineage.record(run, before, snapshotOutputs(outFiles, readOutputBytes));
 
     return {
+      sandbox_run_id: run.run_id,
       exit_code: result.exitCode,
       signal: result.signal,
       stdout: stdoutClipped.text,
       stderr: stderrClipped.text,
       truncated: stdoutClipped.truncated || stderrClipped.truncated,
       elapsed_ms: Date.now() - started,
-      out_files: this.listOutFiles(),
+      out_files: outFiles,
       mounted_artifacts: Array.from(this.mountedArtifacts.values()),
     };
   }
 
-  readOutput(relativePath, { encoding = "utf8", maxBytes } = {}) {
+  readOutput(relativePath, { encoding = "utf8", maxBytes, includeLineage = false } = {}) {
     const rel = sanitizeRelativePath(relativePath);
     if (encoding !== "utf8" && encoding !== "base64") {
       throw new Error("Parameter 'encoding' must be 'utf8' or 'base64'");
@@ -978,6 +919,10 @@ export class UnkernelSandbox {
     }
     const raw = this.outFs.readFile(fsPath);
     const truncated = raw.byteLength > boundedMax;
+    if (includeLineage && truncated) {
+      throw new Error("Reading output provenance requires the complete file");
+    }
+    const lineage = includeLineage ? this.outputLineage.require(rel, raw) : null;
     const slice = truncated ? raw.subarray(0, boundedMax) : raw;
     const buf = Buffer.from(slice);
     return {
@@ -988,6 +933,7 @@ export class UnkernelSandbox {
       truncated,
       encoding,
       sensitive_tainted: this.sensitiveTainted,
+      ...(lineage ? { sandbox_lineage: lineage } : {}),
       content: encoding === "base64" ? buf.toString("base64") : buf.toString("utf8"),
     };
   }
@@ -999,49 +945,16 @@ export class UnkernelSandbox {
     if (!st || st.type !== "file") {
       throw new Error(`Output file '/mnt/out/${rel}' does not exist`);
     }
-    const raw = this.outFs.readFile(fsPath);
-    if (raw.byteLength === 0) {
-      throw new Error(`Output file '/mnt/out/${rel}' is empty`);
-    }
-    if (raw.byteLength > MAX_PUBLISH_BYTES) {
-      throw new Error(`Output file '/mnt/out/${rel}' exceeds 3 MiB publish limit`);
-    }
-
-    const origin = validateLadybirdMcpUrl(ladybirdMcpUrl || process.env.LADYBIRD_MCP_URL);
-    const token = (process.env.LADYBIRD_MCP_TOKEN || "").trim();
-    if (!token) {
-      throw new Error("LADYBIRD_MCP_TOKEN is not configured");
-    }
-    const sessionId = (process.env.LADYBIRD_MCP_SESSION_ID || "").trim();
-    const resolvedMime = String(mimeType || mimeTypeForOutputPath(rel)).replace(/[\r\n]+/g, " ").trim();
-    const resolvedLabel = String(label || path.posix.basename(rel))
-      .replace(/[^\x20-\x7e]+/g, "_")
-      .trim()
-      .slice(0, 128);
-
-    const headers = {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": resolvedMime,
-      "X-Ladybird-Artifact-Kind": "sandbox_output",
-      "X-Ladybird-Artifact-Label": resolvedLabel || path.posix.basename(rel),
-    };
-    if (this.sensitiveTainted) {
-      headers["X-Ladybird-Artifact-Sensitive"] = "true";
-    }
-    if (sessionId) {
-      headers["Mcp-Session-Id"] = sessionId;
-    }
-
-    const resp = await fetch(`${origin}/mcp/artifacts`, {
-      method: "POST",
-      headers,
-      body: Buffer.from(raw),
+    const bytes = this.outFs.readFile(fsPath);
+    const lineage = this.outputLineage.require(rel, bytes);
+    const bus = openArtifactBus(ladybirdMcpUrl);
+    return bus.publishArtifact(bytes, {
+      runtime: "unkernel",
+      label: String(label || path.posix.basename(rel)),
+      mimeType: String(mimeType || mimeTypeForOutputPath(rel)),
+      sensitive: this.sensitiveTainted,
+      lineage,
     });
-    const respText = await resp.text().catch(() => "");
-    if (!resp.ok) {
-      throw new Error(`Ladybird MCP refused artifact publish (${resp.status}): ${respText}`);
-    }
-    return JSON.parse(respText);
   }
 
   async reset() {
@@ -1068,6 +981,7 @@ export class UnkernelSandbox {
     this.outFs = createBoundedMemoryFs(this.outLimits);
     this.mountedArtifacts.clear();
     this.inlineFiles.clear();
+    this.outputLineage.clear();
     this.sensitiveTainted = false;
     return {
       reset: true,

@@ -84,6 +84,46 @@ private:
     ByteString m_test_directory;
 };
 
+TEST_CASE(sandbox_artifact_publish_preserves_runtime_origin)
+{
+    TestEnvironment environment;
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto& delegate = static_cast<MCP::MCPDelegate&>(*app);
+    struct PublishCase {
+        StringView runtime;
+        StringView source_url;
+    };
+    for (auto const& test_case : Array {
+             PublishCase { "unkernel"sv, "unkernel://sandbox/mnt/out"sv },
+             PublishCase { "berrry-wine"sv, "berrry-wine://sandbox/output"sv },
+             PublishCase { ""sv, ""sv },
+         }) {
+        auto bytes = TRY_OR_FAIL(ByteBuffer::copy("Fixture output"sv.bytes()));
+        auto runtime = TRY_OR_FAIL(String::from_utf8(test_case.runtime));
+        Optional<JsonObject> lineage;
+        if (!runtime.is_empty())
+            lineage = TRY_OR_FAIL(JsonValue::from_string(R"({"run_id":"fixture-run","inputs":[]})"sv)).as_object();
+        auto published = delegate.publish_tab_artifact("sandbox_output"_string, "fixture"_string, "text/plain"_string, move(bytes), true, runtime, lineage);
+        EXPECT_EQ(published.http_status, 201u);
+        VERIFY(published.metadata.has_value());
+        EXPECT_EQ(published.metadata->get_string("source_url"sv), TRY_OR_FAIL(String::from_utf8(test_case.source_url)));
+        if (runtime.is_empty())
+            EXPECT(!published.metadata->has("sandbox_runtime"sv));
+        else
+            EXPECT_EQ(published.metadata->get_string("sandbox_runtime"sv), runtime);
+
+        auto artifact_id = published.metadata->get_string("artifact_id"sv).value();
+        auto stored = delegate.read_tab_artifact(artifact_id.bytes_as_string_view());
+        EXPECT_EQ(stored.http_status, 200u);
+        VERIFY(stored.payload.has_value());
+        EXPECT_EQ(stored.payload->sandbox_runtime, runtime);
+        EXPECT_EQ(stored.payload->sandbox_lineage.has_value(), lineage.has_value());
+        if (lineage.has_value())
+            EXPECT_EQ(stored.payload->sandbox_lineage->get_string("run_id"sv), "fixture-run"_string);
+        EXPECT(stored.payload->sensitive_source);
+    }
+}
+
 static ErrorOr<Core::AnonymousBuffer> load_test_theme()
 {
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);

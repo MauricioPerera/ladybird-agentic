@@ -78,6 +78,8 @@ struct ArtifactPayload {
     ByteBuffer bytes {};
     bool is_binary { false };
     bool sensitive_source { false };
+    String sandbox_runtime {};
+    Optional<JsonObject> sandbox_lineage {};
 };
 
 struct ArtifactReadResult {
@@ -267,13 +269,15 @@ public:
         (void)artifact_id;
         return { .http_status = 404, .error = "Tab artifact not found"_string, .payload = {} };
     }
-    virtual ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source)
+    virtual ArtifactPublishResult publish_tab_artifact(String kind, String label, String mime_type, ByteBuffer bytes, bool sensitive_source, String sandbox_runtime, Optional<JsonObject> sandbox_lineage)
     {
         (void)kind;
         (void)label;
         (void)mime_type;
         (void)bytes;
         (void)sensitive_source;
+        (void)sandbox_runtime;
+        (void)sandbox_lineage;
         return { .http_status = 501, .error = "publish_tab_artifact not implemented"_string, .metadata = {} };
     }
     virtual void open_artifact_preview(String artifact_id, bool activate, bool wait_for_load, OnToolCallComplete on_complete)
