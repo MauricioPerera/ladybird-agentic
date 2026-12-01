@@ -4096,13 +4096,13 @@ void ViewImplementation::set_loading_state(bool is_loading)
         on_loading_state_change(is_loading);
 }
 
-void ViewImplementation::run_webdriver_content_command(u64 command_id, Web::WebDriver::SessionBrowsingContext browsing_context, String const& name, JsonValue payload, Vector<String> arguments)
+void ViewImplementation::run_webdriver_content_command(u64 command_id, Web::WebDriver::SessionBrowsingContext browsing_context, String const& name, JsonValue payload, Vector<String> arguments, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files)
 {
     Optional<Web::HTML::CrossProcessId> navigable_id;
     if (browsing_context == Web::WebDriver::SessionBrowsingContext::Current)
         navigable_id = m_webdriver_current_navigable_id;
 
-    run_webdriver_content_command(command_id, navigable_id, name, move(payload), move(arguments));
+    run_webdriver_content_command(command_id, navigable_id, name, move(payload), move(arguments), WebDriverProtocol::Classic, move(approved_files));
 }
 
 void ViewImplementation::run_webdriver_bidi_content_command(u64 command_id, Web::HTML::CrossProcessId navigable_id, String const& method, JsonValue params)
@@ -4121,15 +4121,15 @@ void ViewImplementation::run_webdriver_bidi_content_command(WebContentPage& targ
     target.async_run_webdriver_bidi_command(command_id, navigable_id, method, move(params));
 }
 
-void ViewImplementation::run_webdriver_content_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, WebDriverProtocol protocol)
+void ViewImplementation::run_webdriver_content_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, WebDriverProtocol protocol, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files)
 {
     if (Web::WebDriver::is_input_state_command(name)) {
-        m_webdriver_input_commands.append({ command_id, { navigable_id, name, move(payload), move(arguments), protocol } });
+        m_webdriver_input_commands.append({ command_id, { navigable_id, name, move(payload), move(arguments), protocol, move(approved_files) } });
         if (m_webdriver_input_commands.size() == 1)
             dispatch_next_webdriver_input_command();
         return;
     }
-    dispatch_webdriver_content_command(command_id, navigable_id, name, move(payload), move(arguments), protocol);
+    dispatch_webdriver_content_command(command_id, navigable_id, name, move(payload), move(arguments), protocol, move(approved_files));
 }
 
 void ViewImplementation::cancel_webdriver_content_command(u64 command_id)
@@ -4186,7 +4186,7 @@ void ViewImplementation::dispatch_next_webdriver_input_command()
     JsonObject envelope;
     envelope.set("__webdriver_input_state"sv, m_webdriver_input_state);
     envelope.set("__webdriver_input_payload"sv, command.payload);
-    dispatch_webdriver_content_command(queued.command_id, command.navigable_id, command.name, move(envelope), command.arguments, command.protocol);
+    dispatch_webdriver_content_command(queued.command_id, command.navigable_id, command.name, move(envelope), command.arguments, command.protocol, command.approved_files);
 }
 
 void ViewImplementation::complete_webdriver_input_command(u64 command_id, Web::WebDriver::Response response)
@@ -4240,7 +4240,7 @@ static Vector<ByteString> files_named_by_element_send_keys(StringView name, Json
     return files;
 }
 
-void ViewImplementation::dispatch_webdriver_content_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, WebDriverProtocol protocol)
+void ViewImplementation::dispatch_webdriver_content_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, WebDriverProtocol protocol, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files)
 {
     if (m_crash_state.has_value() && !m_crash_state->recovery_started) {
         complete_webdriver_input_command(command_id, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "WebContent has crashed"sv));
@@ -4264,7 +4264,7 @@ void ViewImplementation::dispatch_webdriver_content_command(u64 command_id, Opti
     // No page holds the navigable's document between the displayed document's unload and the activation of the
     // document another page populated to replace it, so the command waits for that document.
     if (traversable().is_handing_navigable_to_another_page(*navigable)) {
-        m_webdriver_commands_waiting_for_a_document.set(command_id, { navigable_id, name, move(payload), move(arguments), protocol });
+        m_webdriver_commands_waiting_for_a_document.set(command_id, { navigable_id, name, move(payload), move(arguments), protocol, move(approved_files) });
         return;
     }
 
@@ -4286,7 +4286,7 @@ void ViewImplementation::dispatch_webdriver_content_command(u64 command_id, Opti
         Optional<URL::URL> cookie_document_url;
         if (is_webdriver_cookie_command(name))
             cookie_document_url = navigable->active_document_url();
-        m_pending_webdriver_commands.set(command_id, { *target, name, navigable_id, protocol, false, files_named_by_element_send_keys(name, payload), false, move(cookie_document_url) });
+        m_pending_webdriver_commands.set(command_id, { *target, name, navigable_id, protocol, false, files_named_by_element_send_keys(name, payload), move(approved_files), false, move(cookie_document_url) });
     }
     target->async_run_webdriver_command(command_id, navigable_id, name, move(payload), move(arguments));
 }
@@ -4295,13 +4295,25 @@ void ViewImplementation::run_webdriver_commands_waiting_for_a_document(Badge<Can
 {
     auto commands = move(m_webdriver_commands_waiting_for_a_document);
     for (auto& [command_id, command] : commands)
-        dispatch_webdriver_content_command(command_id, command.navigable_id, command.name, move(command.payload), move(command.arguments), command.protocol);
+        dispatch_webdriver_content_command(command_id, command.navigable_id, command.name, move(command.payload), move(command.arguments), command.protocol, move(command.approved_files));
 }
 
-bool ViewImplementation::is_running_webdriver_command_to_select_file(WebContentPage const& page, u64 command_id, StringView path) const
+ErrorOr<Optional<IPC::File>> ViewImplementation::take_file_for_webdriver_command(WebContentPage const& page, u64 command_id, StringView path)
 {
     auto command = m_pending_webdriver_commands.get(command_id);
-    return command.has_value() && command->page.ptr() == &page && command->files_to_select.contains_slow(path);
+    if (!command.has_value() || command->page.ptr() != &page || !command->files_to_select.contains_slow(path))
+        return Error::from_errno(EACCES);
+
+    // External WebDriver commands retain their existing path-based behavior. Application-owned automation always
+    // supplies this optional, even when empty, so only an upload command can carry file authority.
+    if (!command->approved_files.has_value())
+        return Optional<IPC::File> {};
+
+    for (auto& approved_file : *command->approved_files) {
+        if (approved_file->canonical_path() == path && approved_file->is_available())
+            return Optional<IPC::File> { TRY(approved_file->take_file()) };
+    }
+    return Error::from_errno(EACCES);
 }
 
 // NB: An input command dispatches its input in the page it runs in, until any navigation it started takes that page

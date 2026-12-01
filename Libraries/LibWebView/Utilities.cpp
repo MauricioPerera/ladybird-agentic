@@ -27,6 +27,30 @@
 
 namespace WebView {
 
+#if defined(AK_OS_WINDOWS)
+static ErrorOr<ByteString> final_path_for_file_handle(int fd)
+{
+    auto handle = to_handle(fd);
+    auto required_size = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (required_size == 0)
+        return Error::from_windows_error();
+
+    Vector<wchar_t> path_buffer;
+    TRY(path_buffer.try_resize(required_size));
+    auto path_length = GetFinalPathNameByHandleW(handle, path_buffer.data(), required_size, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (path_length == 0 || path_length >= required_size)
+        return Error::from_windows_error();
+
+    auto path = TRY(Utf16View { reinterpret_cast<char16_t const*>(path_buffer.data()), path_length }.to_byte_string());
+    if (path.starts_with("\\\\?\\UNC\\"sv))
+        path = ByteString::formatted("\\\\{}", path.substring_view(8));
+    else if (path.starts_with("\\\\?\\"sv))
+        path = path.substring(4);
+    // Normalized handle paths preserve the filesystem spelling, including case-sensitive components.
+    return LexicalPath::canonicalized_path(path).replace("\\"sv, "/"sv, ReplaceMode::All);
+}
+#endif
+
 ErrorOr<Web::HTML::SelectedFile> create_selected_file(ByteString const& file_path)
 {
     // FIXME: Implement the File and Directory Entries API.
@@ -91,6 +115,64 @@ ErrorOr<OpenedLocalFile> open_local_file_for_renderer(ByteString const& path, Re
 ErrorOr<OpenedLocalFile> open_local_file_the_user_chose(ByteString const& path)
 {
     return open_local_file(path, {});
+}
+
+MCPUploadFile::MCPUploadFile(IPC::File file, ByteString canonical_path)
+    : m_file(move(file))
+    , m_canonical_path(move(canonical_path))
+{
+}
+
+NonnullRefPtr<MCPUploadFile> MCPUploadFile::create(IPC::File file, ByteString canonical_path)
+{
+    return adopt_ref(*new MCPUploadFile(move(file), move(canonical_path)));
+}
+
+ErrorOr<IPC::File> MCPUploadFile::take_file()
+{
+    if (!is_available())
+        return Error::from_errno(EACCES);
+    return move(m_file);
+}
+
+ErrorOr<NonnullRefPtr<MCPUploadFile>> open_and_validate_mcp_upload_file(StringView raw_path, ByteString const& allowed_root)
+{
+    auto canonical_path = TRY(resolve_and_validate_upload_path(raw_path, allowed_root));
+
+#if defined(AK_OS_WINDOWS)
+    // Keep the approved handle instead of resolving this path again after approval. NoFollow closes the final
+    // reparse-point race, and handle-derived final paths prove the opened file stayed beneath the opened root.
+    auto root = TRY(Core::File::open(allowed_root, Core::File::OpenMode::Read | Core::File::OpenMode::NoFollow));
+    if (GetFileType(to_handle(root->fd())) != FILE_TYPE_DISK)
+        return Error::from_errno(EACCES);
+    auto root_stat = TRY(root->stat());
+    if (!S_ISDIR(root_stat.st_mode))
+        return Error::from_errno(EACCES);
+
+    auto file = TRY(Core::File::open(canonical_path, Core::File::OpenMode::Read | Core::File::OpenMode::NoFollow));
+    if (GetFileType(to_handle(file->fd())) != FILE_TYPE_DISK)
+        return Error::from_errno(EACCES);
+    auto stat = TRY(file->stat());
+    if (!S_ISREG(stat.st_mode))
+        return Error::from_errno(EACCES);
+
+    auto final_root = TRY(final_path_for_file_handle(root->fd()));
+    auto final_file = TRY(final_path_for_file_handle(file->fd()));
+    if (!LocalFileRoot { move(final_root), LocalFileRoot::Scope::Directory }.covers(final_file))
+        return Error::from_errno(EACCES);
+    auto opened_file = IPC::File::adopt_file(move(file));
+#else
+    // Re-resolve and open with no-follow traversal at the same boundary. An exact-file root rejects a link swap
+    // between validation and this open, while retaining the descriptor closes all later path races.
+    Vector<LocalFileRoot> roots { { canonical_path, LocalFileRoot::Scope::File } };
+    auto opened = TRY(open_local_file_for_renderer(canonical_path, roots));
+    auto stat = TRY(Core::File::fstat(opened.file.fd()));
+    if (!S_ISREG(stat.st_mode))
+        return Error::from_errno(EACCES);
+    auto opened_file = move(opened.file);
+#endif
+
+    return MCPUploadFile::create(move(opened_file), move(canonical_path));
 }
 
 ErrorOr<JsonObject> read_json_file(ByteString const& path)

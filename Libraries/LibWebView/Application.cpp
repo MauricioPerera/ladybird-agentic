@@ -6802,12 +6802,12 @@ void Application::fail_all_mcp_requests(StringView message)
     stop_mcp_artifact_preview_server();
 }
 
-void Application::enqueue_mcp_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete)
+void Application::enqueue_mcp_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files)
 {
-    enqueue_automation_webdriver_command(view_id, move(name), move(payload), move(arguments), true, move(on_complete));
+    enqueue_automation_webdriver_command(view_id, move(name), move(payload), move(arguments), true, move(on_complete), move(approved_files));
 }
 
-void Application::enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete)
+void Application::enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files)
 {
     if (!find_automation_view(view_id, require_mcp_permission).has_value()) {
         on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, String::from_utf8_without_validation(mcp_denied_message.bytes())));
@@ -6815,7 +6815,7 @@ void Application::enqueue_automation_webdriver_command(u64 view_id, String name,
     }
 
     auto& queue = m_mcp_content_queues.ensure(view_id, [] { return make<MCPViewQueue>(); });
-    queue->queued.append({ move(name), move(payload), move(arguments), require_mcp_permission, move(on_complete) });
+    queue->queued.append({ move(name), move(payload), move(arguments), require_mcp_permission, move(on_complete), move(approved_files) });
     if (!queue->in_flight_command_id.has_value())
         dispatch_next_mcp_content_command(view_id);
 }
@@ -6864,7 +6864,7 @@ void Application::dispatch_next_mcp_content_command(u64 view_id)
         });
         queue.in_flight_timer->start();
 
-        view->run_webdriver_content_command(command_id, Web::WebDriver::SessionBrowsingContext::CurrentTopLevel, command.name, move(command.payload), move(command.arguments));
+        view->run_webdriver_content_command(command_id, Web::WebDriver::SessionBrowsingContext::CurrentTopLevel, command.name, move(command.payload), move(command.arguments), Optional<Vector<NonnullRefPtr<MCPUploadFile>>> { move(command.approved_files) });
     }
 }
 
@@ -11398,13 +11398,15 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
     auto upload_root = effective_upload_directory();
     StringBuilder joined;
     JsonArray paths_array;
+    Vector<NonnullRefPtr<MCPUploadFile>> approved_files;
+    approved_files.ensure_capacity(file_paths.size());
     for (auto const& path : file_paths) {
-        auto validated = resolve_and_validate_upload_path(path, upload_root);
-        if (validated.is_error()) {
-            on_complete(mcp_error_result(MUST(String::formatted("{}: {}", validated.error(), path))));
+        auto approved_file = open_and_validate_mcp_upload_file(path, upload_root);
+        if (approved_file.is_error()) {
+            on_complete(mcp_error_result(MUST(String::formatted("{}: {}", approved_file.error(), path))));
             return;
         }
-        auto safe_path_or = String::from_utf8(validated.value().bytes());
+        auto safe_path_or = String::from_utf8(approved_file.value()->canonical_path().bytes());
         if (safe_path_or.is_error()) {
             on_complete(mcp_error_result("Upload path is not valid UTF-8"sv));
             return;
@@ -11414,6 +11416,7 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
             joined.append('\n');
         joined.append(safe_path);
         paths_array.must_append(safe_path);
+        approved_files.unchecked_append(approved_file.release_value());
     }
 
     auto joined_paths = MUST(joined.to_string());
@@ -11422,7 +11425,7 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
     auto summary = MUST(String::formatted("Upload {} file(s) to {}", file_count, expected_origin));
     auto details = joined_paths;
 
-    request_mcp_user_approval(tab_id, "upload_file"_string, move(summary), move(details), [this, tab_id, expected_origin = move(expected_origin), ref = move(ref), selector = move(selector), element_id = move(element_id), joined_paths = move(joined_paths), file_count, paths_array = move(paths_array), on_complete = move(on_complete)](bool approved) mutable {
+    request_mcp_user_approval(tab_id, "upload_file"_string, move(summary), move(details), [this, tab_id, expected_origin = move(expected_origin), ref = move(ref), selector = move(selector), element_id = move(element_id), joined_paths = move(joined_paths), file_count, paths_array = move(paths_array), approved_files = move(approved_files), on_complete = move(on_complete)](bool approved) mutable {
         if (!approved) {
             on_complete(mcp_error_result("File upload rejected by user (or no interactive approval UI available)"sv));
             return;
@@ -11442,7 +11445,7 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
             return;
         }
 
-        auto send_files = [this, tab_id, joined_paths = move(joined_paths), file_count, paths_array = move(paths_array)](String resolved_element_id, MCP::OnToolCallComplete cb) mutable {
+        auto send_files = [this, tab_id, joined_paths = move(joined_paths), file_count, paths_array = move(paths_array), approved_files = move(approved_files)](String resolved_element_id, MCP::OnToolCallComplete cb) mutable {
             JsonObject payload;
             payload.set("text"sv, move(joined_paths));
             Vector<String> args;
@@ -11459,7 +11462,7 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
                 result.set("file_count"sv, static_cast<u64>(file_count));
                 result.set("paths"sv, move(paths_array));
                 cb(mcp_ok_json(JsonValue { move(result) }));
-            });
+            }, move(approved_files));
         };
 
         if (element_id.has_value() && !element_id->is_empty()) {
