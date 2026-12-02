@@ -12,7 +12,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
+import { publishGitHubStatuses, runIdPattern } from "./github-status.mjs";
 
 const workflowPath = ".ladybird/workflows.json";
 const maxArchiveBytes = 3 * 1024 * 1024;
@@ -217,13 +218,17 @@ function enqueue(db, input, trigger) {
   return id;
 }
 
+function findLatestRun(db, input) {
+  return db.prepare(`
+    SELECT * FROM runs WHERE sha = ? AND workflow_revision = ? AND checker_revision = ?
+    ORDER BY created_ms DESC, rowid DESC LIMIT 1
+  `).get(input.sha, input.revision, input.checkerRevision);
+}
+
 function latestRun(db, input) {
   db.exec("BEGIN IMMEDIATE");
   try {
-    const row = db.prepare(`
-      SELECT id, state FROM runs WHERE sha = ? AND workflow_revision = ? AND checker_revision = ?
-      ORDER BY created_ms DESC, rowid DESC LIMIT 1
-    `).get(input.sha, input.revision, input.checkerRevision);
+    const row = findLatestRun(db, input);
     const id = !row || row.state === "error" ? enqueue(db, input, "pre-push") : row.id;
     db.exec("COMMIT");
     return id;
@@ -300,10 +305,13 @@ async function runReconciliation(repo, sha, deadline) {
   }
 }
 
+function resultPath(repo, sha, id) {
+  return path.join(repo.stateDir, "results", sha, id + ".json");
+}
+
 function saveResult(repo, result) {
-  const directory = path.join(repo.stateDir, "results", result.sha);
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const file = path.join(directory, result.run_id + ".json");
+  const file = resultPath(repo, result.sha, result.run_id);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const staged = file + "." + randomUUID();
   try {
     fs.writeFileSync(staged, JSON.stringify(result, null, 2) + "\n", { flag: "wx", mode: 0o600 });
@@ -312,6 +320,31 @@ function saveResult(repo, result) {
     fs.rmSync(staged, { force: true });
   }
   return file;
+}
+
+function publishResult(repo, db, sha, github) {
+  const input = context(repo, sha);
+  if (!input.workflow?.reconciliation)
+    throw new Error("The commit must enable both Local Actions checks to publish their results");
+  const row = findLatestRun(db, input);
+  if (!row || !["passed", "failed", "error"].includes(row.state))
+    throw new Error("Run both Local Actions checks for this SHA and checker revision before publishing");
+  if (!runIdPattern.test(row.id))
+    throw new Error("Invalid Local Actions run ID");
+  let result;
+  let stored;
+  try {
+    result = JSON.parse(fs.readFileSync(resultPath(repo, sha, row.id), "utf8"));
+    stored = JSON.parse(row.log);
+    if (!stored || typeof stored !== "object") throw new Error("The run log is missing the result");
+  } catch (error) {
+    throw new Error("The completed run has no readable result in Git metadata", { cause: error });
+  }
+  delete stored.evidence_path;
+  if (!isDeepStrictEqual(result, stored) || result.run_id !== row.id || result.sha !== sha ||
+      result.workflow_revision !== row.workflow_revision || result.checker_revision !== row.checker_revision || result.state !== row.state)
+    throw new Error("The saved result does not match the recorded run and exact commit SHA");
+  return publishGitHubStatuses(github, result);
 }
 
 async function runOne(repo, db, row, input, deadline) {
@@ -391,16 +424,22 @@ async function main() {
       repo: { type: "string", default: "." },
       branch: { type: "string", multiple: true, default: [] },
       timeout: { type: "string", default: "60" },
+      github: { type: "string" },
     },
   });
-  const [command, runId, ...extra] = positionals;
-  if (!["install", "post-commit", "pre-push", "run", "history"].includes(command) ||
-      extra.length || (runId && command !== "run"))
-    throw new Error("Usage: local-actions.mjs [--repo PATH] install|post-commit|pre-push|run [RUN_ID]|history");
+  const [command, argument, ...extra] = positionals;
+  if (!["install", "post-commit", "pre-push", "run", "history", "publish"].includes(command) ||
+      extra.length || (argument && !["run", "publish"].includes(command)) ||
+      (command === "publish" ? !argument || !values.github : values.github !== undefined))
+    throw new Error("Usage: local-actions.mjs [--repo PATH] install|post-commit|pre-push|run [RUN_ID]|history|publish SHA --github OWNER/REPO");
   const repo = repository(values.repo);
   if (command === "install") return install(repo, values.branch, Number(values.timeout));
   const db = openHistory(repo);
   try {
+    if (command === "publish") {
+      console.log(JSON.stringify(publishResult(repo, db, argument, values.github), null, 2));
+      return;
+    }
     const policy = JSON.parse(fs.readFileSync(path.join(repo.stateDir, "policy.json"), "utf8"));
     if (command === "post-commit") {
       const sha = git(repo.root, ["rev-parse", "--verify", "HEAD^{commit}"]).trim();
@@ -420,10 +459,10 @@ async function main() {
         targets.push([latestRun(db, input), input]);
       }
     } else {
-      const rows = runId
-        ? [db.prepare("SELECT id, sha FROM runs WHERE id = ?").get(runId)]
+      const rows = argument
+        ? [db.prepare("SELECT id, sha FROM runs WHERE id = ?").get(argument)]
         : db.prepare("SELECT id, sha FROM runs WHERE state = 'queued' ORDER BY created_ms, rowid").all();
-      if (rows.includes(undefined)) throw new Error("Unknown Local Actions run " + runId);
+      if (rows.includes(undefined)) throw new Error("Unknown Local Actions run " + argument);
       for (const row of rows) targets.push([row.id, context(repo, row.sha)]);
     }
     let exitCode = 0;
