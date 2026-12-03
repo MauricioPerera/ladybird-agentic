@@ -20,6 +20,7 @@ import {
   mergeLoadedState,
   resolveDotPath,
   interpolateContext,
+  interpolateSecretContext,
   isSingleServiceNativeFlow,
 } from '../src/lib/workflow.js';
 import {
@@ -87,6 +88,9 @@ await test('resolveDotPath & interpolateContext resolve nested outputs and vars'
   assert.equal(resolveDotPath(ctx, 'inbox.rows.0.subject'), 'Q4 Demo');
   assert.equal(resolveDotPath(ctx, 'last.url'), 'https://docs.google.com/d/123');
   assert.equal(interpolateContext('Re: {{inbox.rows.0.subject}} ({{vars.account}})', ctx), 'Re: Q4 Demo (personal)');
+  assert.throws(() => resolveDotPath(ctx, 'secrets.API_KEY'), /only available to HTTP and Site steps/);
+  assert.throws(() => interpolateContext('{{secrets.API_KEY}}', ctx), /only available to HTTP and Site steps/);
+  assert.equal(interpolateSecretContext('Bearer {{secrets.API_KEY}}', ctx, { API_KEY: 'secret-token' }), 'Bearer secret-token');
 });
 
 await test('buildFlowDefinition compiles site_action into native FlowDefinition', () => {
@@ -371,6 +375,52 @@ await test('Secrets Vault encrypts, injects into HTTP, redacts outputs, and stri
   assert.equal(seenAuthHeader, 'Bearer sk_live_secret_987654');
   assert.ok(!JSON.stringify(rec).includes('sk_live_secret_987654'));
   assert.equal(rec.outputs.hook.data.echoedToken, 'Bearer ••••••••');
+
+  const blockedCondition = createBlankWorkflow('mail', 'Blocked Secret Condition');
+  blockedCondition.steps = [{
+    kind: 'condition',
+    serviceId: 'local',
+    path: 'secrets.STRIPE_KEY',
+    operator: 'equals',
+    expected: 'not-the-secret',
+    onFalse: 'stop',
+    save_as: 'condition_result',
+  }];
+  assert.match(validateWorkflow(blockedCondition)[0], /conditions cannot read secret values/);
+  const blockedRec = await runPipelineWorkflow(blockedCondition, {
+    bridge: fakeBridge,
+    resolveSecrets: () => store.resolveMap(),
+  });
+  assert.equal(blockedRec.status, 'failed');
+  assert.ok(!JSON.stringify(blockedRec).includes('sk_live_secret_987654'));
+
+  const fallbackCondition = createBlankWorkflow('mail', 'Seeded Secret Condition');
+  fallbackCondition.steps = [{
+    kind: 'condition',
+    serviceId: 'local',
+    path: 'seeded.actual',
+    operator: 'equals',
+    expected: 'not-the-secret',
+    onFalse: 'stop',
+    save_as: 'condition_result',
+  }];
+  const fallbackRec = await runPipelineWorkflow(fallbackCondition, {
+    bridge: fakeBridge,
+    resolveSecrets: () => store.resolveMap(),
+    seedOutputs: { seeded: { actual: 'sk_live_secret_987654' } },
+  });
+  assert.equal(fallbackRec.status, 'stopped');
+  assert.ok(!JSON.stringify(fallbackRec).includes('sk_live_secret_987654'));
+  assert.equal(fallbackRec.steps[0].output.actual, '••••••••');
+
+  const historicalRun = redactSecrets({
+    status: 'stopped',
+    outputs: { leaked: { actual: 'sk_live_secret_987654' } },
+    steps: [{ output: { actual: 'sk_live_secret_987654' } }],
+  }, await store.resolveMap());
+  assert.ok(!JSON.stringify(historicalRun).includes('sk_live_secret_987654'));
+  assert.equal(historicalRun.steps[0].output.actual, '••••••••');
+  assert.equal(redactSecrets({ actual: 'x' }, { SHORT_SECRET: 'x' }).actual, '••••••••');
 
   const cleaned = stripSecretsFromExport({ token: 'sk_live_secret_987654' }, await store.resolveMap());
   assert.equal(cleaned.token, '••••••••');

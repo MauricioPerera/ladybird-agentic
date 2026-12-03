@@ -144,12 +144,15 @@ export function createSecretStore(bridge) {
 }
 
 export function redactSecrets(value, secretMap) {
-  const secrets = Object.values(secretMap || {}).filter((v) => typeof v === 'string' && v.length >= 4);
+  const secrets = [...new Set(Object.values(secretMap || {}).filter((v) => typeof v === 'string' && v.length > 0))]
+    .sort((a, b) => b.length - a.length);
   if (!secrets.length) return value;
+  const embeddedSecrets = secrets.filter((v) => v.length >= 4);
 
   const maskStr = (str) => {
+    if (secrets.includes(str)) return '••••••••';
     let out = str;
-    for (const sec of secrets) {
+    for (const sec of embeddedSecrets) {
       if (out.includes(sec)) out = out.split(sec).join('••••••••');
     }
     return out;

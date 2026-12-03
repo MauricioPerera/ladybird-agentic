@@ -572,8 +572,10 @@ export function renderInspector(container, ctx) {
   if (step.kind === 'foreach') {
     upstreamVars.push('item', 'index');
   }
-  for (const sName of secretNames || []) {
-    upstreamVars.push(`secrets.${sName}`);
+  if (['http', 'site_action', 'step'].includes(step.kind)) {
+    for (const sName of secretNames || []) {
+      upstreamVars.push(`secrets.${sName}`);
+    }
   }
   const varChipBox = el(
     'div',

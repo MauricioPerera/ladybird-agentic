@@ -8,7 +8,7 @@ import { SUPPORTED_LANGUAGES, getLanguagePreference, setLanguage, t } from './li
 import { buildFlowPack, diffFlowPackInstall, validateFlowPack } from './lib/packs.js';
 import { RECORDER_DRAIN_SCRIPT, RECORDER_START_SCRIPT, RECORDER_STOP_SCRIPT, normalizeRecordedEvents } from './lib/recorder.js';
 import { isLikelyAuthRedirect, runPipelineWorkflow } from './lib/runner.js';
-import { createSecretStore, stripSecretsFromExport } from './lib/secrets.js';
+import { createSecretStore, redactSecrets, stripSecretsFromExport } from './lib/secrets.js';
 import { getAllSiteActions } from './lib/site-packs.js';
 import { cloneTemplate } from './lib/templates.js';
 import {
@@ -33,7 +33,8 @@ import { renderEventsView, renderRunsView, renderSecretsView, renderTemplatesVie
 const META_KV_KEY = 'flowstudio:meta:v1';
 const WORKFLOWS_KV_KEY = 'flowstudio:workflows:v2';
 const CUSTOM_ACTIONS_KV_KEY = 'flowstudio:custom_actions:v1';
-const PIPELINE_RUNS_KV_KEY = 'flowstudio:pipeline_runs:v1';
+const LEGACY_PIPELINE_RUNS_KV_KEY = 'flowstudio:pipeline_runs:v1';
+const PIPELINE_RUNS_KV_KEY = 'flowstudio:pipeline_runs:v2';
 
 function bridge() {
   return typeof window !== 'undefined' ? window.ladybirdApp || null : null;
@@ -105,12 +106,19 @@ async function saveCustomActionsKV() {
   try { await b.kv.set(CUSTOM_ACTIONS_KV_KEY, state.customActions); } catch {}
 }
 
+async function maskStoredSecrets(value) {
+  const secretMap = secretStore ? await secretStore.resolveMap() : {};
+  return redactSecrets(value, secretMap);
+}
+
 async function savePipelineRun(rec) {
-  state.pipelineRuns = [rec, ...state.pipelineRuns.filter((r) => r.run_id !== rec.run_id)].slice(0, 30);
+  const safeRec = await maskStoredSecrets(rec);
+  state.pipelineRuns = [safeRec, ...state.pipelineRuns.filter((r) => r.run_id !== safeRec.run_id)].slice(0, 30);
   const b = bridge();
   if (b?.kv) {
     try { await b.kv.set(PIPELINE_RUNS_KV_KEY, state.pipelineRuns); } catch {}
   }
+  return safeRec;
 }
 
 async function refreshServices() {
@@ -505,16 +513,16 @@ async function drainRunQueue() {
             }
           },
         });
-        if (state.activeWorkflowId === wf.id) state.latestRun = rec;
-        await savePipelineRun(rec);
+        const safeRec = await savePipelineRun(rec);
+        if (state.activeWorkflowId === wf.id) state.latestRun = safeRec;
         await refreshRuns();
         await refreshServices();
         if (job.source === 'manual') {
-          if (rec.status === 'failed') toast(t('Run failed: {error}', { error: rec.error || 'error' }), { tone: 'danger' });
-          else if (rec.status === 'cancelled') toast(t('Run cancelled'), { tone: 'warn' });
-          else toast(t('Run finished ({status})', { status: rec.status }));
+          if (safeRec.status === 'failed') toast(t('Run failed: {error}', { error: safeRec.error || 'error' }), { tone: 'danger' });
+          else if (safeRec.status === 'cancelled') toast(t('Run cancelled'), { tone: 'warn' });
+          else toast(t('Run finished ({status})', { status: safeRec.status }));
         }
-        job.resolve(rec);
+        job.resolve(safeRec);
       } catch (err) {
         if (job.source === 'manual') toast(t('Run failed: {error}', { error: err?.message || 'error' }), { tone: 'danger' });
         job.reject(err);
@@ -1476,7 +1484,7 @@ function registerWebMCPTools() {
       name: 'flowstudio_list_runs',
       description: 'List recent automation workflow runs.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-      execute: async () => ({ runs: state.runs }),
+      execute: async () => ({ runs: await maskStoredSecrets(state.runs) }),
     },
     {
       name: 'flowstudio_list_services',
@@ -1534,7 +1542,7 @@ function registerWebMCPTools() {
           startFromStep: Math.max(0, Number(startFromStep) || 0),
           seedOutputs: state.latestRun?.flow_id === flowId ? (state.latestRun?.outputs || {}) : {},
         });
-        return { run };
+        return { run: await maskStoredSecrets(run) };
       },
     },
   ];
@@ -1559,7 +1567,11 @@ async function boot() {
       if (metaRes?.found && metaRes.value) state.meta = { ...state.meta, ...metaRes.value };
       if (wfRes?.found && Array.isArray(wfRes.value)) kvWorkflows = wfRes.value;
       if (caRes?.found && Array.isArray(caRes.value)) state.customActions = caRes.value;
-      if (runsRes?.found && Array.isArray(runsRes.value)) state.pipelineRuns = runsRes.value;
+      if (runsRes?.found && Array.isArray(runsRes.value)) {
+        state.pipelineRuns = await maskStoredSecrets(runsRes.value);
+        await b.kv.set(PIPELINE_RUNS_KV_KEY, state.pipelineRuns);
+      }
+      await b.kv.delete?.(LEGACY_PIPELINE_RUNS_KV_KEY);
       if (Array.isArray(secList)) state.secrets = secList;
     } catch {}
   }
