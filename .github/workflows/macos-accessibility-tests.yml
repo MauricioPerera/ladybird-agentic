@@ -53,7 +53,7 @@ jobs:
         run: pip3 install pyobjc-framework-ApplicationServices pyobjc-framework-Cocoa pyobjc-framework-Quartz
 
       - name: Download the packaged app bundle
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           name: ${{ inputs.artifact_name }}
           path: ${{ runner.temp }}/ladybird-app-bundle
