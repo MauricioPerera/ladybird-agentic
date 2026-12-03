@@ -312,7 +312,7 @@ jobs:
 
       - name: 'Save the calibration'
         if: ${{ inputs.calibrate }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: bench-pr-noise-floor-${{ matrix.os_name }}-${{ matrix.arch }}
           path: bench-state/cache/ladybird-bench/noise-floor.json
@@ -321,7 +321,7 @@ jobs:
 
       - name: 'Save results as an artifact'
         if: ${{ always() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: bench-pr-${{ matrix.os_name }}-${{ matrix.arch }}
           path: bench-pr-out/
