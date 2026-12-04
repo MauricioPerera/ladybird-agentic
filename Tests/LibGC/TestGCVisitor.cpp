@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Array.h>
 #include <AK/BitCast.h>
 #include <AK/HashMap.h>
 #include <AK/HashTable.h>
@@ -75,6 +76,25 @@ TEST_CASE(visit_cell_pointer_traces_cell)
     visitor.visit(static_cast<GC::Cell*>(cell.ptr()));
 
     EXPECT(visitor.visited_cells.contains(cell.ptr()));
+}
+
+TEST_CASE(conservative_words_trace_cell_and_interior_addresses)
+{
+    auto& heap = test_heap();
+    auto direct_cell = heap.allocate<TestCell>();
+    auto interior_cell = heap.allocate<TestCell>();
+    Array<FlatPtr, 4> words {
+        0,
+        reinterpret_cast<FlatPtr>(direct_cell.ptr()),
+        reinterpret_cast<FlatPtr>(interior_cell.ptr()) + sizeof(void*),
+        42,
+    };
+
+    TestVisitor visitor;
+    heap.visit_conservative_words(visitor, words.span());
+    EXPECT_EQ(visitor.visited_cells.size(), 2u);
+    EXPECT(visitor.visited_cells.contains(direct_cell.ptr()));
+    EXPECT(visitor.visited_cells.contains(interior_cell.ptr()));
 }
 
 TEST_CASE(visit_null_cell_pointer_traces_nothing)

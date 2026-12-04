@@ -515,6 +515,12 @@ inline fn call_vector_function(function: u64, return_ip: u64, context_pointer: u
 # Call `function` with its arguments on top of the operand stack, continuing at `return_ip` when it returns: charge
 # its tier-up budget, then enter it.
 inline fn call_function(function: u64, return_ip: u64, context_pointer: u64) {
+    # The frame's stack limit check already polls the interrupt word on the store's main stack.
+    let mut interrupt_word: u64;
+    load64(interrupt_word, [context_pointer, CONTEXT_INTERRUPT_WORD]);
+    if interrupt_word != 0 @cold {
+        check_interruption(context_pointer, interrupt_word);
+    }
     let mut callee: u64 = function;
     let mut callee_return_ip: u64 = return_ip;
     let mut callee_context: u64 = context_pointer;
@@ -901,15 +907,23 @@ handler Block() @opcode(0x02) {
     advance(length + 1);
 }
 
-handler Loop() @opcode(0x03) {
-    # Another thread stops the code of a store by making its stack limit the highest address. Calls notice, but only
-    # this stops a loop that does not call.
-    let interrupt_context = context();
+inline fn check_interruption(context_pointer: u64, word: u64) {
     let mut stack_limit: u64;
-    load64(stack_limit, [interrupt_context, CONTEXT_STACK_LIMIT]);
+    load64(stack_limit, [word, 0]);
     if stack_limit + 1 == 0 @cold {
-        trap_with(TRAP_STACK_EXHAUSTED, interrupt_context);
+        trap_with(TRAP_STACK_EXHAUSTED, context_pointer);
     }
+}
+
+handler Loop() @opcode(0x03) {
+    # Loops poll the same interrupt word even when the body does not call.
+    let context_pointer = context();
+    let mut word: u64;
+    load64(word, [context_pointer, CONTEXT_INTERRUPT_WORD]);
+    if word == 0 {
+        word = context_pointer + CONTEXT_STACK_LIMIT;
+    }
+    check_interruption(context_pointer, word);
     let function = frame_word(FRAME_FUNCTION);
     let mut budget: u64;
     load32(budget, [function, FUNCTION_TIER_UP_BUDGET]);

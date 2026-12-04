@@ -531,6 +531,18 @@ impl Store {
 
     /// Visit what the store keeps: its runtime types, and the exception of a trap that is on its way out.
     pub fn trace(&self, visitor: &Visitor) {
+        #[cfg(all(wasm_interpreter, target_arch = "x86_64", windows))]
+        if let Some(heap) = self.heap.gc() {
+            for stack in self.private_stacks.iter().filter_map(std::rc::Weak::upgrade) {
+                if let Some(function) = stack.pending_import_function() {
+                    visitor.visit_cell(function.cell());
+                }
+                if let Some((start, words)) = stack.parked_stack_words() {
+                    // The strong reference keeps the parked fiber's stack readable.
+                    unsafe { visitor.visit_stack_words(heap, start, words) };
+                }
+            }
+        }
         for &rtt in &self.rtt_pointers {
             visitor.visit_cell(cell_of_rtt(rtt));
         }

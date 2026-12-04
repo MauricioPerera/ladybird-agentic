@@ -46,8 +46,8 @@ pub(crate) struct RealmData {
     pub(crate) byte_length_queuing_strategy_size_function: Cell<Option<Gc<FunctionObject>>>,
     /// The NativeError prototypes and constructors of WebAssembly.CompileError, LinkError and RuntimeError,
     /// https://webassembly.github.io/spec/js-api/#error-objects
-    pub(crate) webassembly_error_prototypes: [Cell<Option<Gc<Object>>>; 3],
-    pub(crate) webassembly_error_constructors: [Cell<Option<Gc<Object>>>; 3],
+    pub(crate) webassembly_error_prototypes: [Cell<Option<Gc<Object>>>; crate::web_assembly::ERROR_COUNT],
+    pub(crate) webassembly_error_constructors: [Cell<Option<Gc<Object>>>; crate::web_assembly::ERROR_COUNT],
     /// The Tag object of the JavaScript exception tag, https://webassembly.github.io/spec/js-api/#javascript-exception-tag
     pub(crate) webassembly_js_tag: Cell<Option<Ref<Tag>>>,
     /// https://w3c.github.io/performance-timeline/#performance-timeline

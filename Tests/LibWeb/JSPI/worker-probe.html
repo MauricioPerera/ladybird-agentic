@@ -1,0 +1,91 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>JSPI Worker acceptance probe</title>
+<pre id="state">starting</pre>
+<script type="module">
+const inbox = [];
+let wake;
+const worker = new Worker("/worker.mjs", { type: "module" });
+worker.onmessage = ({ data }) => {
+    inbox.push(data);
+    wake?.();
+};
+worker.onerror = ({ message }) => {
+    inbox.push({ type: "error", message });
+    wake?.();
+};
+const results = {};
+const assert = (condition, message) => {
+    if (!condition)
+        throw new Error(message);
+};
+const take = async (type, predicate = () => true) => {
+    for (;;) {
+        const index = inbox.findIndex(event => event.type === type && predicate(event));
+        if (index !== -1)
+            return inbox.splice(index, 1)[0];
+        const failure = inbox.find(event => event.type === "unsupported" || event.type === "error");
+        if (failure)
+            throw new Error(failure.message ?? "JSPI is unavailable in the Worker");
+        await new Promise(resolve => { wake = resolve; });
+    }
+};
+const send = (type, fields = {}) => worker.postMessage({ type, ...fields });
+
+async function run() {
+    const ready = await take("ready");
+    assert(ready.syncResult === 42, "A synchronously returning marked import did not return 42");
+    assert(ready.caughtSuspendError, "An unwrapped Wasm export was allowed to suspend");
+    results.synchronous_import = ready.syncResult;
+    results.unwrapped_export_rejected = true;
+    send("run", { call: "first", seed: 20 });
+    const first = await take("waiting", x => x.value === 20);
+    send("run", { call: "second", seed: 30 });
+    const second = await take("waiting", x => x.value === 30);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    send("ping");
+    await take("pong");
+    results.responded_while_suspended = true;
+
+    send("resume", { request: second.request });
+    const secondAgain = await take("waiting", x => x.value === 61);
+    send("resume", { request: first.request });
+    const firstAgain = await take("waiting", x => x.value === 41);
+    results.suspensions_per_invocation = [2, 2];
+    send("resume", { request: firstAgain.request });
+    results.first = (await take("done", x => x.call === "first")).value;
+    send("resume", { request: secondAgain.request });
+    results.second = (await take("done", x => x.call === "second")).value;
+    assert(results.first === 42 && results.second === 62, "The calls returned the wrong values");
+
+    send("run", { call: "failure", seed: 7 });
+    const failed = await take("waiting", x => x.value === 7);
+    send("reject", { request: failed.request });
+    results.rejection = (await take("rejected", x => x.call === "failure")).message;
+    assert(results.rejection === "fixture rejection", "Rejection did not propagate");
+
+    send("run", { call: "closed", seed: 9 });
+    await take("waiting", x => x.value === 9);
+    worker.terminate();
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert(!inbox.some(x => x.type === "done" && x.call === "closed"), "Terminated call completed");
+    results.terminated_while_suspended = true;
+}
+
+const timeout = setTimeout(() => {
+    inbox.push({ type: "error", message: "Timed out waiting for the Worker" });
+    wake?.();
+}, 8000);
+let report;
+try {
+    await run();
+    report = { pass: true, ...results };
+} catch (error) {
+    report = { pass: false, message: error.message, ...results };
+} finally {
+    clearTimeout(timeout);
+    worker.terminate();
+}
+document.getElementById("state").textContent = JSON.stringify(report);
+await fetch("/result", { method: "POST", body: JSON.stringify(report) });
+</script>

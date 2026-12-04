@@ -18,7 +18,7 @@ use ak::waiter_list::{self, AgentWaiter, AtomicWaitResult, WaitWord};
 export_runtime_functions! {
     wasm_runtime_memory_grow => memory_grow,
     wasm_runtime_table_grow => table_grow,
-    wasm_runtime_call_host => call_host,
+    wasm_runtime_call_host => call_host: Import,
     wasm_runtime_allocate => allocate,
     wasm_runtime_throw => throw,
     wasm_runtime_wait => wait,
@@ -82,27 +82,56 @@ unsafe fn table_grow(context: *mut ExecutionContext) -> u64 {
 /// Only the interpreter calls this, with the context of the store it runs in.
 unsafe fn call_host(context: *mut ExecutionContext) -> u64 {
     unsafe {
-        let function = &*((*context).arguments[0] as *const FunctionInstance);
-        let top = (*context).arguments[1] as *mut u64;
-        let return_ip = (*context).arguments[2];
-        let frame = (*context).arguments[3];
+        let call = ImportCall::read(context);
         let store = store_of(context);
-        let address = FunctionAddress::from_ptr(function);
-        // The results replace the arguments, at the bottom of the arguments' slots.
-        let return_top = top
-            .add(function.header.param_slots as usize)
-            .sub(function.header.result_slots as usize);
-        match store.call_host_slots(address, top, return_top) {
-            Ok(()) => return_top as u64,
-            Err(Trap::UncaughtException(exception)) => {
-                // The exception continues in the caller, as if the call instruction had thrown it.
-                if unwind(context, store, exception, frame, return_ip - 1) {
-                    return 1;
-                }
-                store.pending_trap = Some(Trap::UncaughtException(exception));
-                0
+        let result = store.call_host_slots(call.function, call.arguments, call.results);
+        call.finish(context, store, result)
+    }
+}
+
+pub(super) struct ImportCall {
+    pub(super) function: FunctionAddress,
+    pub(super) arguments: *mut u64,
+    pub(super) results: *mut u64,
+}
+
+impl ImportCall {
+    /// Read the caller's operand and result slots from a live `call_host` request.
+    pub(super) unsafe fn read(context: *mut ExecutionContext) -> Self {
+        unsafe {
+            let function = &*((*context).arguments[0] as *const FunctionInstance);
+            let arguments = (*context).arguments[1] as *mut u64;
+            // The results replace the arguments, at the bottom of the arguments' slots.
+            let results = arguments
+                .add(function.header.param_slots as usize)
+                .sub(function.header.result_slots as usize);
+            Self {
+                function: FunctionAddress::from_ptr(function),
+                arguments,
+                results,
             }
+        }
+    }
+
+    /// Return to the same frame, writing the trap or entering its exception handler if necessary.
+    /// The result slots must already contain the validated values on success.
+    pub(super) unsafe fn finish(
+        self,
+        context: *mut ExecutionContext,
+        store: &mut Store,
+        result: Result<(), Trap>,
+    ) -> u64 {
+        match result {
+            Ok(()) => self.results as u64,
             Err(trap) => {
+                if let Trap::UncaughtException(exception) = trap {
+                    let return_ip = unsafe { (*context).arguments[2] };
+                    let frame = unsafe { (*context).arguments[3] };
+                    // The exception continues in the caller, as if the call instruction had thrown it.
+                    if unsafe { unwind(context, store, exception, frame, return_ip - 1) } {
+                        return 1;
+                    }
+                }
                 store.pending_trap = Some(trap);
                 0
             }
