@@ -6,9 +6,18 @@
 import { cronSlotKey, matchesCron } from './lib/cron.js';
 import { SUPPORTED_LANGUAGES, getLanguagePreference, setLanguage, t } from './lib/i18n.js';
 import { buildFlowPack, diffFlowPackInstall, validateFlowPack } from './lib/packs.js';
+import {
+  migrateFlowStudioStorage,
+  NATIVE_RUNS_MIGRATION_VERSION,
+  parseNativeRunsMigrationMarker,
+  PINNED_OUTPUTS_VERSION,
+  planLegacyNativeRunMigration,
+  projectLegacyNativeRuns,
+  sanitizeImportedWorkflow,
+} from './lib/migration.js';
 import { RECORDER_DRAIN_SCRIPT, RECORDER_START_SCRIPT, RECORDER_STOP_SCRIPT, normalizeRecordedEvents } from './lib/recorder.js';
 import { isLikelyAuthRedirect, runPipelineWorkflow } from './lib/runner.js';
-import { createSecretStore, stripSecretsFromExport } from './lib/secrets.js';
+import { createSecretStore, redactRunRecord, redactSecrets, redactWorkflowResults } from './lib/secrets.js';
 import { getAllSiteActions } from './lib/site-packs.js';
 import { cloneTemplate } from './lib/templates.js';
 import {
@@ -31,9 +40,12 @@ import { renderInspector } from './ui/inspector.js';
 import { renderEventsView, renderRunsView, renderSecretsView, renderTemplatesView, renderTriggersView } from './ui/views.js';
 
 const META_KV_KEY = 'flowstudio:meta:v1';
-const WORKFLOWS_KV_KEY = 'flowstudio:workflows:v2';
+const LEGACY_WORKFLOWS_KV_KEY = 'flowstudio:workflows:v2';
+const WORKFLOWS_KV_KEY = 'flowstudio:workflows:v3';
 const CUSTOM_ACTIONS_KV_KEY = 'flowstudio:custom_actions:v1';
-const PIPELINE_RUNS_KV_KEY = 'flowstudio:pipeline_runs:v1';
+const LEGACY_PIPELINE_RUNS_KV_KEY = 'flowstudio:pipeline_runs:v1';
+const PIPELINE_RUNS_KV_KEY = 'flowstudio:pipeline_runs:v2';
+const NATIVE_RUNS_MIGRATION_KV_KEY = 'flowstudio:native_runs_redacted:v1';
 
 function bridge() {
   return typeof window !== 'undefined' ? window.ladybirdApp || null : null;
@@ -81,6 +93,7 @@ const eventDedupe = new Map();
 let cronTimerHandle = null;
 let drainingQueue = false;
 let secretStore = null;
+let metadataOnlyNativeRunIds = new Set();
 
 function activeWorkflow() {
   return state.workflows.find((w) => w.id === state.activeWorkflowId) || null;
@@ -95,7 +108,12 @@ async function saveMeta() {
 async function saveWorkflowsKV() {
   const b = bridge();
   if (!b?.kv) return;
-  const serialized = state.workflows.map(({ _isNew, _savedId, ...rest }) => rest);
+  const secretMap = secretStore ? await secretStore.resolveMap() : {};
+  const serialized = state.workflows.map(({ _isNew, _savedId, ...rest }) => ({
+    ...rest,
+    pinnedOutputs: redactSecrets(rest.pinnedOutputs || {}, secretMap),
+    pinnedOutputsVersion: PINNED_OUTPUTS_VERSION,
+  }));
   try { await b.kv.set(WORKFLOWS_KV_KEY, serialized); } catch {}
 }
 
@@ -105,12 +123,44 @@ async function saveCustomActionsKV() {
   try { await b.kv.set(CUSTOM_ACTIONS_KV_KEY, state.customActions); } catch {}
 }
 
+async function maskStoredRun(record) {
+  const secretMap = secretStore ? await secretStore.resolveMap() : {};
+  return redactRunRecord(record, secretMap);
+}
+
+async function maskStoredValue(value) {
+  const secretMap = secretStore ? await secretStore.resolveMap() : {};
+  return redactSecrets(value, secretMap);
+}
+
+async function maskStoredRuns(records) {
+  const secretMap = secretStore ? await secretStore.resolveMap() : {};
+  return (records || []).map((record) => redactRunRecord(record, secretMap));
+}
+
+async function nativeRunsForRead(records) {
+  const projectedIds = metadataOnlyNativeRunIds === null
+    ? (records || []).map((record) => record?.run_id).filter(Boolean)
+    : metadataOnlyNativeRunIds;
+  return maskStoredRuns(projectLegacyNativeRuns(records, projectedIds));
+}
+
+function writeNativeMigrationMarker(kv, marker) {
+  return kv.set(NATIVE_RUNS_MIGRATION_KV_KEY, {
+    version: NATIVE_RUNS_MIGRATION_VERSION,
+    metadataOnlyRunIds: marker.metadataOnlyRunIds,
+    pendingRedactionRunIds: marker.pendingRedactionRunIds,
+  });
+}
+
 async function savePipelineRun(rec) {
-  state.pipelineRuns = [rec, ...state.pipelineRuns.filter((r) => r.run_id !== rec.run_id)].slice(0, 30);
+  const safeRec = await maskStoredRun(rec);
+  state.pipelineRuns = [safeRec, ...state.pipelineRuns.filter((r) => r.run_id !== safeRec.run_id)].slice(0, 30);
   const b = bridge();
   if (b?.kv) {
     try { await b.kv.set(PIPELINE_RUNS_KV_KEY, state.pipelineRuns); } catch {}
   }
+  return safeRec;
 }
 
 async function refreshServices() {
@@ -135,10 +185,8 @@ async function refreshRuns() {
   if (!b?.flows) return;
   try {
     const res = await b.flows.listRuns({ limit: 25 });
-    state.runs = mergedRuns(res?.runs || []);
-    if (state.activeWorkflowId && (!state.latestRun || state.latestRun.flow_id !== state.activeWorkflowId)) {
-      state.latestRun = state.runs.find((r) => r.flow_id === state.activeWorkflowId) || null;
-    }
+    state.runs = mergedRuns(await nativeRunsForRead(res?.runs || []));
+    if (state.activeWorkflowId) state.latestRun = state.runs.find((r) => r.flow_id === state.activeWorkflowId) || null;
     render();
   } catch {}
 }
@@ -505,16 +553,16 @@ async function drainRunQueue() {
             }
           },
         });
-        if (state.activeWorkflowId === wf.id) state.latestRun = rec;
-        await savePipelineRun(rec);
+        const safeRec = await savePipelineRun(rec);
+        if (state.activeWorkflowId === wf.id) state.latestRun = safeRec;
         await refreshRuns();
         await refreshServices();
         if (job.source === 'manual') {
-          if (rec.status === 'failed') toast(t('Run failed: {error}', { error: rec.error || 'error' }), { tone: 'danger' });
-          else if (rec.status === 'cancelled') toast(t('Run cancelled'), { tone: 'warn' });
-          else toast(t('Run finished ({status})', { status: rec.status }));
+          if (safeRec.status === 'failed') toast(t('Run failed: {error}', { error: safeRec.error || 'error' }), { tone: 'danger' });
+          else if (safeRec.status === 'cancelled') toast(t('Run cancelled'), { tone: 'warn' });
+          else toast(t('Run finished ({status})', { status: safeRec.status }));
         }
-        job.resolve(rec);
+        job.resolve(safeRec);
       } catch (err) {
         if (job.source === 'manual') toast(t('Run failed: {error}', { error: err?.message || 'error' }), { tone: 'danger' });
         job.reject(err);
@@ -792,10 +840,11 @@ async function exportActiveWorkflowJson() {
   const path = `exports/${sanitizeId(wf.id, 'flow')}.json`;
   try {
     const secretMap = secretStore ? await secretStore.resolveMap() : {};
-    const safePayload = stripSecretsFromExport(
-      { workflow: wf, nativeFlow: buildFlowDefinition(wf, state.customActions), trigger: buildTriggerPayload(wf) },
-      secretMap
-    );
+    const safePayload = {
+      workflow: redactWorkflowResults(wf, secretMap),
+      nativeFlow: buildFlowDefinition(wf, state.customActions),
+      trigger: buildTriggerPayload(wf),
+    };
     await b.fs.writeText(path, JSON.stringify(safePayload, null, 2));
     toast(t('Exported to app workspace: {path}', { path }));
   } catch (err) {
@@ -1063,7 +1112,7 @@ async function openImportPackModal(initialJson = '') {
           await saveCustomActionsKV();
           for (const rawWf of pack.workflows || []) {
             const existingIdx = state.workflows.findIndex((w) => w.id === rawWf.id);
-            const wf = { ...rawWf, nodePositions: rawWf.nodePositions || {}, pinnedOutputs: rawWf.pinnedOutputs || {} };
+            const wf = sanitizeImportedWorkflow({ ...rawWf, nodePositions: rawWf.nodePositions || {} });
             if (existingIdx >= 0) state.workflows[existingIdx] = wf;
             else state.workflows.unshift(wf);
           }
@@ -1165,7 +1214,8 @@ function renderEditorOnly() {
       onRunFromStep: (stepIdx) => runActiveWorkflow(stepIdx),
       onPinStepOutput: async (stepIdx, data) => {
         if (!wf) return;
-        wf.pinnedOutputs = { ...(wf.pinnedOutputs || {}), [String(stepIdx)]: data };
+        wf.pinnedOutputs = { ...(wf.pinnedOutputs || {}), [String(stepIdx)]: await maskStoredValue(data) };
+        wf.pinnedOutputsVersion = PINNED_OUTPUTS_VERSION;
         await saveWorkflowsKV();
         toast(t('Output pinned for Step {n}', { n: stepIdx + 1 }));
         renderEditorOnly();
@@ -1476,7 +1526,7 @@ function registerWebMCPTools() {
       name: 'flowstudio_list_runs',
       description: 'List recent automation workflow runs.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-      execute: async () => ({ runs: state.runs }),
+      execute: async () => ({ runs: await maskStoredRuns(state.runs) }),
     },
     {
       name: 'flowstudio_list_services',
@@ -1534,7 +1584,7 @@ function registerWebMCPTools() {
           startFromStep: Math.max(0, Number(startFromStep) || 0),
           seedOutputs: state.latestRun?.flow_id === flowId ? (state.latestRun?.outputs || {}) : {},
         });
-        return { run };
+        return { run: await maskStoredRun(run) };
       },
     },
   ];
@@ -1547,19 +1597,50 @@ async function boot() {
   const b = bridge();
   secretStore = b ? createSecretStore(b) : null;
   let kvWorkflows = [];
+  let legacyWorkflows = [];
+  let legacyPipelineRuns = [];
+  let nativeMigrationMarker = null;
+  const legacyKeysToDelete = [];
   if (b?.kv) {
     try {
-      const [metaRes, wfRes, caRes, runsRes, secList] = await Promise.all([
+      const [metaRes, wfRes, legacyWfRes, caRes, runsRes, legacyRunsRes, nativeMigrationRes, secList] = await Promise.all([
         b.kv.get(META_KV_KEY),
         b.kv.get(WORKFLOWS_KV_KEY),
+        b.kv.get(LEGACY_WORKFLOWS_KV_KEY),
         b.kv.get(CUSTOM_ACTIONS_KV_KEY),
         b.kv.get(PIPELINE_RUNS_KV_KEY),
+        b.kv.get(LEGACY_PIPELINE_RUNS_KV_KEY),
+        b.kv.get(NATIVE_RUNS_MIGRATION_KV_KEY),
         secretStore ? secretStore.list() : Promise.resolve([]),
       ]);
       if (metaRes?.found && metaRes.value) state.meta = { ...state.meta, ...metaRes.value };
-      if (wfRes?.found && Array.isArray(wfRes.value)) kvWorkflows = wfRes.value;
       if (caRes?.found && Array.isArray(caRes.value)) state.customActions = caRes.value;
-      if (runsRes?.found && Array.isArray(runsRes.value)) state.pipelineRuns = runsRes.value;
+      legacyWorkflows = legacyWfRes?.found && Array.isArray(legacyWfRes.value) ? legacyWfRes.value : [];
+      legacyPipelineRuns = legacyRunsRes?.found && Array.isArray(legacyRunsRes.value) ? legacyRunsRes.value : [];
+      nativeMigrationMarker = parseNativeRunsMigrationMarker(nativeMigrationRes?.found ? nativeMigrationRes.value : null);
+      const migrated = migrateFlowStudioStorage({
+        currentWorkflows: wfRes?.found ? wfRes.value : undefined,
+        legacyWorkflows: legacyWfRes?.found ? legacyWfRes.value : undefined,
+        currentRuns: runsRes?.found ? runsRes.value : undefined,
+        legacyRuns: legacyRunsRes?.found ? legacyRunsRes.value : undefined,
+      });
+      kvWorkflows = migrated.workflows;
+      for (const workflow of kvWorkflows) {
+        workflow.pinnedOutputs = await maskStoredValue(workflow.pinnedOutputs || {});
+      }
+      state.pipelineRuns = await maskStoredRuns(migrated.runs);
+      if (wfRes?.found || legacyWfRes?.found) {
+        try {
+          await b.kv.set(WORKFLOWS_KV_KEY, kvWorkflows);
+          if (legacyWfRes?.found) legacyKeysToDelete.push(LEGACY_WORKFLOWS_KV_KEY);
+        } catch {}
+      }
+      if (runsRes?.found || legacyRunsRes?.found) {
+        try {
+          await b.kv.set(PIPELINE_RUNS_KV_KEY, state.pipelineRuns);
+          if (legacyRunsRes?.found) legacyKeysToDelete.push(LEGACY_PIPELINE_RUNS_KV_KEY);
+        } catch {}
+      }
       if (Array.isArray(secList)) state.secrets = secList;
     } catch {}
   }
@@ -1567,16 +1648,15 @@ async function boot() {
   setLanguage(state.meta.language || 'system');
 
   if (b) {
-    const [svcRes, listRes, trigRes, runRes] = await Promise.all([
+    const [svcRes, listRes, trigRes, initialRunRes] = await Promise.all([
       b.tabs?.list().catch(() => ({ services: [] })),
       b.flows?.list().catch(() => ({ flows: [] })),
       b.triggers?.list().catch(() => ({ triggers: [] })),
-      b.flows?.listRuns({ limit: 25 }).catch(() => ({ runs: [] })),
+      b.flows?.listRuns({ limit: 100 }).catch(() => null),
     ]);
 
     state.services = svcRes?.services || [];
     state.triggers = trigRes?.triggers || [];
-    state.runs = mergedRuns(runRes?.runs || []);
 
     const fullFlows = [];
     for (const s of listRes?.flows || []) {
@@ -1584,6 +1664,65 @@ async function boot() {
       if (full?.flow) fullFlows.push(full.flow);
     }
     state.workflows = mergeLoadedState(fullFlows, state.triggers, state.meta.workflows, kvWorkflows);
+
+    const nativeRunListingAvailable = Array.isArray(initialRunRes?.runs);
+    let nativeRuns = nativeRunListingAvailable ? initialRunRes.runs : [];
+    let markerPersisted = nativeMigrationMarker !== null;
+    if (!nativeMigrationMarker && nativeRunListingAvailable) {
+      const plan = planLegacyNativeRunMigration({
+        nativeRuns,
+        legacyWorkflows: legacyWorkflows.length ? legacyWorkflows : kvWorkflows,
+        legacyPipelineRuns: legacyPipelineRuns.length ? legacyPipelineRuns
+          : state.pipelineRuns.filter((run) => run.legacy_results_redacted === true),
+      });
+      nativeMigrationMarker = {
+        revision2Complete: false,
+        metadataOnlyRunIds: plan.metadataOnlyRunIds,
+        pendingRedactionRunIds: plan.redactRunIds,
+      };
+      if (b.kv) {
+        try {
+          await writeNativeMigrationMarker(b.kv, nativeMigrationMarker);
+          markerPersisted = true;
+        } catch {}
+      }
+    }
+
+    if (!nativeMigrationMarker) {
+      // Until the pre-upgrade set can be enumerated, every native record is an
+      // unknown legacy record and must remain metadata-only at read boundaries.
+      metadataOnlyNativeRunIds = null;
+    } else if (markerPersisted && !nativeMigrationMarker.revision2Complete && nativeMigrationMarker.pendingRedactionRunIds.length > 0 && b.flows?.redactRuns) {
+      let redactionSucceeded = false;
+      try {
+        await b.flows.redactRuns({ runIds: nativeMigrationMarker.pendingRedactionRunIds });
+        redactionSucceeded = true;
+        nativeMigrationMarker.pendingRedactionRunIds = [];
+      } catch {}
+      if (redactionSucceeded) {
+        if (b.kv) {
+          try { await writeNativeMigrationMarker(b.kv, nativeMigrationMarker); } catch {}
+        }
+        try {
+          const refreshed = await b.flows.listRuns({ limit: 100 });
+          nativeRuns = refreshed?.runs || [];
+        } catch {
+          nativeRuns = [];
+        }
+      }
+    }
+    if (nativeMigrationMarker && !nativeMigrationMarker.revision2Complete) {
+      metadataOnlyNativeRunIds = new Set([
+        ...nativeMigrationMarker.metadataOnlyRunIds,
+        ...nativeMigrationMarker.pendingRedactionRunIds,
+      ]);
+    }
+    if (markerPersisted) {
+      for (const key of legacyKeysToDelete) {
+        try { await b.kv.delete?.(key); } catch {}
+      }
+    }
+    state.runs = mergedRuns(await nativeRunsForRead(nativeRuns));
 
     if (!state.meta.bootstrapped) {
       state.meta.bootstrapped = true;

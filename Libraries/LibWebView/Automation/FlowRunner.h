@@ -12,6 +12,7 @@
 #include <AK/HashTable.h>
 #include <AK/Optional.h>
 #include <AK/RefPtr.h>
+#include <AK/Span.h>
 #include <AK/String.h>
 #include <AK/StringView.h>
 #include <AK/Time.h>
@@ -33,6 +34,7 @@ struct WEBVIEW_API FlowRunRequest {
     Optional<u64> tab_id;
     HashMap<String, String> variables;
     HashTable<String> tainted_variables;
+    Vector<String> redacted_values;
     Optional<String> tainted_variables_origin {};
     Optional<Vector<String>> allowed_origins;
     Optional<String> app_service_id;
@@ -73,6 +75,7 @@ private:
         HashMap<String, String> runtime_vars;
         HashTable<String> tainted_runtime_vars;
         HashMap<String, String> tainted_runtime_var_origins;
+        Vector<String> redacted_values;
         FlowRunRecord record;
         u64 tab_id { 0 };
         Optional<String> expected_origin;
@@ -114,5 +117,7 @@ private:
     FlowStore& m_store;
     HashMap<String, NonnullOwnPtr<ActiveRun>> m_active_runs;
 };
+
+WEBVIEW_API FlowRunRecord redact_flow_run_record(FlowRunRecord, ReadonlySpan<String> redacted_values);
 
 }

@@ -7,6 +7,7 @@
 #include <AK/Base64.h>
 #include <AK/JsonArray.h>
 #include <AK/LexicalPath.h>
+#include <AK/QuickSort.h>
 #include <AK/Random.h>
 #include <AK/Time.h>
 #include <LibCore/Directory.h>
@@ -25,6 +26,106 @@
 namespace WebView {
 
 static constexpr u32 step_poll_interval_ms = 150;
+static constexpr auto flow_secret_redaction = "[REDACTED_FLOW_SECRET]"sv;
+static constexpr size_t max_redaction_depth = 32;
+static constexpr size_t max_redaction_nodes = 10000;
+static constexpr size_t max_redaction_string_bytes = 1024 * 1024;
+
+static bool contains_short_secret_variant(StringView input, String const& secret)
+{
+    if (input.contains(secret))
+        return true;
+    auto url_encoded = URL::percent_encode(secret, URL::PercentEncodeSet::Component);
+    if (url_encoded != secret && input.contains(url_encoded))
+        return true;
+    auto form_encoded = URL::percent_encode(secret, URL::PercentEncodeSet::ApplicationXWWWFormUrlencoded);
+    if (form_encoded != secret && form_encoded != url_encoded && input.contains(form_encoded))
+        return true;
+    auto form_plus_encoded = URL::percent_encode(secret, URL::PercentEncodeSet::ApplicationXWWWFormUrlencoded, URL::SpaceAsPlus::Yes);
+    if (form_plus_encoded != secret && form_plus_encoded != url_encoded && form_plus_encoded != form_encoded && input.contains(form_plus_encoded))
+        return true;
+    if (auto base64 = encode_base64(secret.bytes()); !base64.is_error() && input.contains(base64.value()))
+        return true;
+    return false;
+}
+
+static String redact_flow_string(StringView input, ReadonlySpan<String> redacted_values)
+{
+    if (input.is_empty() || redacted_values.is_empty())
+        return String::from_utf8_without_validation(input.bytes());
+    for (auto const& value : redacted_values) {
+        if (!value.is_empty() && input == value)
+            return String::from_utf8_without_validation(flow_secret_redaction.bytes());
+    }
+    if (input.bytes().size() > max_redaction_string_bytes)
+        return String::from_utf8_without_validation(flow_secret_redaction.bytes());
+
+    Vector<String> long_values;
+    String current = String::from_utf8_without_validation(input.bytes());
+    for (auto const& value : redacted_values) {
+        if (value.is_empty())
+            continue;
+        if (value.bytes().size() >= 4)
+            long_values.append(value);
+        else if (contains_short_secret_variant(current, value))
+            return String::from_utf8_without_validation(flow_secret_redaction.bytes());
+    }
+    quick_sort(long_values, [](auto const& left, auto const& right) {
+        return left.bytes().size() > right.bytes().size();
+    });
+    return scrub_secrets_from_string(current, long_values.span());
+}
+
+struct FlowRedactionState {
+    size_t nodes { 0 };
+};
+
+static JsonValue redact_flow_json(JsonValue const& value, ReadonlySpan<String> redacted_values, FlowRedactionState& state, size_t depth = 0)
+{
+    if (depth >= max_redaction_depth || state.nodes++ >= max_redaction_nodes)
+        return JsonValue { String::from_utf8_without_validation(flow_secret_redaction.bytes()) };
+    if (value.is_string())
+        return JsonValue { redact_flow_string(value.as_string(), redacted_values) };
+    if (value.is_array()) {
+        JsonArray result;
+        for (auto const& entry : value.as_array().values())
+            result.must_append(redact_flow_json(entry, redacted_values, state, depth + 1));
+        return JsonValue { move(result) };
+    }
+    if (value.is_object()) {
+        JsonObject result;
+        value.as_object().for_each_member([&](String const& raw_key, JsonValue const& entry) {
+            auto masked_key = redact_flow_string(raw_key, redacted_values);
+            auto key = masked_key;
+            while (result.has(key))
+                key = MUST(String::formatted("{}{}", key, flow_secret_redaction));
+            result.set(move(key), redact_flow_json(entry, redacted_values, state, depth + 1));
+        });
+        return JsonValue { move(result) };
+    }
+    return value;
+}
+
+FlowRunRecord redact_flow_run_record(FlowRunRecord record, ReadonlySpan<String> redacted_values)
+{
+    if (redacted_values.is_empty())
+        return record;
+
+    FlowRedactionState state;
+    if (record.error.has_value())
+        record.error = redact_flow_string(*record.error, redacted_values);
+    auto redacted_outputs = redact_flow_json(JsonValue { record.outputs }, redacted_values, state);
+    record.outputs = redacted_outputs.as_object();
+    for (auto& step : record.steps) {
+        if (step.error.has_value())
+            step.error = redact_flow_string(*step.error, redacted_values);
+        if (!step.output.is_null())
+            step.output = redact_flow_json(step.output, redacted_values, state);
+        if (step.screenshot_path.has_value())
+            step.screenshot_path = redact_flow_string(*step.screenshot_path, redacted_values);
+    }
+    return record;
+}
 
 static ErrorOr<URL::URL> validate_automation_url(StringView raw_url)
 {
@@ -237,6 +338,7 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
         active->runtime_vars.set(k, v);
     for (auto const& [k, v] : request.variables)
         active->runtime_vars.set(k, v);
+    active->redacted_values = move(request.redacted_values);
     auto const& tainted_variables_origin = request.tainted_variables_origin.has_value() ? request.tainted_variables_origin : active->expected_origin;
     for (auto const& k : request.tainted_variables) {
         active->tainted_runtime_vars.set(k);
@@ -264,7 +366,7 @@ ErrorOr<String> FlowRunner::start_run(FlowRunRequest request, Function<void(Flow
         active->record.steps.unchecked_append(move(step_result));
     }
 
-    auto record_snapshot = active->record;
+    auto record_snapshot = redact_flow_run_record(active->record, active->redacted_values.span());
     m_active_runs.set(run_id, move(active));
     m_store.upsert_run(move(record_snapshot), false);
 
@@ -446,7 +548,7 @@ void FlowRunner::run_next_step(String const& run_id)
     run.step_started_at = MonotonicTime::now();
     run.record.current_step_index = idx;
     run.record.steps[idx].status = "running"_string;
-    m_store.upsert_run(run.record, false);
+    m_store.upsert_run(redact_flow_run_record(run.record, run.redacted_values.span()), false);
 
     switch (step.action) {
     case FlowStep::Action::Open: {
@@ -1689,7 +1791,7 @@ void FlowRunner::complete_current_step(String const& run_id, size_t step_index, 
     }
 
     run.step_index += 1;
-    m_store.upsert_run(run.record, false);
+    m_store.upsert_run(redact_flow_run_record(run.record, run.redacted_values.span()), false);
 
     Core::deferred_invoke([weak_self = make_weak_ptr<FlowRunner>(), run_id] {
         if (weak_self)
@@ -1720,7 +1822,7 @@ void FlowRunner::fail_run(String const& run_id, String error, StringView termina
     run.record.duration_ms = now_ms - run.record.started_at_ms;
     run.record.error = move(error);
 
-    auto final_record = run.record;
+    auto final_record = redact_flow_run_record(run.record, run.redacted_values.span());
     m_store.upsert_run(final_record, true);
     if (run.on_complete)
         run.on_complete(final_record);
@@ -1741,7 +1843,7 @@ void FlowRunner::finish_run_success(String const& run_id)
     run.record.finished_at_ms = now_ms;
     run.record.duration_ms = now_ms - run.record.started_at_ms;
 
-    auto final_record = run.record;
+    auto final_record = redact_flow_run_record(run.record, run.redacted_values.span());
     m_store.upsert_run(final_record, true);
     if (run.on_complete)
         run.on_complete(final_record);

@@ -8,6 +8,7 @@
 #include <AK/Random.h>
 #include <AK/ScopeGuard.h>
 #include <LibCore/Directory.h>
+#include <LibCore/File.h>
 #include <LibCore/StandardPaths.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibTest/TestCase.h>
@@ -269,6 +270,102 @@ TEST_CASE(flow_store_persistence_and_observers)
     EXPECT_EQ(observer.flows_notifications, 2u);
     EXPECT(!store.get_flow("example-smoke"sv).has_value());
     EXPECT(store.delete_flow("example-smoke"sv).is_error());
+}
+
+#ifndef AK_OS_WINDOWS
+TEST_CASE(flow_run_secret_redaction_is_structured_and_bounded)
+{
+    WebView::FlowRunRecord run;
+    run.run_id = "run-redaction"_string;
+    run.flow_id = "flow-redaction"_string;
+    run.flow_name = "Redaction"_string;
+    run.status = "failed"_string;
+    run.error = "request token=x failed"_string;
+    run.outputs.set("x"sv, "Bearer x"sv);
+    run.outputs.set("[REDACTED_FLOW_SECRET]"sv, "ordinary"sv);
+    run.outputs.set("ordinary"sv, "safe"sv);
+    run.outputs.set("encoded"sv, "value=eA=="sv);
+    WebView::FlowStepResult step;
+    step.index = 0;
+    step.action = "assert_url"_string;
+    step.status = "failed"_string;
+    step.error = "URL included long-secret"_string;
+    JsonObject output;
+    output.set("credential"sv, "prefix long-secret suffix"sv);
+    step.output = move(output);
+    run.steps.append(move(step));
+
+    Vector<String> redacted_values { "x"_string, "long-secret"_string };
+    auto redacted = WebView::redact_flow_run_record(move(run), redacted_values.span());
+    auto serialized = JsonValue { WebView::serialize_flow_run(redacted) }.serialized();
+    EXPECT(!serialized.contains("long-secret"sv));
+    EXPECT(!serialized.contains("token=x"sv));
+    EXPECT(!serialized.contains("eA=="sv));
+    EXPECT(redacted.outputs.has("[REDACTED_FLOW_SECRET]"sv));
+    EXPECT(redacted.outputs.has("[REDACTED_FLOW_SECRET][REDACTED_FLOW_SECRET]"sv));
+    EXPECT_EQ(redacted.outputs.get_string("ordinary"sv).value_or(String {}), "safe"sv);
+}
+#endif
+
+TEST_CASE(flow_store_redacts_only_selected_legacy_run_ids)
+{
+    auto temp_dir = make_temp_flows_dir();
+    ScopeGuard cleanup = [&] { (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed); };
+    WebView::FlowStore store(temp_dir);
+
+    auto make_run = [](String id, String flow_id) {
+        WebView::FlowRunRecord run;
+        run.run_id = move(id);
+        run.flow_id = move(flow_id);
+        run.flow_name = "History"_string;
+        run.status = "failed"_string;
+        run.error = "legacy credential"_string;
+        run.outputs.set("token"sv, "legacy credential"sv);
+        WebView::FlowStepResult step;
+        step.index = 0;
+        step.action = "open"_string;
+        step.status = "failed"_string;
+        step.error = "legacy credential"_string;
+        step.output = "legacy credential"_string;
+        run.steps.append(move(step));
+        return run;
+    };
+    store.upsert_run(make_run("run-sensitive"_string, "flow-sensitive"_string), true);
+    store.upsert_run(make_run("run-unrelated"_string, "flow-unrelated"_string), true);
+
+    auto unrelated_json_path = LexicalPath::join(store.runs_directory(), "run-unrelated.json"sv).string();
+    auto selected_screenshot_path = LexicalPath::join(store.runs_directory(), "run-sensitive_step_0.png"sv).string();
+    auto unrelated_screenshot_path = LexicalPath::join(store.runs_directory(), "run-unrelated_step_0.png"sv).string();
+    {
+        auto selected_screenshot = MUST(Core::File::open(selected_screenshot_path, Core::File::OpenMode::Write));
+        MUST(selected_screenshot->write_until_depleted("selected legacy file bytes"sv.bytes()));
+        auto screenshot = MUST(Core::File::open(unrelated_screenshot_path, Core::File::OpenMode::Write));
+        MUST(screenshot->write_until_depleted("unrelated native file bytes"sv.bytes()));
+    }
+    auto unrelated_json_before = MUST(MUST(Core::File::open(unrelated_json_path, Core::File::OpenMode::Read))->read_until_eof());
+    auto unrelated_screenshot_before = MUST(MUST(Core::File::open(unrelated_screenshot_path, Core::File::OpenMode::Read))->read_until_eof());
+
+    Vector<String> selected { "run-sensitive"_string };
+    EXPECT_EQ(MUST(store.redact_run_results(selected.span())), 1u);
+    auto sensitive = store.get_run("run-sensitive"sv);
+    auto unrelated = store.get_run("run-unrelated"sv);
+    EXPECT(sensitive.has_value());
+    EXPECT(!sensitive->error.has_value());
+    EXPECT(sensitive->outputs.is_empty());
+    EXPECT(sensitive->steps[0].output.is_null());
+    EXPECT(!FileSystem::exists(selected_screenshot_path));
+    EXPECT(unrelated.has_value());
+    EXPECT(unrelated->error.has_value());
+    auto unrelated_json_after = MUST(MUST(Core::File::open(unrelated_json_path, Core::File::OpenMode::Read))->read_until_eof());
+    auto unrelated_screenshot_after = MUST(MUST(Core::File::open(unrelated_screenshot_path, Core::File::OpenMode::Read))->read_until_eof());
+    EXPECT_EQ(unrelated_json_after, unrelated_json_before);
+    EXPECT_EQ(unrelated_screenshot_after, unrelated_screenshot_before);
+
+    WebView::FlowStore reloaded(temp_dir);
+    auto persisted = reloaded.get_run("run-sensitive"sv);
+    EXPECT(persisted.has_value());
+    EXPECT(!persisted->error.has_value());
+    EXPECT(persisted->outputs.is_empty());
 }
 
 TEST_CASE(flow_store_prunes_evicted_runs_from_disk)

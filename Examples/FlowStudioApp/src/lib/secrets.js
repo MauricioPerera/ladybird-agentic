@@ -144,29 +144,94 @@ export function createSecretStore(bridge) {
 }
 
 export function redactSecrets(value, secretMap) {
-  const secrets = Object.values(secretMap || {}).filter((v) => typeof v === 'string' && v.length >= 4);
+  const secrets = [...new Set(Object.values(secretMap || {}).filter((v) => typeof v === 'string' && v.length > 0))]
+    .sort((a, b) => b.length - a.length);
   if (!secrets.length) return value;
+  const redaction = '••••••••';
+  const maxDepth = 32;
+  const maxNodes = 10000;
+  const maxStringLength = 1024 * 1024;
+  const seen = new WeakSet();
+  let visited = 0;
+  const patterns = new Map();
+  const addPattern = (pattern, shortSecret) => {
+    if (!pattern) return;
+    patterns.set(pattern, Boolean(patterns.get(pattern) || shortSecret));
+  };
+  for (const secret of secrets) {
+    const shortSecret = secret.length < 4;
+    addPattern(secret, shortSecret);
+    try {
+      addPattern(encodeURIComponent(secret), shortSecret);
+      addPattern(new URLSearchParams([['value', secret]]).toString().slice('value='.length), shortSecret);
+      if (typeof TextEncoder === 'function' && typeof btoa === 'function') {
+        const bytes = new TextEncoder().encode(secret);
+        let binary = '';
+        for (const byte of bytes) binary += String.fromCharCode(byte);
+        addPattern(btoa(binary), shortSecret);
+      }
+    } catch {}
+  }
+  const secretPatterns = [...patterns].sort(([left], [right]) => right.length - left.length);
 
   const maskStr = (str) => {
+    if (str.length > maxStringLength) return redaction;
     let out = str;
-    for (const sec of secrets) {
-      if (out.includes(sec)) out = out.split(sec).join('••••••••');
+    for (const [pattern, shortSecret] of secretPatterns) {
+      if (!out.includes(pattern)) continue;
+      if (shortSecret) return redaction;
+      out = out.split(pattern).join(redaction);
     }
     return out;
   };
 
-  const walk = (node) => {
+  const walk = (node, depth = 0) => {
     if (typeof node === 'string') return maskStr(node);
-    if (Array.isArray(node)) return node.map(walk);
+    if (!node || typeof node !== 'object') return node;
+    if (depth >= maxDepth || visited++ >= maxNodes || seen.has(node)) return redaction;
+    seen.add(node);
+    if (Array.isArray(node)) return node.map((entry) => walk(entry, depth + 1));
     if (node && typeof node === 'object') {
       const copy = {};
-      for (const [k, v] of Object.entries(node)) copy[k] = walk(v);
+      for (const [rawKey, entry] of Object.entries(node)) {
+        const maskedKey = maskStr(rawKey);
+        let key = maskedKey;
+        let collision = 2;
+        while (Object.prototype.hasOwnProperty.call(copy, key)) key = maskedKey + redaction.repeat(collision++ - 1);
+        copy[key] = walk(entry, depth + 1);
+      }
       return copy;
     }
     return node;
   };
 
   return walk(value);
+}
+
+export function redactRunRecord(record, secretMap) {
+  if (!record || typeof record !== 'object') return redactSecrets(record, secretMap);
+  return {
+    ...record,
+    error: redactSecrets(record.error, secretMap),
+    outputs: redactSecrets(record.outputs || {}, secretMap),
+    steps: Array.isArray(record.steps)
+      ? record.steps.map((step) => ({
+          ...step,
+          error: redactSecrets(step?.error, secretMap),
+          output: redactSecrets(step?.output, secretMap),
+          failureScreenshot: redactSecrets(step?.failureScreenshot, secretMap),
+          healSuggestions: redactSecrets(step?.healSuggestions || [], secretMap),
+        }))
+      : [],
+  };
+}
+
+export function redactWorkflowResults(workflow, secretMap) {
+  if (!workflow || typeof workflow !== 'object') return workflow;
+  return {
+    ...workflow,
+    pinnedOutputs: redactSecrets(workflow.pinnedOutputs || {}, secretMap),
+  };
 }
 
 export function stripSecretsFromExport(obj, secretMap) {

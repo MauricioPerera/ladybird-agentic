@@ -985,6 +985,7 @@ TEST_CASE(app_mode_automation_engine_flows_network_and_triggers)
     String last_run_flow_id;
     String last_network_url_var;
     bool last_network_url_tainted = false;
+    Vector<String> last_redacted_values;
 
     auto server_config = [&](WebView::AppManifest const& mf) {
         return WebView::AppModeServerConfig {
@@ -1012,19 +1013,23 @@ TEST_CASE(app_mode_automation_engine_flows_network_and_triggers)
             .on_flows_delete = [&](StringView id) { return flow_store.delete_flow(id); },
             .on_flows_get_run = [&](StringView id) { return flow_store.get_run(id); },
             .on_flows_list_runs = [&](Optional<StringView> id, size_t limit) { return flow_store.list_runs(id, limit); },
+            .on_flows_redact_runs = [&](ReadonlySpan<String> ids) { return flow_store.redact_run_results(ids); },
             .on_flows_cancel_run = [&](StringView) { return false; },
-            .on_service_run_flow = [&](StringView service_id, Optional<String> flow_id, Optional<WebView::FlowDefinition>, HashMap<String, String> variables, HashTable<String> tainted_variables, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
+            .on_service_run_flow = [&](StringView service_id, Optional<String> flow_id, Optional<WebView::FlowDefinition>, HashMap<String, String> variables, HashTable<String> tainted_variables, Vector<String> redacted_values, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
                 flow_invocations++;
                 last_run_service = String::from_utf8_without_validation(service_id.bytes());
                 last_run_flow_id = flow_id.value_or("inline"_string);
                 if (auto net_url = variables.get("network_url"sv); net_url.has_value())
                     last_network_url_var = *net_url;
                 last_network_url_tainted = tainted_variables.contains("network_url"sv);
+                last_redacted_values = move(redacted_values);
                 WebView::FlowRunRecord rec;
                 rec.run_id = MUST(String::formatted("run-test-{}", flow_invocations));
                 rec.flow_id = last_run_flow_id;
                 rec.flow_name = "Test Flow"_string;
                 rec.status = "completed"_string;
+                rec.error = "legacy-secret"_string;
+                rec.outputs.set("legacy-secret"sv, "legacy-secret"sv);
                 flow_store.upsert_run(rec, false);
                 on_done(rec, {});
             },
@@ -1050,9 +1055,21 @@ TEST_CASE(app_mode_automation_engine_flows_network_and_triggers)
         auto denied_flow_res = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.runFlow","args":{"serviceId":"readonly","flowId":"sync-mail"}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
         EXPECT_EQ(denied_flow_res.status_code, 403);
 
-        auto ok_flow_res = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.runFlow","args":{"serviceId":"mail","flowId":"sync-mail"}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
+        auto ok_flow_res = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.runFlow","args":{"serviceId":"mail","flowId":"sync-mail","redactedValues":["x","token"]}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
         EXPECT_EQ(ok_flow_res.status_code, 200);
         EXPECT(ok_flow_res.body.contains("\"run-test-1\""sv));
+        EXPECT(last_redacted_values.contains_slow("x"sv));
+        EXPECT(last_redacted_values.contains_slow("token"sv));
+
+        auto blanket_redact_res = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"flows.redactRuns","args":{"all":true}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
+        EXPECT_EQ(blanket_redact_res.status_code, 400);
+
+        auto redact_runs_res = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"flows.redactRuns","args":{"runIds":["run-test-1"]}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
+        EXPECT_EQ(redact_runs_res.status_code, 200);
+        auto redacted_run = flow_store.get_run("run-test-1"sv);
+        EXPECT(redacted_run.has_value());
+        EXPECT(!redacted_run->error.has_value());
+        EXPECT(redacted_run->outputs.is_empty());
 
         // Trigger permission & interval validation checks
         auto bad_trig_perm = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"triggers.save","args":{"trigger":{"id":"ro-trig","type":"network","serviceId":"readonly","flowId":"sync-mail"}}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
@@ -1179,7 +1196,7 @@ TEST_CASE(app_mode_dynamic_services_and_persistence)
                 obj.set("service"sv, service_id);
                 on_complete(JsonValue { move(obj) }, {});
             },
-            .on_service_run_flow = [](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
+            .on_service_run_flow = [](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, Vector<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
                 on_done({}, {});
             },
         };
@@ -1315,7 +1332,7 @@ TEST_CASE(app_mode_inbound_webhooks)
             .disable_sql_database = true,
             .enable_webmcp_shim = false,
             .on_service_list = []() -> Vector<WebView::AppServiceTabState> { return {}; },
-            .on_service_run_flow = [&](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String> vars, HashTable<String>, Optional<String> tainted_variables_origin, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
+            .on_service_run_flow = [&](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String> vars, HashTable<String>, Vector<String>, Optional<String> tainted_variables_origin, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
                 native_invocations++;
                 last_webhook_body = vars.get("webhook_body"sv).value_or(String {});
                 last_webhook_origin = move(tainted_variables_origin);
@@ -1454,7 +1471,7 @@ TEST_CASE(app_mode_sse_events_cron_and_service_consent)
                 consent_calls++;
                 on_decision(approve_consent);
             },
-            .on_service_run_flow = [&](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
+            .on_service_run_flow = [&](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, Vector<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
                 cron_invocations++;
                 on_done(WebView::FlowRunRecord { .run_id = "run-cron-1"_string, .flow_id = "f-cron"_string, .flow_name = "Cron"_string, .status = "passed"_string, .tab_id = {}, .started_at_ms = 1, .finished_at_ms = 2, .duration_ms = 1, .current_step_index = 0, .total_steps = 0, .error = {}, .outputs = {}, .steps = {} }, {});
             },

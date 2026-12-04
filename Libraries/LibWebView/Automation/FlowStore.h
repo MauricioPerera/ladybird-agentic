@@ -11,6 +11,7 @@
 #include <AK/Error.h>
 #include <AK/HashMap.h>
 #include <AK/Optional.h>
+#include <AK/Span.h>
 #include <AK/String.h>
 #include <AK/StringView.h>
 #include <AK/Vector.h>
@@ -43,6 +44,7 @@ public:
     void upsert_run(FlowRunRecord run, bool persist_to_disk = false);
     Vector<FlowRunRecord> list_runs(Optional<StringView> flow_id = {}, size_t limit = 25) const;
     Optional<FlowRunRecord> get_run(StringView run_id) const;
+    ErrorOr<size_t> redact_run_results(ReadonlySpan<String> run_ids);
 
     ByteString const& storage_directory() const { return m_storage_directory; }
     ByteString runs_directory() const;
@@ -53,6 +55,7 @@ public:
 private:
     ByteString flow_file_path(StringView id) const;
     ByteString run_file_path(StringView run_id) const;
+    void remove_run_screenshots_from_disk(StringView run_id) const;
     void remove_run_artifacts_from_disk(StringView run_id) const;
     void notify_flows_changed();
     void notify_flow_runs_changed();

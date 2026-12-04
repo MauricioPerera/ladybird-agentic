@@ -2563,6 +2563,22 @@ private:
                         tainted_vars.set(tv.as_string());
                 }
             }
+            Vector<String> redacted_values;
+            if (args.has("redactedValues"sv) && !args.get("redactedValues"sv)->is_null()) {
+                auto values = args.get_array("redactedValues"sv);
+                if (!values.has_value() || values->size() > 64) {
+                    send_ipc_error(400, "'redactedValues' must be an array of at most 64 strings"sv);
+                    return;
+                }
+                for (auto const& value : values->values()) {
+                    if (!value.is_string() || value.as_string().is_empty() || value.as_string().bytes().size() > 4096) {
+                        send_ipc_error(400, "'redactedValues' entries must be non-empty strings up to 4096 bytes"sv);
+                        return;
+                    }
+                    if (!redacted_values.contains_slow(value.as_string()))
+                        redacted_values.append(value.as_string());
+                }
+            }
             bool open_if_closed = args.get_bool("openIfClosed"sv).value_or(true);
             bool activate = args.get_bool("activate"sv).value_or(false);
             bool close_on_finish = args.get_bool("closeOnFinish"sv).value_or(false);
@@ -2573,7 +2589,7 @@ private:
                 return;
             }
             NonnullRefPtr<Connection> self_ref { *this };
-            m_server->m_on_service_run_flow(*service_id, move(flow_id), move(inline_flow), move(variables), move(tainted_vars), {}, open_if_closed, activate, close_on_finish, wait_for_completion, [self_ref](Optional<FlowRunRecord> run, Optional<String> error) mutable {
+            m_server->m_on_service_run_flow(*service_id, move(flow_id), move(inline_flow), move(variables), move(tainted_vars), move(redacted_values), {}, open_if_closed, activate, close_on_finish, wait_for_completion, [self_ref](Optional<FlowRunRecord> run, Optional<String> error) mutable {
                 if (self_ref->m_closed)
                     return;
                 if (error.has_value()) {
@@ -2665,6 +2681,42 @@ private:
             JsonObject result;
             result.set("deleted"sv, true);
             result.set("flowId"sv, *flow_id);
+            send_ipc_ok(move(result));
+            return;
+        }
+
+        if (*command == "flows.redactRuns"sv) {
+            if (!m_server->m_on_flows_redact_runs) {
+                send_ipc_error(501, "Flow store is unavailable in this runtime"sv);
+                return;
+            }
+            Vector<String> run_ids;
+            if (args.has("runIds"sv) && !args.get("runIds"sv)->is_null()) {
+                auto ids = args.get_array("runIds"sv);
+                if (!ids.has_value() || ids->size() == 0 || ids->size() > 256) {
+                    send_ipc_error(400, "'runIds' must be a non-empty array of at most 256 run IDs"sv);
+                    return;
+                }
+                for (auto const& id : ids->values()) {
+                    if (!id.is_string() || !is_valid_flow_id(id.as_string())) {
+                        send_ipc_error(400, "'runIds' contains an invalid run ID"sv);
+                        return;
+                    }
+                    if (!run_ids.contains_slow(id.as_string()))
+                        run_ids.append(id.as_string());
+                }
+            }
+            if (run_ids.is_empty()) {
+                send_ipc_error(400, "Provide at least one 'runIds' entry"sv);
+                return;
+            }
+            auto redacted = m_server->m_on_flows_redact_runs(run_ids.span());
+            if (redacted.is_error()) {
+                send_ipc_error(500, "Failed to redact flow run history"sv);
+                return;
+            }
+            JsonObject result;
+            result.set("redacted"sv, static_cast<u64>(redacted.value()));
             send_ipc_ok(move(result));
             return;
         }
@@ -3037,6 +3089,7 @@ AppModeServer::AppModeServer(
     , m_on_flows_delete(move(config.on_flows_delete))
     , m_on_flows_get_run(move(config.on_flows_get_run))
     , m_on_flows_list_runs(move(config.on_flows_list_runs))
+    , m_on_flows_redact_runs(move(config.on_flows_redact_runs))
     , m_on_flows_cancel_run(move(config.on_flows_cancel_run))
     , m_on_service_run_flow(move(config.on_service_run_flow))
     , m_on_artifact_read(move(config.on_artifact_read))
@@ -3459,7 +3512,7 @@ void AppModeServer::fire_trigger(String const& trigger_id, HashMap<String, Strin
         tainted_variables_origin = serialize_flow_web_origin(svc->default_url);
     save_triggers_to_disk();
 
-    m_on_service_run_flow(service_id, flow_id, {}, move(merged_vars), move(tainted_keys), move(tainted_variables_origin), open_if_closed, activate, close_on_finish, false, [weak_self = make_weak_ptr(), trigger_id](Optional<FlowRunRecord> run, Optional<String>) {
+    m_on_service_run_flow(service_id, flow_id, {}, move(merged_vars), move(tainted_keys), {}, move(tainted_variables_origin), open_if_closed, activate, close_on_finish, false, [weak_self = make_weak_ptr(), trigger_id](Optional<FlowRunRecord> run, Optional<String>) {
         if (!weak_self || !run.has_value())
             return;
         for (auto& trig : weak_self->m_triggers) {
@@ -4246,6 +4299,7 @@ String AppModeServer::build_bridge_script() const
       delete: (flowId) => invoke('flows.delete', { flowId }),
       getRun: (runId) => invoke('flows.getRun', { runId }),
       listRuns: (options) => invoke('flows.listRuns', options || {}),
+      redactRuns: (options) => invoke('flows.redactRuns', options || {}),
       cancelRun: (runId) => invoke('flows.cancelRun', { runId })
     }),
     triggers: Object.freeze({

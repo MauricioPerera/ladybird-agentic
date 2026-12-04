@@ -397,11 +397,15 @@ function getByPath(root, parts) {
   return cur;
 }
 
+function isSecretPath(rawPath) {
+  return String(rawPath || '').trim().split('.')[0] === 'secrets';
+}
+
 export function resolveDotPath(ctx, rawPath) {
   const path = String(rawPath || '').trim();
   if (!path) return undefined;
   const parts = path.split('.');
-  if (parts[0] === 'secrets') return parts.length === 2 ? ctx?.secrets?.[parts[1]] : undefined;
+  if (parts[0] === 'secrets') throw new Error('Secret values are only available to HTTP and Site steps');
   if (parts[0] === 'last') return parts.length === 1 ? ctx?.last : getByPath(ctx?.last, parts.slice(1));
   if (parts[0] === 'vars') return parts.length === 1 ? ctx?.vars : getByPath(ctx?.vars, parts.slice(1));
   if (parts[0] === 'outputs') return parts.length === 1 ? ctx?.outputs : getByPath(ctx?.outputs, parts.slice(1));
@@ -412,14 +416,36 @@ export function resolveDotPath(ctx, rawPath) {
   return getByPath(ctx?.last, parts);
 }
 
-export function interpolateContext(template, ctx, { jsonStrings = false } = {}) {
+function interpolateWithResolver(template, ctx, { jsonStrings = false } = {}, resolver) {
   if (template === null || template === undefined) return '';
   return String(template).replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_, expr) => {
-    const val = resolveDotPath(ctx, expr);
+    const val = resolver(ctx, expr);
     if (val === undefined || val === null) return '';
     if (typeof val === 'object') return jsonStrings ? JSON.stringify(val, null, 2) : JSON.stringify(val);
     return String(val);
   });
+}
+
+export function interpolateContext(template, ctx, options = {}) {
+  return interpolateWithResolver(template, ctx, options, resolveDotPath);
+}
+
+export function interpolateSecretContext(template, ctx, secretMap, options = {}) {
+  return interpolateWithResolver(template, ctx, options, (innerCtx, expr) => {
+    const parts = String(expr || '').trim().split('.');
+    if (parts[0] !== 'secrets') return resolveDotPath(innerCtx, expr);
+    if (parts.length !== 2) throw new Error('Secret references must use secrets.NAME');
+    return secretMap?.[parts[1]];
+  });
+}
+
+function hasSecretTemplate(value) {
+  if (typeof value !== 'string') return false;
+  const re = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+  for (const match of value.matchAll(re)) {
+    if (isSecretPath(match[1])) return true;
+  }
+  return false;
 }
 
 export function extractTemplateVars(wf) {
@@ -453,6 +479,7 @@ function validateSingleStep(raw, num, customActions, errors, allowForeach = true
   }
   if (step.kind === 'condition') {
     if (!String(step.path || '').trim()) errors.push(`Step ${num}: condition path is required`);
+    else if (isSecretPath(step.path)) errors.push(`Step ${num}: conditions cannot read secret values`);
     return;
   }
   if (step.kind === 'foreach') {
@@ -461,6 +488,7 @@ function validateSingleStep(raw, num, customActions, errors, allowForeach = true
       return;
     }
     if (!String(step.itemsPath || '').trim()) errors.push(`Step ${num}: For Each items path is required`);
+    else if (isSecretPath(step.itemsPath)) errors.push(`Step ${num}: For Each cannot read secret values`);
     if (!raw?.bodyStep) errors.push(`Step ${num}: For Each inner step is required`);
     else validateSingleStep(step.bodyStep, `${num}.1`, customActions, errors, false);
     return;
@@ -471,6 +499,7 @@ function validateSingleStep(raw, num, customActions, errors, allowForeach = true
   }
   if (step.kind === 'save_file') {
     if (!String(step.path || '').trim()) errors.push(`Step ${num}: file path is required`);
+    if (hasSecretTemplate(step.path) || hasSecretTemplate(step.content)) errors.push(`Step ${num}: Save File cannot read secret values`);
     return;
   }
   if (step.action === 'open' && !String(step.url || '').trim()) errors.push(`Step ${num}: URL is required`);
