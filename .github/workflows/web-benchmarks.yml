@@ -121,7 +121,7 @@ jobs:
 
       - name: 'Save the logs of vcpkg ports that failed to build'
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: vcpkg-failure-logs-${{ matrix.os_name }}-${{ matrix.arch }}
           path: vcpkg-failure-logs/
@@ -156,7 +156,7 @@ jobs:
           ./run.py --iterations=3 --executable="${executable}"
 
       - name: 'Save results as an artifact'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: web-benchmarks-results-${{ matrix.os_name }}-${{ matrix.arch }}
           path: web-benchmarks/results.json
