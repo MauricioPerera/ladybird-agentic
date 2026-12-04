@@ -4,7 +4,7 @@
  */
 
 import { validateCustomSiteAction } from './site-packs.js';
-import { stripSecretsFromExport } from './secrets.js';
+import { redactWorkflowResults } from './secrets.js';
 import { extractTemplateVars, sanitizeId, validateWorkflow } from './workflow.js';
 
 export const FLOWPACK_SCHEMA_VERSION = 1;
@@ -49,8 +49,8 @@ export async function buildFlowPack({
   services = [],
   secretMap = {},
 } = {}) {
-  const cleanWorkflows = stripSecretsFromExport(
-    (workflows || []).map(({ _isNew, _savedId, trigger, ...rest }) => ({
+  const cleanWorkflows = (workflows || []).map(({ _isNew, _savedId, trigger, ...rest }) => redactWorkflowResults(
+    {
       ...rest,
       trigger: trigger
         ? {
@@ -61,13 +61,10 @@ export async function buildFlowPack({
             fireCount: 0,
           }
         : undefined,
-    })),
+    },
     secretMap
-  );
-  const cleanActions = stripSecretsFromExport(
-    (customActions || []).filter((a) => !a.builtin),
-    secretMap
-  );
+  ));
+  const cleanActions = (customActions || []).filter((a) => !a.builtin).map((action) => JSON.parse(JSON.stringify(action)));
 
   const reqServiceIds = new Set();
   const reqSecrets = new Set();

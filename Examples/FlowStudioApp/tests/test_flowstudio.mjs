@@ -20,6 +20,7 @@ import {
   mergeLoadedState,
   resolveDotPath,
   interpolateContext,
+  interpolateSecretContext,
   isSingleServiceNativeFlow,
 } from '../src/lib/workflow.js';
 import {
@@ -35,7 +36,16 @@ import {
   TRANSFORM_FRAME_SANDBOX,
 } from '../src/lib/sandbox.js';
 import { buildTransformWorkerSource } from '../src/lib/transform-worker.js';
-import { createSecretStore, redactSecrets, stripSecretsFromExport } from '../src/lib/secrets.js';
+import { createSecretStore, redactRunRecord, redactSecrets, stripSecretsFromExport } from '../src/lib/secrets.js';
+import {
+  migrateFlowStudioStorage,
+  NATIVE_RUNS_MIGRATION_VERSION,
+  parseNativeRunsMigrationMarker,
+  PINNED_OUTPUTS_VERSION,
+  planLegacyNativeRunMigration,
+  projectLegacyNativeRuns,
+  sanitizeImportedWorkflow,
+} from '../src/lib/migration.js';
 import { parseCronExpression, matchesCron, nextCronRuns, cronSlotKey } from '../src/lib/cron.js';
 import { normalizeRecordedEvents } from '../src/lib/recorder.js';
 import { buildFlowPack, validateFlowPack, diffFlowPackInstall } from '../src/lib/packs.js';
@@ -87,6 +97,9 @@ await test('resolveDotPath & interpolateContext resolve nested outputs and vars'
   assert.equal(resolveDotPath(ctx, 'inbox.rows.0.subject'), 'Q4 Demo');
   assert.equal(resolveDotPath(ctx, 'last.url'), 'https://docs.google.com/d/123');
   assert.equal(interpolateContext('Re: {{inbox.rows.0.subject}} ({{vars.account}})', ctx), 'Re: Q4 Demo (personal)');
+  assert.throws(() => resolveDotPath(ctx, 'secrets.API_KEY'), /only available to HTTP and Site steps/);
+  assert.throws(() => interpolateContext('{{secrets.API_KEY}}', ctx), /only available to HTTP and Site steps/);
+  assert.equal(interpolateSecretContext('Bearer {{secrets.API_KEY}}', ctx, { API_KEY: 'secret-token' }), 'Bearer secret-token');
 });
 
 await test('buildFlowDefinition compiles site_action into native FlowDefinition', () => {
@@ -372,9 +385,192 @@ await test('Secrets Vault encrypts, injects into HTTP, redacts outputs, and stri
   assert.ok(!JSON.stringify(rec).includes('sk_live_secret_987654'));
   assert.equal(rec.outputs.hook.data.echoedToken, 'Bearer ••••••••');
 
+  const blockedCondition = createBlankWorkflow('mail', 'Blocked Secret Condition');
+  blockedCondition.steps = [{
+    kind: 'condition',
+    serviceId: 'local',
+    path: 'secrets.STRIPE_KEY',
+    operator: 'equals',
+    expected: 'not-the-secret',
+    onFalse: 'stop',
+    save_as: 'condition_result',
+  }];
+  assert.match(validateWorkflow(blockedCondition)[0], /conditions cannot read secret values/);
+  const blockedRec = await runPipelineWorkflow(blockedCondition, {
+    bridge: fakeBridge,
+    resolveSecrets: () => store.resolveMap(),
+  });
+  assert.equal(blockedRec.status, 'failed');
+  assert.ok(!JSON.stringify(blockedRec).includes('sk_live_secret_987654'));
+
+  const fallbackCondition = createBlankWorkflow('mail', 'Seeded Secret Condition');
+  fallbackCondition.steps = [{
+    kind: 'condition',
+    serviceId: 'local',
+    path: 'seeded.actual',
+    operator: 'equals',
+    expected: 'not-the-secret',
+    onFalse: 'stop',
+    save_as: 'condition_result',
+  }];
+  const fallbackRec = await runPipelineWorkflow(fallbackCondition, {
+    bridge: fakeBridge,
+    resolveSecrets: () => store.resolveMap(),
+    seedOutputs: { seeded: { actual: 'sk_live_secret_987654' } },
+  });
+  assert.equal(fallbackRec.status, 'stopped');
+  assert.ok(!JSON.stringify(fallbackRec).includes('sk_live_secret_987654'));
+  assert.equal(fallbackRec.steps[0].output.actual, '••••••••');
+
+  const historicalRun = redactSecrets({
+    status: 'stopped',
+    outputs: { leaked: { actual: 'sk_live_secret_987654' } },
+    steps: [{ output: { actual: 'sk_live_secret_987654' } }],
+  }, await store.resolveMap());
+  assert.ok(!JSON.stringify(historicalRun).includes('sk_live_secret_987654'));
+  assert.equal(historicalRun.steps[0].output.actual, '••••••••');
+  assert.equal(redactSecrets({ actual: 'x' }, { SHORT_SECRET: 'x' }).actual, '••••••••');
+  const shortAndKeyResult = redactSecrets({
+    x: 'Bearer x',
+    '••••••••': 'ordinary',
+    word: 'example',
+    safe: 'ordinary',
+    encoded: 'value=eA==',
+  }, { SHORT_SECRET: 'x' });
+  assert.equal(shortAndKeyResult['••••••••'], '••••••••');
+  assert.equal(shortAndKeyResult['••••••••••••••••'], 'ordinary');
+  assert.equal(shortAndKeyResult.word, '••••••••');
+  assert.equal(shortAndKeyResult.safe, 'ordinary');
+  assert.equal(shortAndKeyResult.encoded, '••••••••');
+
+  const runEnvelope = redactRunRecord({
+    run_id: 'run-1',
+    flow_id: 'flow-1',
+    error: 'token=x',
+    outputs: { x: 'x' },
+    steps: [{ output: { reflected: 'Bearer x' }, error: 'x' }],
+  }, { SHORT_SECRET: 'x' });
+  assert.equal(runEnvelope.run_id, 'run-1');
+  assert.equal(runEnvelope.error, '••••••••');
+  assert.ok(!JSON.stringify(runEnvelope.outputs).includes('"x"'));
+
   const cleaned = stripSecretsFromExport({ token: 'sk_live_secret_987654' }, await store.resolveMap());
   assert.equal(cleaned.token, '••••••••');
   assert.equal(redactSecrets('token=sk_live_secret_987654', await store.resolveMap()), 'token=••••••••');
+  assert.equal(redactSecrets('token=a%20b%2Bc', { ENCODED: 'a b+c' }), 'token=••••••••');
+  assert.equal(redactSecrets('token=YSBiK2M=', { ENCODED: 'a b+c' }), 'token=••••••••');
+});
+
+await test('legacy Flow Studio migration scopes durable redaction and remains idempotent', () => {
+  const legacyWorkflow = {
+    id: 'legacy-flow',
+    name: 'Legacy Flow',
+    steps: [
+      { kind: 'step', serviceId: 'mail', action: 'extract', label: 'Known browser step', save_as: 'message' },
+      { kind: 'transform', code: 'return input;' },
+    ],
+    pinnedOutputs: { '0': { token: 'retired-secret' } },
+  };
+  const legacyRun = {
+    run_id: 'pipe-legacy-run',
+    flow_id: 'legacy-flow',
+    flow_name: 'Legacy Flow',
+    status: 'failed',
+    started_at_ms: 100,
+    finished_at_ms: 200,
+    error: 'retired-secret',
+    outputs: { token: 'retired-secret' },
+    steps: [{ index: 0, action: 'extract', label: 'Known browser step', status: 'failed', output: 'retired-secret', error: 'retired-secret' }],
+  };
+  const migrated = migrateFlowStudioStorage({ legacyWorkflows: [legacyWorkflow], legacyRuns: [legacyRun] });
+  assert.equal(migrated.workflows[0].name, 'Legacy Flow');
+  assert.deepEqual(migrated.workflows[0].steps, legacyWorkflow.steps);
+  assert.deepEqual(migrated.workflows[0].pinnedOutputs, {});
+  assert.equal(migrated.workflows[0].pinnedOutputsVersion, PINNED_OUTPUTS_VERSION);
+  assert.equal(Object.prototype.hasOwnProperty.call(migrated.runs[0], 'outputs'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(migrated.runs[0], 'error'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(migrated.runs[0].steps[0], 'output'), false);
+
+  const knownNativeRun = {
+    run_id: 'run-known-flowstudio',
+    flow_id: 'legacy-flow-s0',
+    flow_name: 'Known browser step',
+    status: 'failed',
+    started_at_ms: 150,
+    outputs: { token: 'retired-secret' },
+    steps: [{ index: 0, action: 'extract', status: 'failed', output: 'retired-secret' }],
+  };
+  const unrelatedNativeRun = {
+    run_id: 'run-unrelated-native',
+    flow_id: 'legacy-flow-lookalike-s0',
+    flow_name: 'Native backup',
+    status: 'passed',
+    started_at_ms: 140,
+    outputs: { archive: 'must remain on disk' },
+  };
+  const ambiguousNativeRun = {
+    run_id: 'run-ambiguous-native',
+    flow_id: 'legacy-flow-s0',
+    flow_name: 'Coincidental manual flow',
+    status: 'passed',
+    started_at_ms: 300,
+    outputs: { manual: 'must remain on disk' },
+  };
+  const plan = planLegacyNativeRunMigration({
+    nativeRuns: [knownNativeRun, unrelatedNativeRun, ambiguousNativeRun],
+    legacyWorkflows: [legacyWorkflow],
+    legacyPipelineRuns: [legacyRun],
+  });
+  assert.deepEqual(plan.redactRunIds, ['run-known-flowstudio']);
+  assert.deepEqual(plan.metadataOnlyRunIds, ['run-unrelated-native', 'run-ambiguous-native']);
+
+  const freshSafeRun = {
+    run_id: 'run-fresh-safe',
+    flow_id: 'legacy-flow-s0',
+    flow_name: 'Known browser step',
+    status: 'passed',
+    started_at_ms: 400,
+    outputs: { message: 'safe result' },
+  };
+  const projected = projectLegacyNativeRuns(
+    [unrelatedNativeRun, ambiguousNativeRun, freshSafeRun],
+    plan.metadataOnlyRunIds,
+  );
+  assert.equal(Object.prototype.hasOwnProperty.call(projected[0], 'outputs'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(projected[1], 'outputs'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(projected[0], 'legacy_results_redacted'), false);
+  assert.equal(projected[0].flow_name, unrelatedNativeRun.flow_name);
+  assert.deepEqual(projected[2].outputs, { message: 'safe result' });
+
+  const revision2Marker = parseNativeRunsMigrationMarker(true);
+  assert.equal(revision2Marker.revision2Complete, true);
+  assert.deepEqual(revision2Marker.pendingRedactionRunIds, []);
+  assert.deepEqual(projectLegacyNativeRuns([freshSafeRun], revision2Marker.metadataOnlyRunIds)[0].outputs, { message: 'safe result' });
+  const marker = {
+    version: NATIVE_RUNS_MIGRATION_VERSION,
+    metadataOnlyRunIds: plan.metadataOnlyRunIds,
+    pendingRedactionRunIds: plan.redactRunIds,
+  };
+  assert.deepEqual(parseNativeRunsMigrationMarker(JSON.parse(JSON.stringify(marker))), {
+    revision2Complete: false,
+    metadataOnlyRunIds: plan.metadataOnlyRunIds,
+    pendingRedactionRunIds: plan.redactRunIds,
+  });
+
+  const restarted = migrateFlowStudioStorage({ currentWorkflows: migrated.workflows, currentRuns: migrated.runs });
+  assert.deepEqual(restarted.workflows, migrated.workflows);
+  assert.deepEqual(restarted.runs, migrated.runs);
+  const newlyPinned = JSON.parse(JSON.stringify(migrated.workflows));
+  newlyPinned[0].pinnedOutputs = { '0': { safe: true } };
+  const pinnedRestart = migrateFlowStudioStorage({ currentWorkflows: newlyPinned, currentRuns: migrated.runs });
+  assert.deepEqual(pinnedRestart.workflows[0].pinnedOutputs, { '0': { safe: true } });
+  const freshRunRestart = migrateFlowStudioStorage({
+    currentWorkflows: pinnedRestart.workflows,
+    currentRuns: [freshSafeRun],
+  });
+  assert.deepEqual(freshRunRestart.runs[0].outputs, { message: 'safe result' });
+  assert.deepEqual(freshRunRestart.workflows[0].pinnedOutputs, { '0': { safe: true } });
+  assert.deepEqual(sanitizeImportedWorkflow(legacyWorkflow).pinnedOutputs, {});
 });
 
 await test('Human-in-the-loop approval pauses, runs on approve, cancels on reject', async () => {
@@ -441,6 +637,7 @@ await test('Visual Recorder normalizes semantic clicks, collapsed fills & extrac
 await test('FlowPack build, SHA-256 integrity, tamper rejection & install diff', async () => {
   const wf = cloneTemplate('gmail-inbox-to-export');
   wf.trigger.webhookSecret = 'super-hook-secret';
+  wf.pinnedOutputs = { '0': { id: 'Bearer id' } };
   wf.steps.push({ kind: 'http', serviceId: 'local', method: 'POST', url: 'https://api.example.com', headersJson: '{"X-Key":"{{secrets.CRM_TOKEN}}"}', body: 'ok', save_as: 'h' });
   const customAct = createCustomSiteActionTemplate('slack-work');
   const services = [
@@ -452,11 +649,13 @@ await test('FlowPack build, SHA-256 integrity, tamper rejection & install diff',
     workflows: [wf],
     customActions: [customAct],
     services,
-    secretMap: { CRM_TOKEN: 'raw_secret_val_999' },
+    secretMap: { CRM_TOKEN: 'raw_secret_val_999', SHORT_TOKEN: 'id' },
   });
   assert.ok(pack.integrity.startsWith('sha256-'));
   assert.ok(!JSON.stringify(pack).includes('raw_secret_val_999'));
   assert.ok(!JSON.stringify(pack).includes('super-hook-secret'));
+  assert.equal(pack.workflows[0].id, wf.id);
+  assert.ok(!JSON.stringify(pack.workflows[0].pinnedOutputs).includes('Bearer id'));
   assert.deepEqual(pack.requiredSecrets, ['CRM_TOKEN']);
   assert.equal(pack.requiredServices.length, 2);
 

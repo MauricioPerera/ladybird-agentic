@@ -5,11 +5,12 @@
 
 import { HEAL_INSPECT_SCRIPT, rankHealCandidates } from './healing.js';
 import { runSandboxedTransform } from './sandbox.js';
-import { redactSecrets } from './secrets.js';
+import { redactRunRecord, redactSecrets } from './secrets.js';
 import { compileSiteAction } from './site-packs.js';
 import {
   compilePrimitiveStep,
   interpolateContext,
+  interpolateSecretContext,
   isLocalNode,
   normalizeStep,
   resolveDotPath,
@@ -74,25 +75,43 @@ function evaluateCondition(step, ctx) {
   return false;
 }
 
-function resolveParamsWithContext(params, ctx) {
+function resolveParamsWithContext(params, ctx, secretMap) {
   const out = {};
   for (const [k, v] of Object.entries(params || {})) {
-    out[k] = typeof v === 'string' && v.includes('{{') ? interpolateContext(v, ctx) : v;
+    out[k] = typeof v === 'string' && v.includes('{{') ? interpolateSecretContext(v, ctx, secretMap) : v;
   }
   return out;
 }
 
-function interpolatePrimitiveStep(step, ctx) {
+function interpolatePrimitiveStep(step, ctx, secretMap) {
   const copy = compilePrimitiveStep(step);
-  if (copy.url) copy.url = interpolateContext(copy.url, ctx);
-  if (copy.text) copy.text = interpolateContext(copy.text, ctx);
-  if (copy.contains) copy.contains = interpolateContext(copy.contains, ctx);
-  if (copy.equals) copy.equals = interpolateContext(copy.equals, ctx);
+  if (copy.url) copy.url = interpolateSecretContext(copy.url, ctx, secretMap);
+  if (copy.text) copy.text = interpolateSecretContext(copy.text, ctx, secretMap);
+  if (copy.contains) copy.contains = interpolateSecretContext(copy.contains, ctx, secretMap);
+  if (copy.equals) copy.equals = interpolateSecretContext(copy.equals, ctx, secretMap);
   if (copy.locator) {
-    if (copy.locator.value) copy.locator.value = interpolateContext(copy.locator.value, ctx);
-    if (copy.locator.name) copy.locator.name = interpolateContext(copy.locator.name, ctx);
+    if (copy.locator.value) copy.locator.value = interpolateSecretContext(copy.locator.value, ctx, secretMap);
+    if (copy.locator.name) copy.locator.name = interpolateSecretContext(copy.locator.name, ctx, secretMap);
   }
   return copy;
+}
+
+function referencedSecretValues(value, secretMap, found = new Set(), seen = new WeakSet()) {
+  if (typeof value === 'string') {
+    for (const match of value.matchAll(/\{\{\s*secrets\.([a-zA-Z0-9_-]+)\s*\}\}/g)) {
+      const secret = secretMap?.[match[1]];
+      if (typeof secret === 'string' && secret.length > 0) found.add(secret);
+    }
+  } else if (Array.isArray(value)) {
+    if (seen.has(value)) return found;
+    seen.add(value);
+    for (const entry of value) referencedSecretValues(entry, secretMap, found, seen);
+  } else if (value && typeof value === 'object') {
+    if (seen.has(value)) return found;
+    seen.add(value);
+    for (const entry of Object.values(value)) referencedSecretValues(entry, secretMap, found, seen);
+  }
+  return found;
 }
 
 function pickStepOutput(run, saveAs) {
@@ -146,6 +165,7 @@ async function executeBrowserStep(s, wf, ctx, deps, stepIdx, sr) {
     ensureServiceTabReady,
     onAuthRequired,
     onNativeRunStart,
+    secretMap,
     signal,
   } = deps;
 
@@ -153,14 +173,15 @@ async function executeBrowserStep(s, wf, ctx, deps, stepIdx, sr) {
 
   let targetService = s.serviceId || wf.serviceId || 'mail';
   let nativeSteps = [];
+  const redactedValues = [...referencedSecretValues(s, secretMap)];
   if (s.kind === 'site_action') {
-    const resolvedParams = resolveParamsWithContext(s.params, ctx);
+    const resolvedParams = resolveParamsWithContext(s.params, ctx, secretMap);
     const compiled = compileSiteAction(s.siteActionId, resolvedParams, s.save_as || '', customActions);
     if (!compiled) throw new Error(`Unknown site action: ${s.siteActionId}`);
     targetService = s.serviceId || compiled.serviceId || targetService;
     nativeSteps = compiled.steps.map(compilePrimitiveStep);
   } else {
-    nativeSteps = [interpolatePrimitiveStep(s, ctx)];
+    nativeSteps = [interpolatePrimitiveStep(s, ctx, secretMap)];
   }
 
   sr.serviceId = targetService;
@@ -211,6 +232,7 @@ async function executeBrowserStep(s, wf, ctx, deps, stepIdx, sr) {
     openIfClosed,
     activate,
     closeOnFinish: Boolean(wf.trigger?.closeOnFinish),
+    redactedValues,
     wait: true,
   });
   const subRun = res?.run;
@@ -223,7 +245,7 @@ async function executeBrowserStep(s, wf, ctx, deps, stepIdx, sr) {
 }
 
 async function executeSingleStep(s, wf, ctx, deps, stepIdx, sr) {
-  const { bridge, fetchFn = typeof fetch === 'function' ? fetch : null, signal, transformTimeoutMs = 3000 } = deps;
+  const { bridge, fetchFn = typeof fetch === 'function' ? fetch : null, secretMap, signal, transformTimeoutMs = 3000 } = deps;
 
   if (signal?.aborted) {
     const cancelErr = new Error('Run cancelled');
@@ -246,15 +268,15 @@ async function executeSingleStep(s, wf, ctx, deps, stepIdx, sr) {
   }
   if (s.kind === 'http') {
     if (!fetchFn) throw new Error('fetch is unavailable');
-    const targetUrl = interpolateContext(s.url, ctx).trim();
+    const targetUrl = interpolateSecretContext(s.url, ctx, secretMap).trim();
     const method = String(s.method || 'GET').toUpperCase();
     let headers = {};
     if (s.headersJson && String(s.headersJson).trim()) {
-      headers = JSON.parse(interpolateContext(s.headersJson, ctx));
+      headers = JSON.parse(interpolateSecretContext(s.headersJson, ctx, secretMap));
     }
     const opts = { method, headers, ...(signal ? { signal } : {}) };
     if (method !== 'GET' && method !== 'HEAD' && s.body !== undefined && s.body !== '') {
-      opts.body = interpolateContext(s.body, ctx);
+      opts.body = interpolateSecretContext(s.body, ctx, secretMap);
     }
     const resp = await fetchFn(targetUrl, opts);
     const text = await resp.text();
@@ -280,16 +302,16 @@ function buildApprovalPreview(s, wf, ctx, secretMap) {
     action: s.kind === 'site_action' ? s.siteActionId : s.kind === 'step' ? s.action : s.kind,
     serviceId: isLocalNode(s) ? 'local' : (s.serviceId || wf.serviceId || 'mail'),
   };
-  if (s.kind === 'site_action') raw.params = resolveParamsWithContext(s.params, ctx);
+  if (s.kind === 'site_action') raw.params = resolveParamsWithContext(s.params, ctx, secretMap);
   else if (s.kind === 'http') {
     raw.method = s.method || 'GET';
-    raw.url = interpolateContext(s.url, ctx);
-    if (s.body) raw.body = interpolateContext(s.body, ctx);
+    raw.url = interpolateSecretContext(s.url, ctx, secretMap);
+    if (s.body) raw.body = interpolateSecretContext(s.body, ctx, secretMap);
   } else if (s.kind === 'save_file') {
     raw.path = interpolateContext(s.path, ctx);
   } else if (s.kind === 'step') {
-    if (s.url) raw.url = interpolateContext(s.url, ctx);
-    if (s.text) raw.text = interpolateContext(s.text, ctx);
+    if (s.url) raw.url = interpolateSecretContext(s.url, ctx, secretMap);
+    if (s.text) raw.text = interpolateSecretContext(s.text, ctx, secretMap);
     if (s.locator) raw.locator = s.locator;
   } else if (s.kind === 'foreach') {
     raw.itemsPath = s.itemsPath;
@@ -315,12 +337,12 @@ export async function runPipelineWorkflow(wf, deps = {}) {
   } = deps;
 
   const secretMap = resolveSecrets ? (await resolveSecrets().catch(() => ({})) || {}) : {};
+  const safeMask = (v) => redactSecrets(v, secretMap);
   const startedAt = Date.now();
   const runId = `pipe-${startedAt}-${Math.floor(Math.random() * 1e6)}`;
   const ctx = {
     vars: { ...(wf.variables || {}), ...(initialVars || {}) },
-    outputs: cloneJson(seedOutputs || {}),
-    secrets: secretMap,
+    outputs: cloneJson(safeMask(seedOutputs || {})),
     last: null,
   };
 
@@ -354,7 +376,7 @@ export async function runPipelineWorkflow(wf, deps = {}) {
     steps: stepRecords,
   };
 
-  const safeMask = (v) => redactSecrets(v, secretMap);
+  const safeRecord = () => redactRunRecord(record, secretMap);
   const notify = () => {
     if (onProgress) {
       onProgress({
@@ -377,7 +399,7 @@ export async function runPipelineWorkflow(wf, deps = {}) {
     record.duration_ms = record.finished_at_ms - startedAt;
     record.outputs = safeMask({ ...ctx.outputs });
     notify();
-    return record;
+    return safeRecord();
   };
 
   notify();
@@ -395,7 +417,7 @@ export async function runPipelineWorkflow(wf, deps = {}) {
 
     if (i < startAt) {
       const pinnedVal = (usePinnedData && wf.pinnedOutputs && Object.prototype.hasOwnProperty.call(wf.pinnedOutputs, String(i)))
-        ? cloneJson(wf.pinnedOutputs[String(i)])
+        ? safeMask(cloneJson(wf.pinnedOutputs[String(i)]))
         : (s.save_as && ctx.outputs[s.save_as] !== undefined ? ctx.outputs[s.save_as] : null);
       if (s.save_as && pinnedVal !== null && pinnedVal !== undefined) ctx.outputs[s.save_as] = pinnedVal;
       if (pinnedVal !== null && pinnedVal !== undefined) ctx.last = pinnedVal;
@@ -425,7 +447,7 @@ export async function runPipelineWorkflow(wf, deps = {}) {
     }
 
     if (usePinnedData && wf.pinnedOutputs && Object.prototype.hasOwnProperty.call(wf.pinnedOutputs, String(i))) {
-      const pinnedVal = cloneJson(wf.pinnedOutputs[String(i)]);
+      const pinnedVal = safeMask(cloneJson(wf.pinnedOutputs[String(i)]));
       if (s.save_as) ctx.outputs[s.save_as] = pinnedVal;
       ctx.last = pinnedVal;
       sr.output = safeMask(pinnedVal);
@@ -464,6 +486,7 @@ export async function runPipelineWorkflow(wf, deps = {}) {
     const wrappedDeps = {
       ...deps,
       customActions,
+      secretMap,
       onAuthRequired: onAuthRequired
         ? async (info) => {
             sr.status = 'paused_auth';
@@ -513,9 +536,9 @@ export async function runPipelineWorkflow(wf, deps = {}) {
             record.status = 'stopped';
             record.finished_at_ms = Date.now();
             record.duration_ms = record.finished_at_ms - startedAt;
-            record.outputs = { ...ctx.outputs };
+            record.outputs = safeMask({ ...ctx.outputs });
             notify();
-            return record;
+            return safeRecord();
           }
           succeeded = true;
           break;
@@ -622,7 +645,7 @@ export async function runPipelineWorkflow(wf, deps = {}) {
     record.duration_ms = record.finished_at_ms - startedAt;
     record.outputs = safeMask({ ...ctx.outputs });
     notify();
-    return record;
+    return safeRecord();
   }
 
   record.status = hadStepErrors ? 'partial' : 'passed';
@@ -631,5 +654,5 @@ export async function runPipelineWorkflow(wf, deps = {}) {
   record.duration_ms = record.finished_at_ms - startedAt;
   record.outputs = safeMask({ ...ctx.outputs });
   notify();
-  return record;
+  return safeRecord();
 }

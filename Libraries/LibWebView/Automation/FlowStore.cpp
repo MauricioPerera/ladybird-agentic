@@ -225,14 +225,10 @@ ErrorOr<void> FlowStore::delete_flow(StringView id)
     return {};
 }
 
-void FlowStore::remove_run_artifacts_from_disk(StringView run_id) const
+void FlowStore::remove_run_screenshots_from_disk(StringView run_id) const
 {
     if (!is_valid_flow_id(run_id))
         return;
-
-    auto json_path = run_file_path(run_id);
-    if (FileSystem::exists(json_path))
-        (void)FileSystem::remove(json_path, FileSystem::RecursionMode::Disallowed);
 
     auto runs_dir = runs_directory();
     if (!FileSystem::is_directory(runs_dir))
@@ -250,6 +246,17 @@ void FlowStore::remove_run_artifacts_from_disk(StringView run_id) const
     });
     for (auto const& file : files_to_remove)
         (void)FileSystem::remove(file, FileSystem::RecursionMode::Disallowed);
+}
+
+void FlowStore::remove_run_artifacts_from_disk(StringView run_id) const
+{
+    if (!is_valid_flow_id(run_id))
+        return;
+
+    auto json_path = run_file_path(run_id);
+    if (FileSystem::exists(json_path))
+        (void)FileSystem::remove(json_path, FileSystem::RecursionMode::Disallowed);
+    remove_run_screenshots_from_disk(run_id);
 }
 
 void FlowStore::upsert_run(FlowRunRecord run, bool persist_to_disk)
@@ -300,6 +307,49 @@ Optional<FlowRunRecord> FlowStore::get_run(StringView run_id) const
             return run;
     }
     return {};
+}
+
+ErrorOr<size_t> FlowStore::redact_run_results(ReadonlySpan<String> run_ids)
+{
+    for (auto const& run_id : run_ids) {
+        if (!is_valid_flow_id(run_id))
+            return Error::from_string_literal("Invalid run 'id'");
+    }
+
+    size_t redacted_count = 0;
+    for (auto& run : m_runs) {
+        bool selected = false;
+        for (auto const& run_id : run_ids) {
+            if (run.run_id == run_id) {
+                selected = true;
+                break;
+            }
+        }
+        if (!selected)
+            continue;
+
+        auto redacted = run;
+        redacted.error.clear();
+        redacted.outputs = {};
+        for (auto& step : redacted.steps) {
+            step.error.clear();
+            step.output = JsonValue {};
+            step.screenshot_path.clear();
+        }
+
+        auto path = run_file_path(run.run_id);
+        if (FileSystem::exists(path)) {
+            auto serialized = serialize_flow_run(redacted);
+            TRY(write_json_file(path, JsonValue { move(serialized) }));
+        }
+        remove_run_screenshots_from_disk(run.run_id);
+        run = move(redacted);
+        ++redacted_count;
+    }
+
+    if (redacted_count > 0)
+        notify_flow_runs_changed();
+    return redacted_count;
 }
 
 void FlowStore::add_observer(FlowStoreObserver& observer)
