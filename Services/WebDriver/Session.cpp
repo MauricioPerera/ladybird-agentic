@@ -32,6 +32,10 @@
 #include <LibWebCommon/WebDriver/TimeoutsConfiguration.h>
 #include <LibWebCommon/WebDriver/UserPrompt.h>
 #include <WebDriver/Session.h>
+#if defined(AK_OS_WINDOWS)
+#    include <AK/ScopeGuard.h>
+#    include <AK/Windows.h>
+#endif
 
 namespace WebDriver {
 
@@ -374,6 +378,36 @@ void Session::reject_start_promise(AK::Error error)
         start_promise->reject(move(error));
 }
 
+#if defined(AK_OS_WINDOWS)
+static ErrorOr<void> wait_for_browser_shutdown(Core::Process const& browser)
+{
+    // The spawn handle in browser keeps its process ID reserved during shutdown.
+    auto handle = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, browser.pid());
+    if (!handle)
+        return Error::from_windows_error();
+    ScopeGuard close_handle = [handle] { CloseHandle(handle); };
+
+    static constexpr DWORD shutdown_timeout_ms = 5'000;
+    auto result = WaitForSingleObject(handle, shutdown_timeout_ms);
+    if (result == WAIT_TIMEOUT) {
+        if (!TerminateProcess(handle, 1)) {
+            auto error = Error::from_windows_error();
+            // The browser may have exited after the grace period expired.
+            if (WaitForSingleObject(handle, 0) == WAIT_OBJECT_0)
+                return {};
+            return error;
+        }
+        warnln("WebDriver browser did not shut down in time; terminating it");
+        result = WaitForSingleObject(handle, shutdown_timeout_ms);
+    }
+    if (result == WAIT_FAILED)
+        return Error::from_windows_error();
+    if (result == WAIT_TIMEOUT)
+        return Error::from_string_literal("Timed out waiting for WebDriver browser exit");
+    return {};
+}
+#endif
+
 // https://w3c.github.io/webdriver/#dfn-close-the-session
 void Session::close()
 {
@@ -437,9 +471,19 @@ void Session::close()
         m_browser_connection->on_command_complete = nullptr;
         m_browser_connection->on_bidi_event = nullptr;
         m_browser_connection->async_close_session();
-        m_browser_connection = nullptr;
     }
 
+#if defined(AK_OS_WINDOWS)
+    // Keep IPC open for the headless browser to handle the close request. Its process must release
+    // the profile files before WebDriver can remove the temporary profile at shutdown.
+    if (m_browser_process.has_value()) {
+        if (auto result = wait_for_browser_shutdown(*m_browser_process); result.is_error())
+            warnln("Unable to stop the WebDriver browser: {}", result.error());
+    }
+#endif
+    m_browser_connection = nullptr;
+
+#if !defined(AK_OS_WINDOWS)
     // The browser may have exited on its own already; its death is one of the triggers for
     // closing the session, so the process being gone is not an error here.
     if (m_browser_process.has_value()) {
@@ -448,6 +492,7 @@ void Session::close()
             dbgln("Unable to terminate the browser process: {}", result.error());
         }
     }
+#endif
 
 #if defined(AK_OS_MACOS)
     m_browser_mach_port_server = nullptr;

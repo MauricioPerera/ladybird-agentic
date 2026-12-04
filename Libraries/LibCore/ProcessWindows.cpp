@@ -153,13 +153,21 @@ ErrorOr<Process> Process::spawn(ProcessSpawnOptions const& options)
 
     PROCESS_INFORMATION process_info = {};
 
+    DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT;
+    if (options.new_process_group)
+        creation_flags |= CREATE_NEW_PROCESS_GROUP;
+    // When spawned from a GUI process without an attached console, suppress
+    // automatic console windows for CUI helper executables.
+    if (GetConsoleWindow() == nullptr)
+        creation_flags |= CREATE_NO_WINDOW;
+
     BOOL result = CreateProcessA(
         NULL,
         (char*)command_line.data(),
         NULL, // process security attributes
         NULL, // primary thread security attributes
         !inherited_handles.is_empty(),
-        EXTENDED_STARTUPINFO_PRESENT | (options.new_process_group ? CREATE_NEW_PROCESS_GROUP : 0),
+        creation_flags,
         NULL, // use parent's environment
         NULL, // working directory
         &startup_info.StartupInfo,
