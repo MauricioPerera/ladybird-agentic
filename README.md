@@ -36,6 +36,15 @@ See [build instructions](Documentation/BuildInstructionsLadybird.md) for informa
 
 Ladybird runs on Linux, macOS, Windows (native builds without renderer sandbox yet, or WSL2), and many other \*Nixes.
 
+### Ladybird Agentic for Windows x64
+
+- [Download the Windows x64 installer for `4d132d4`](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-4d132d4-Windows-x86_64-setup.exe)
+- [Download the installer SHA-256 checksum](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-4d132d4-Windows-x86_64-setup.exe.sha256)
+
+An in-place upgrade from `c09463c` to `4d132d4` on Windows 11 x64 preserved all 12 files in a synthetic profile.
+Ladybird started successfully and retained its history entry, bookmark, settings, cookie, and `localStorage` value.
+See the [release notes](https://github.com/MauricioPerera/ladybird-agentic/releases/tag/windows-x86_64-latest) for the upgrade verification.
+
 ## How do I read the documentation?
 
 Code-related documentation can be found in the [documentation](Documentation/) folder. For this fork's MCP, security shield, container, and extension capabilities, see [FORK.md](FORK.md) and the [Fork Architecture Manual](Documentation/ForkArchitectureAndCapabilities.md).
