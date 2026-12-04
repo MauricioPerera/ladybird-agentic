@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Unkernel framebuffer probe</title>
+<canvas width="64" height="64" aria-label="Unkernel framebuffer"></canvas>
+<output>Starting Unkernel</output>
+<script type="module">
+const width = 64;
+const height = 64;
+const color = [32, 160, 96, 255];
+const marker = "ladybird-jspi-fixture";
+let vm;
+let report;
+let stage = "support";
+try {
+    if (!crossOriginIsolated || typeof WebAssembly.Suspending !== "function" ||
+        typeof WebAssembly.promising !== "function") {
+        throw new Error("Cross-origin isolation or JSPI is unavailable");
+    }
+    stage = "load";
+    const { createKernel, MemoryFs } = await import("/unkernel/web.mjs");
+    const input = new MemoryFs();
+    const expected = new Uint8Array(width * height * 4);
+    const framebufferBytes = new Uint8Array(expected.length);
+    const framebufferColor = [color[2], color[1], color[0], color[3]];
+    for (let offset = 0; offset < expected.length; offset += color.length) {
+        expected.set(color, offset);
+        // The guest framebuffer is BGRA. The display API converts it to RGBA.
+        framebufferBytes.set(framebufferColor, offset);
+    }
+    input.writeFile("/pixels", framebufferBytes);
+
+    stage = "boot";
+    vm = await createKernel({
+        cpus: 1, worker: true, memoryMiB: 256, display: { width, height },
+        mounts: { "/mnt/probe": { fs: input, readOnly: true } },
+    });
+    stage = "command";
+    const draw = vm.exec("/bin/sh", [
+        "-c", "exec 3>/dev/fb0; cat /mnt/probe/pixels >&3; printf '%s\n' ladybird-jspi-fixture; sleep 1",
+    ], { cwd: "/" });
+    stage = "frame";
+    let frame;
+    for (let sample = 0; sample < 250; sample++) {
+        const next = vm.frame();
+        if (next?.data[1] === color[1]) {
+            frame = next;
+            if (frame.data.length === expected.length &&
+                frame.data.every((value, index) => value === expected[index]))
+                break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    const result = await draw;
+    if (result.exitCode !== 0 || result.stdout.trim() !== marker)
+        throw new Error(`Unexpected command result (${result.exitCode}) ${result.stderr}`);
+    const mismatch = frame?.data.findIndex((value, index) => value !== expected[index]);
+    if (frame?.width !== width || frame.height !== height || frame.data.length !== expected.length ||
+        mismatch !== -1) {
+        throw new Error(`Unexpected framebuffer ${frame?.width}x${frame?.height}, bytes=${frame?.data.length}, ` +
+            `first pixel=${frame && [...frame.data.slice(0, 4)]}, first mismatch=${mismatch}`);
+    }
+    const context = document.querySelector("canvas").getContext("2d");
+    context.putImageData(new ImageData(new Uint8ClampedArray(frame.data), width, height), 0, 0);
+    const displayed = context.getImageData(0, 0, width, height).data;
+    if (!displayed.every((value, index) => value === expected[index]))
+        throw new Error("Displayed canvas pixels do not match the framebuffer");
+    const image = await new Promise(resolve => context.canvas.toBlob(resolve, "image/png"));
+    const sent = await fetch("/frame", { method: "POST", body: image });
+    if (!sent.ok)
+        throw new Error("Loopback server rejected the canvas image");
+    report = { pass: true, worker: true, exit_code: result.exitCode, stdout: result.stdout.trim(),
+        width, height, pixel_bytes: frame.data.length, rgba: color };
+} catch (error) {
+    report = { pass: false, stage, error: String(error) };
+}
+
+if (vm) {
+    try {
+        await vm.stop({ code: 0, reason: "synthetic probe finished" });
+    } catch (error) {
+        report = { pass: false, stage: "stop", error: String(error) };
+    }
+}
+document.title = "Unkernel framebuffer probe " + (report.pass ? "PASS" : "FAIL");
+document.querySelector("output").textContent = JSON.stringify(report);
+await fetch("/result", { method: "POST", body: JSON.stringify(report) });
+</script>
+</html>

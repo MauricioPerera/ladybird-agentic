@@ -208,6 +208,9 @@ public:
     // pointers to cells that may have died since uses this to tell them apart from live ones.
     bool is_live_cell(Cell const*) const;
 
+    // Visit heap cells referred to by the words of a parked native stack.
+    void visit_conservative_words(Cell::Visitor&, ReadonlySpan<FlatPtr>) const;
+
     // How many blocks the heap has, for all types of cells.
     size_t block_count() const;
 

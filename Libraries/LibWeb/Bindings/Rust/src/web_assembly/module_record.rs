@@ -26,7 +26,7 @@ use libwasm_engine::types::{GlobalType, ValType};
 
 use crate::bindings::interface::{Ref, allocate, realm_arguments};
 use crate::web_assembly::errors::{WebAssemblyError, throw_webassembly_error};
-use crate::web_assembly::exported_function::{create_host_function, exported_function_address};
+use crate::web_assembly::exported_function::read_imported_function;
 use crate::web_assembly::global::Global;
 use crate::web_assembly::instance::{
     Imports, Instance, function_type_in_store, global_type_in_store, instantiate_the_core_of_a_webassembly_module,
@@ -410,25 +410,16 @@ fn execute_webassembly_module_record(vm: &Vm, record: &ModuleRecord) -> ThrowCom
             let import = match &import.description {
                 // 3. If importtype is of the form func functype,
                 ImportDescription::Function(type_index) => {
-                    // 1. If IsCallable(v) is false, throw a LinkError exception.
-                    if !v.is_function() {
+                    let function = read_imported_function(
+                        vm,
+                        v,
+                        || function_type_in_store(vm, &module, *type_index),
+                        imported_function_count,
+                    );
+                    let Some(function) = function else {
                         let message = ErrorType::NotAFunction.message(&[&v.to_utf16_string_without_side_effects()]);
                         return link_error(vm, realm, &String::from_utf16_lossy(&message.to_utf16()));
-                    }
-
-                    // 2. If v has a [[FunctionAddress]] internal slot, and therefore is an Exported Function,
-                    //     1. Let funcaddr be the value of v’s [[FunctionAddress]] internal slot.
-                    // 3. Otherwise,
-                    //     1. Create a host function from v and functype, and let funcaddr be the result.
-                    //     2. Let index be the number of external functions in imports, defining the index of the host function funcaddr.
-                    let function = exported_function_address(v.as_object()).unwrap_or_else(|| {
-                        create_host_function(
-                            vm,
-                            v.as_function(),
-                            function_type_in_store(vm, &module, *type_index),
-                            imported_function_count,
-                        )
-                    });
+                    };
 
                     // 4. Let externfunc be the external value func funcaddr.
                     // 5. Append externfunc to imports.

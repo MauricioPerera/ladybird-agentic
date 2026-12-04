@@ -40,15 +40,15 @@ unsafe extern "C" {
 /// # Safety
 ///
 /// The record must describe a function of a live instance, its arguments, and room for its results.
-pub unsafe fn enter(record: &mut EntryRecord) {
+pub unsafe fn enter(record: *mut EntryRecord) {
     #[cfg(wasm_interpreter)]
     unsafe {
-        wasm_interpreter(ENTRY_CODE.as_ptr(), (record as *mut EntryRecord) as u64);
+        wasm_interpreter(ENTRY_CODE.as_ptr(), record as u64);
     }
     #[cfg(not(wasm_interpreter))]
     {
         let _ = &ENTRY_CODE;
-        record.trap = crate::abi::TRAP_RUNTIME;
+        unsafe { (*record).trap = crate::abi::TRAP_RUNTIME };
     }
 }
 
@@ -196,13 +196,18 @@ fn thread_stack_lowest_address() -> Option<usize> {
 
 #[cfg(windows)]
 #[allow(clippy::unnecessary_wraps)] // The other platforms' versions can fail.
-fn thread_stack_lowest_address() -> Option<usize> {
+pub(super) fn thread_stack_lowest_address() -> Option<usize> {
+    Some(thread_stack_bounds().0)
+}
+
+#[cfg(windows)]
+pub(super) fn thread_stack_bounds() -> (usize, usize) {
     unsafe extern "system" {
         fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
     }
     let (mut low, mut high) = (0, 0);
     unsafe { GetCurrentThreadStackLimits(&raw mut low, &raw mut high) };
-    Some(low)
+    (low, high)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

@@ -91,6 +91,8 @@ pub struct GcInterface {
     pub gc_root_create: unsafe extern "C" fn(cell: *mut c_void) -> *mut c_void,
     pub gc_root_destroy: unsafe extern "C" fn(root: *mut c_void),
     pub gc_visitor_visit_cell: unsafe extern "C" fn(visitor: *mut c_void, cell: *mut c_void),
+    pub gc_visitor_visit_conservative_words:
+        unsafe extern "C" fn(heap: *const c_void, visitor: *mut c_void, words: *const usize, count: usize),
     pub gc_primitive_storage_reserve: unsafe extern "C" fn(
         size: usize,
         capacity: usize,
@@ -482,6 +484,17 @@ impl Visitor {
 
     pub(crate) fn visit_cell(&self, cell: *mut u8) {
         unsafe { ((*self.interface).gc_visitor_visit_cell)(self.raw, cell.cast()) };
+    }
+
+    /// Visit a parked stack while its pages are still committed.
+    ///
+    /// # Safety
+    ///
+    /// The range must remain readable for the call. It may contain padding and
+    /// arbitrary machine words; only the conservative collector reads it.
+    #[cfg(all(wasm_interpreter, target_arch = "x86_64", windows))]
+    pub(crate) unsafe fn visit_stack_words(&self, heap: &GcHeap, start: *const usize, count: usize) {
+        unsafe { (heap.interface.gc_visitor_visit_conservative_words)(heap.interface.heap, self.raw, start, count) };
     }
 
     /// Visit a value of a type whose TRACE_* kind is `trace`.

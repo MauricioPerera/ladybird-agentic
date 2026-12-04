@@ -34,7 +34,11 @@ mod builtins;
 mod errors;
 mod exported_function;
 mod gc_object;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod jspi;
 mod values;
+
+pub(crate) use errors::ERROR_COUNT;
 
 use core::cell::{Cell, OnceCell, RefCell, UnsafeCell};
 use core::ffi::{c_char, c_void};
@@ -82,6 +86,12 @@ unsafe extern "C" {
     fn gc_root_create(cell: *mut c_void) -> *mut c_void;
     fn gc_root_destroy(root: *mut c_void);
     pub(crate) fn gc_visitor_visit_cell(visitor: *mut c_void, cell: *mut c_void);
+    fn gc_visitor_visit_conservative_words(
+        heap: *const c_void,
+        visitor: *mut c_void,
+        words: *const usize,
+        count: usize,
+    );
     fn gc_primitive_storage_reserve(
         size: usize,
         capacity: usize,
@@ -114,6 +124,7 @@ fn gc_interface(heap: *mut c_void) -> GcInterface {
         gc_root_create,
         gc_root_destroy,
         gc_visitor_visit_cell,
+        gc_visitor_visit_conservative_words,
         gc_primitive_storage_reserve,
         gc_primitive_storage_resize,
         gc_primitive_storage_free,
@@ -242,6 +253,8 @@ pub(crate) struct Agent {
     // NB: An entry whose box is gone is stale. Stale entries go once there are as many of them as live ones.
     extern_value_boxes: RefCell<HashMap<u64, GcWeak<EmbedderCell<ExternValueBox>>>>,
     live_extern_value_boxes_after_pruning: Cell<usize>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    jspi_operations: RefCell<Vec<jspi::WeakOperation>>,
 }
 
 thread_local! {
@@ -260,6 +273,10 @@ impl Agent {
         )))));
         // SAFETY: Nothing else has the store yet.
         let store = unsafe { &mut *store_cell.get() };
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if jspi::enabled() {
+            store.enable_promise_integration();
+        }
         store.attach_to_heap();
 
         // NB: An interrupt of the agent's VM has to stop the store's code too.
@@ -295,6 +312,8 @@ impl Agent {
             builtin_types_module: OnceCell::new(),
             extern_value_boxes: RefCell::default(),
             live_extern_value_boxes_after_pruning: Cell::new(0),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            jspi_operations: RefCell::default(),
         }));
         AGENT.set(Some(agent));
         agent
@@ -306,6 +325,10 @@ impl Agent {
         let Some(agent) = AGENT.take() else {
             return;
         };
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        for operation in agent.jspi_operations.take().iter().filter_map(GcWeak::get) {
+            operation.cancel();
+        }
         // SAFETY: Null is always allowed.
         unsafe { agent.vm().set_wasm_stack_limit_word(std::ptr::null()) };
         // SAFETY: The root belongs to the agent, which is going away, and the heap it is in is alive.
@@ -317,6 +340,21 @@ impl Agent {
     /// The agent of the current thread, which must have one.
     pub(crate) fn current() -> &'static Agent {
         AGENT.get().expect("the thread has an agent")
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn track_jspi_operation(&self, operation: Gc<EmbedderCell<jspi::Operation>>) {
+        let mut operations = self.jspi_operations.borrow_mut();
+        let mut tracked = false;
+        operations.retain(|weak| {
+            weak.get().is_some_and(|live| {
+                tracked |= live == operation;
+                true
+            })
+        });
+        if !tracked {
+            operations.push(GcWeak::new(self.vm().heap(), operation));
+        }
     }
 
     pub(crate) fn vm(&self) -> &'static Vm {

@@ -44,6 +44,7 @@ If you have any questions that are not answered here or in the [FAQ](FAQ.md), yo
 ## Fork Architecture & Automation
 * [Fork Overview & Quickstart](../FORK.md)
 * [Fork Architecture and Capabilities](ForkArchitectureAndCapabilities.md)
+* [JSPI experimental y Unkernel en pestaña](ExperimentalWasmJspi.es.md)
 * [Embedded MCP Server (`LibMCP`)](../Libraries/LibMCP/README.md)
 * [Declarative Browser Automation](../Libraries/LibWebView/Automation/README.md)
 * [Native MV3 Extensions & DNR](../Libraries/LibWebView/Extensions/README.md)
