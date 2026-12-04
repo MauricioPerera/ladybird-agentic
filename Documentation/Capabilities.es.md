@@ -1,6 +1,6 @@
 # Capacidades actuales de Ladybird Agentic
 
-**Corte del 3 de diciembre de 2026.** Este documento describe el código de `main` en la revisión `aa2f2180cca`. Ladybird se encuentra en prealfa y está dirigido a desarrolladores. [Revisión de referencia](https://github.com/MauricioPerera/ladybird-agentic/commit/aa2f2180cca27ac888c25d5a7d7bf02d8836fdc0) · [Estado del navegador](../README.md#ladybird)
+**Corte del 4 de diciembre de 2026.** Este documento describe el código de `main` en la revisión `4a0961d57e2`. Ladybird se encuentra en prealfa y está dirigido a desarrolladores. [Revisión de referencia](https://github.com/MauricioPerera/ladybird-agentic/commit/4a0961d57e2ebd6cf39357cfbf4ff7e333666208) · [Estado del navegador](../README.md#ladybird)
 
 ## Navegación y plataformas
 
@@ -16,6 +16,12 @@ El navegador usa un motor web propio, con LibWeb para renderizado, LibJS para Ja
 [Plataformas y aislamiento](https://github.com/MauricioPerera/ladybird-agentic/blob/ad36b3456e7b25d57c478ec1e6c334d3f8f68cde/README.md#L14-L38) · [Lectores de pantalla](https://github.com/MauricioPerera/ladybird-agentic/blob/ad36b3456e7b25d57c478ec1e6c334d3f8f68cde/Documentation/ScreenReaderSupport.md) · [Grabador de pestaña](https://github.com/MauricioPerera/ladybird-agentic/blob/ad36b3456e7b25d57c478ec1e6c334d3f8f68cde/UI/Qt/TabRecorder.cpp#L692-L700)
 
 LibMedia reproduce audio y vídeo. El navegador también implementa WebRTC para conexiones en tiempo real. Los códecs y la disponibilidad de envío y recepción de vídeo dependen de la plataforma. La grabación nativa de pestañas en Windows produce segmentos MP4. [Canal de reproducción](https://github.com/MauricioPerera/ladybird-agentic/blob/ad36b3456e7b25d57c478ec1e6c334d3f8f68cde/Documentation/MediaPipelineDesign.md) · [WebRTC y grabación](https://github.com/MauricioPerera/ladybird-agentic/blob/ad36b3456e7b25d57c478ec1e6c334d3f8f68cde/Documentation/ForkArchitectureAndCapabilities.md#6-real-time-media-webrtc-and-segmented-mp4-tab-recording)
+
+### JSPI experimental y Unkernel en una pestaña
+
+En Windows x86-64, `LADYBIRD_EXPERIMENTAL_JSPI=1` habilita `WebAssembly.Suspending` y `WebAssembly.promising`. El intérprete de LibWasm permite suspender una invocación mientras una importación de JavaScript espera una promesa y reanudarla cuando se resuelve. JSPI está desactivado por defecto. [Alcance y activación](ExperimentalWasmJspi.es.md)
+
+El prototipo ejecuta Unkernel en un Worker de una pestaña de Ladybird. La integración con MCP y el bus de artefactos se ofrece mediante el sidecar de Unkernel para Node.js. [Guía del sidecar](../Tools/UnkernelSandboxMCP/README.md)
 
 ## Automatización con MCP y WebMCP
 
@@ -82,6 +88,7 @@ Los resultados corresponden a las pruebas registradas para los cambios integrado
 | Mesa de conciliación en Windows x86-64 | Pasó la prueba en loopback con dos CSV ficticios de nombres parecidos. Una llamada capturó dos descargas nuevas, publicó el informe con la procedencia de ambos archivos y abrió su vista previa en Ladybird. | [PR #70](https://github.com/MauricioPerera/ladybird-agentic/pull/70) · [Prueba de extremo a extremo](../Examples/ReconciliationApp/tests/artifact-bus-e2e.mjs) |
 | Consentimiento WebMCP en Windows | Cancelar impidió la llamada de prueba. Aprobar ejecutó la herramienta ficticia una vez. | [PR #51](https://github.com/MauricioPerera/ladybird-agentic/pull/51) |
 | Aislamiento de extensiones en Windows | Pasaron tres pruebas sobre contextos JavaScript, generación de scripts y almacenamiento por extensión. | [PR #57](https://github.com/MauricioPerera/ladybird-agentic/pull/57) |
+| Unkernel en una pestaña de Windows x86-64 | En una compilación local Release, Unkernel `0.2.0-261127-3b71fa5` cargó su módulo y kernel desde `127.0.0.1` y arrancó en una pestaña visible. El canvas mostró los 4096 píxeles esperados del fotograma de 64 × 64. El comando de prueba del invitado y Ladybird terminaron con código `0`. | [PR #85 y JSON de la prueba](https://github.com/MauricioPerera/ladybird-agentic/pull/85) · [Reproducción local](ExperimentalWasmJspi.es.md#reproducción-local) |
 | Unkernel en Linux | Pasaron ocho pruebas unitarias y la comprobación de arranque, escritura, lectura y reinicio del invitado con datos ficticios. | [GitHub Actions](https://github.com/MauricioPerera/ladybird-agentic/actions/runs/46705011620) |
 | IPC en Linux | Pasaron cuatro pruebas de límites y transporte, incluidas concurrencia e interoperabilidad con Rust. | [GitHub Actions](https://github.com/MauricioPerera/ladybird-agentic/actions/runs/46694437029) |
 | Vídeo en macOS ARM64 | Pasaron tres pruebas de decodificación H.264 con VideoToolbox. | [GitHub Actions](https://github.com/MauricioPerera/ladybird-agentic/actions/runs/46677206884/attempts/2) |
