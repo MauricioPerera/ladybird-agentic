@@ -48,6 +48,10 @@ Desde la mesa conectada, llama a `download_and_reconcile` con la pestaña de ori
 
 La acción devuelve un ID al iniciar el trabajo. Ladybird ejecuta las descargas con su flujo declarativo, la mesa verifica las dos capturas, Unkernel publica el informe y Ladybird abre una pestaña de vista previa en la instancia de origen. La consulta de estado es opcional. Si la apertura falla después de publicar, el estado conserva el ID del informe.
 
+### Cuando terminen dos descargas en curso
+
+Obtén los `download_id` de pedidos y pagos con `list_downloads` en el navegador de origen. Llama a `watch_downloads_and_reconcile` desde la mesa con `tab_id`, `orders_download_id` y `payments_download_id`. Ladybird espera los eventos de esas dos descargas durante un máximo de 60 segundos. También acepta una descarga que ya terminó. La mesa verifica el origen y la pestaña de los dos CSV y abre un solo informe cuando ambos están completos. Después de terminar, repetir la solicitud con la misma pestaña y los mismos IDs por rol reutiliza la ejecución mientras la mesa la conserve. `get_reconciliation_status` muestra `waiting_for_downloads` mientras espera.
+
 ## Verificación
 
 ```powershell
@@ -56,7 +60,7 @@ node Examples/ReconciliationApp/tests/e2e.mjs .\Build\release\bin\Ladybird.exe
 
 El ensayo abre App Mode en loopback, selecciona dos CSV ficticios, inicia una conciliación mediante el formulario y repite el flujo mediante WebMCP. Verifica los cinco resultados esperados, el filtro de diferencias, el informe descargable, los SHA-256 de las entradas y la igualdad de contenido entre ejecuciones con IDs distintos. Admite un directorio opcional como segundo argumento para guardar `resultados.json` e `informe.json`.
 
-Para verificar la acción completa, usa una compilación de Ladybird cuyo bus conserve `sandbox_lineage`. La prueba sirve los CSV ficticios en loopback, ejecuta la acción con descargas anteriores de esos CSV presentes y comprueba que usa dos descargas nuevas. También lee de vuelta el informe publicado y verifica la pestaña de vista previa.
+Para verificar la acción completa, usa una compilación de Ladybird cuyo bus conserve `sandbox_lineage`. La prueba sirve los CSV ficticios en loopback, ejecuta la acción con descargas anteriores de esos CSV presentes y comprueba que usa dos descargas nuevas. También verifica que la espera por ID publique un solo informe después de completar los dos CSV y reutilice el resultado si se repite la solicitud. Lee de vuelta el informe publicado y verifica la pestaña de vista previa.
 
 ```powershell
 node Examples/ReconciliationApp/tests/artifact-bus-e2e.mjs .\Build\release\bin\Ladybird.exe .\Build\conciliacion-artefactos
