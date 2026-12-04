@@ -1,6 +1,6 @@
 # Capacidades actuales de Ladybird Agentic
 
-**Corte del 1 de diciembre de 2026.** Este documento describe el código de `main` en la revisión `fbfe7a33a15`. Ladybird se encuentra en prealfa y está dirigido a desarrolladores. [Revisión de referencia](https://github.com/MauricioPerera/ladybird-agentic/commit/fbfe7a33a15b6f869ae91346ec788ac89dfe318f) · [Estado del navegador](https://github.com/MauricioPerera/ladybird-agentic/blob/fbfe7a33a15b6f869ae91346ec788ac89dfe318f/README.md#L4-L18)
+**Corte del 3 de diciembre de 2026.** Este documento describe el código de `main` en la revisión `aa2f2180cca`. Ladybird se encuentra en prealfa y está dirigido a desarrolladores. [Revisión de referencia](https://github.com/MauricioPerera/ladybird-agentic/commit/aa2f2180cca27ac888c25d5a7d7bf02d8836fdc0) · [Estado del navegador](../README.md#ladybird)
 
 ## Navegación y plataformas
 
@@ -43,6 +43,14 @@ La bóveda cifra credenciales y permite completar formularios bajo las reglas de
 
 **Extensiones.** La compatibilidad parcial con Manifest V3 permite cargar extensiones desempaquetadas, inyectar scripts de contenido, usar `storage.local` y aplicar reglas compatibles de bloqueo y excepción de `declarativeNetRequest`. Los scripts usan un contexto JavaScript propio de cada extensión. El soporte de `action` se limita a metadatos y validación del archivo del popup. El uso de `host_permissions` se limita a validar y mostrar la declaración del manifiesto. [Alcance de Manifest V3](https://github.com/MauricioPerera/ladybird-agentic/blob/ad36b3456e7b25d57c478ec1e6c334d3f8f68cde/Libraries/LibWebView/Extensions/README.md#2-supported-mv3-manifest-subset) · [Selección del contexto JavaScript](https://github.com/MauricioPerera/ladybird-agentic/blob/ad36b3456e7b25d57c478ec1e6c334d3f8f68cde/Services/WebContent/WebDriverConnection.cpp#L2147-L2171)
 
+### Flow Studio
+
+Flow Studio es un editor visual de App Mode para grabar y ejecutar flujos sobre pestañas de servicios autenticados. Cada servicio se configura con sus orígenes, permisos y contenedor. Combina pasos del navegador con condiciones, bucles, transformaciones aisladas y aprobaciones humanas. Admite disparadores programados y webhooks locales, intercambio de flujos mediante FlowPacks y herramientas WebMCP para consultar y ejecutar flujos. [Guía de Flow Studio](../Examples/FlowStudioApp/README.md)
+
+- **Secretos y resultados.** La sustitución de secretos se limita a los campos compatibles de pasos HTTP y del navegador. Flow Studio enmascara los valores conocidos en resultados, errores y salidas fijadas antes de guardarlos o devolverlos mediante WebMCP. También enmascara las salidas fijadas al exportar un FlowPack.
+- **Salidas fijadas.** Al migrar un perfil antiguo, Flow Studio retira las salidas fijadas del formato anterior. Las salidas seguras creadas con la revisión 2 se conservan al actualizar y reiniciar.
+- **Historial nativo y recuperación.** La limpieza en disco retira resultados, errores y capturas de las ejecuciones antiguas atribuidas a Flow Studio por su ID. Cuando la atribución es incierta, la interfaz y WebMCP solo muestran los metadatos de la ejecución. El plan se guarda antes de retirar los registros de atribución antiguos para reanudar la limpieza pendiente al reiniciar. [Mejoras integradas en el PR #80](https://github.com/MauricioPerera/ladybird-agentic/pull/80)
+
 ### Mesa de conciliación de pedidos y pagos
 
 La mesa de App Mode cruza por folio un CSV de pedidos y otro de pagos en el invitado Linux de Unkernel Sandbox MCP. Muestra coincidencias, importes distintos, pedidos sin pago, pagos sin pedido y folios duplicados. Admite archivos seleccionados en la ventana y descargas de Ladybird. [Formato de los CSV y puesta en marcha](../Examples/ReconciliationApp/README.md#inicio-local)
@@ -70,6 +78,7 @@ Los resultados corresponden a las pruebas registradas para los cambios integrado
 | Área | Resultado registrado | Evidencia |
 | --- | --- | --- |
 | App Mode en Windows | Pasaron las pruebas de descarga y captura, lectura del documento de un servicio y ejecución de flujos con documentos ficticios. | [PR #39](https://github.com/MauricioPerera/ladybird-agentic/pull/39) · [PR #43](https://github.com/MauricioPerera/ladybird-agentic/pull/43) · [PR #50](https://github.com/MauricioPerera/ladybird-agentic/pull/50) |
+| Flow Studio en Windows | Pasaron los tres escenarios en loopback con datos ficticios. El perfil antiguo ocultó los valores heredados y preservó los archivos ajenos. La actualización desde la revisión 2 conservó las salidas seguras. La recuperación tras una interrupción completó la limpieza pendiente. | [Resultados del PR #80](https://github.com/MauricioPerera/ladybird-agentic/pull/80) · [Comprobación de migración](../Examples/FlowStudioApp/tests/check_secret_migration.mjs) |
 | Mesa de conciliación en Windows x86-64 | Pasó la prueba en loopback con dos CSV ficticios de nombres parecidos. Una llamada capturó dos descargas nuevas, publicó el informe con la procedencia de ambos archivos y abrió su vista previa en Ladybird. | [PR #70](https://github.com/MauricioPerera/ladybird-agentic/pull/70) · [Prueba de extremo a extremo](../Examples/ReconciliationApp/tests/artifact-bus-e2e.mjs) |
 | Consentimiento WebMCP en Windows | Cancelar impidió la llamada de prueba. Aprobar ejecutó la herramienta ficticia una vez. | [PR #51](https://github.com/MauricioPerera/ladybird-agentic/pull/51) |
 | Aislamiento de extensiones en Windows | Pasaron tres pruebas sobre contextos JavaScript, generación de scripts y almacenamiento por extensión. | [PR #57](https://github.com/MauricioPerera/ladybird-agentic/pull/57) |
