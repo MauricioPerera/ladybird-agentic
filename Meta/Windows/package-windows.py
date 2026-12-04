@@ -203,18 +203,21 @@ def stage_package(
     shutil.copy2(icon_path, stage_dir / "ladybird.ico")
     write_readme(stage_dir / "README-Windows.txt", version)
 
-    # Switch ALL staged runtime executables to WINDOWS_GUI subsystem so neither
-    # Ladybird.exe nor spawned helper processes open visible console windows.
+    # WebDriver is also launched directly from a terminal and needs console I/O
+    # and Ctrl+C. The browser and its other helpers should open without a console.
     for exe_name in RUNTIME_EXES:
         staged_exe = stage_bin / exe_name
-        if read_pe_subsystem(staged_exe) != 2:
+        subsystem_name, expected_subsystem = ("CONSOLE", 3) if exe_name == "WebDriver.exe" else ("WINDOWS", 2)
+        if read_pe_subsystem(staged_exe) != expected_subsystem:
             subprocess.run(
-                [str(editbin_path), "/NOLOGO", "/SUBSYSTEM:WINDOWS", str(staged_exe)],
+                [str(editbin_path), "/NOLOGO", f"/SUBSYSTEM:{subsystem_name}", str(staged_exe)],
                 check=True,
             )
-        subsystem = read_pe_subsystem(staged_exe)
-        if subsystem != 2:
-            raise RuntimeError(f"Expected staged {exe_name} PE Subsystem=2 (WINDOWS_GUI), got {subsystem}")
+        actual_subsystem = read_pe_subsystem(staged_exe)
+        if actual_subsystem != expected_subsystem:
+            raise RuntimeError(
+                f"Expected staged {exe_name} PE Subsystem={expected_subsystem} ({subsystem_name}), got {actual_subsystem}"
+            )
 
     signed_count = 0
     if sign_cmd:
@@ -227,7 +230,7 @@ def stage_package(
                 signed_count += 1
 
     print(
-        f"STAGED_OK: exes={len(RUNTIME_EXES)} dlls={len(dlls)} crt_dlls={len(crt_dlls)} SUBSYSTEM=2 signed={signed_count}"
+        f"STAGED_OK: exes={len(RUNTIME_EXES)} dlls={len(dlls)} crt_dlls={len(crt_dlls)} signed={signed_count}"
     )
     return stage_dir, icon_path
 
