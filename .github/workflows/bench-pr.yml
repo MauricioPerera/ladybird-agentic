@@ -212,7 +212,7 @@ jobs:
 
       - name: 'Download the latest calibration'
         if: ${{ steps.calibration.outputs.run_id != '' }}
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           name: bench-pr-noise-floor-${{ matrix.os_name }}-${{ matrix.arch }}
           run-id: ${{ steps.calibration.outputs.run_id }}
@@ -342,7 +342,7 @@ jobs:
       # jobs ran, and the description then reports a platform without results as one that didn't finish.
       - name: 'Download the results'
         if: ${{ needs.prepare.outputs.pr != '' && needs.bench.result != 'skipped' }}
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: bench-pr-*
           path: results
