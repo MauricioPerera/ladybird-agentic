@@ -96,6 +96,24 @@ static void handle_signal(int signal)
     Core::EventLoop::current().quit(0);
 }
 
+static ErrorOr<void> remove_temporary_profile(StringView path)
+{
+    auto result = FileSystem::remove(path, FileSystem::RecursionMode::Allowed);
+#if defined(AK_OS_WINDOWS)
+    // Browser helpers can still be closing their profile files after the browser exits.
+    static constexpr u32 retry_delay_ms = 100;
+    static constexpr u32 max_retries = 30;
+    for (u32 attempt = 0; result.is_error() && attempt < max_retries; ++attempt) {
+        auto const& error = result.error();
+        if (!error.is_errno() || (error.code() != EACCES && error.code() != EBUSY && error.code() != ENOTEMPTY))
+            break;
+        TRY(Core::System::sleep_ms(retry_delay_ms));
+        result = FileSystem::remove(path, FileSystem::RecursionMode::Allowed);
+    }
+#endif
+    return result;
+}
+
 ErrorOr<int> ladybird_main(Main::Arguments arguments)
 {
     AK::set_rich_debug_enabled(true);
@@ -240,7 +258,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     WebDriver::Session::close_all();
 
     if (temporary_profile_path.has_value() && FileSystem::exists(*temporary_profile_path)) {
-        if (auto removal_result = FileSystem::remove(*temporary_profile_path, FileSystem::RecursionMode::Allowed); removal_result.is_error())
+        if (auto removal_result = remove_temporary_profile(*temporary_profile_path); removal_result.is_error())
             warnln("Unable to remove WebDriver profile '{}': {}", *temporary_profile_path, removal_result.error());
     }
 
