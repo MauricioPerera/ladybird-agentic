@@ -87,6 +87,7 @@ set(TEST_SOURCES
     TestHelperProcessPaths.cpp
     TestHistoryStore.cpp
     TestHSTSStore.cpp
+    TestIndexedDBStore.cpp
     TestLingeringIndicator.cpp
     TestMCPAutomation.cpp
     TestMediaSessionCoordinator.cpp

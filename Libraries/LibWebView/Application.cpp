@@ -86,6 +86,8 @@
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/HelperProcess.h>
 #include <LibWebView/ImageDecoderManager.h>
+#include <LibWebView/IndexedDBRegistry.h>
+#include <LibWebView/IndexedDBStore.h>
 #include <LibWebView/NoOpDefaultBrowser.h>
 #include <LibWebView/NoOpMicrophoneAuthorizer.h>
 #include <LibWebView/NoOpNotificationBackend.h>
@@ -2174,8 +2176,15 @@ NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_pr
             auto cookies_outcome = TRY(CookieJar::migrate_schema(database, Database::MigrationMode::CheckOnly));
             auto hsts_outcome = TRY(HSTSStore::migrate_schema(database, Database::MigrationMode::CheckOnly));
             auto storage_outcome = TRY(StorageJar::migrate_schema(database, Database::MigrationMode::CheckOnly));
+            auto persist_indexed_db = the().m_persists_sessions;
+            auto indexed_db_outcome = persist_indexed_db
+                ? TRY(IndexedDBStore::migrate_schema(database, Database::MigrationMode::CheckOnly))
+                : Database::MigrationOutcome::Success;
 
-            if (cookies_outcome == Database::MigrationOutcome::Success) {
+            if (cookies_outcome == Database::MigrationOutcome::Success
+                && hsts_outcome == Database::MigrationOutcome::Success
+                && storage_outcome == Database::MigrationOutcome::Success
+                && indexed_db_outcome == Database::MigrationOutcome::Success) {
                 cookies_outcome = TRY(CookieJar::migrate_schema(database));
                 hsts_outcome = cookies_outcome == Database::MigrationOutcome::Success
                     ? TRY(HSTSStore::migrate_schema(database))
@@ -2183,14 +2192,19 @@ NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_pr
                 storage_outcome = hsts_outcome == Database::MigrationOutcome::Success
                     ? TRY(StorageJar::migrate_schema(database))
                     : Database::MigrationOutcome::DatabaseTooNew;
+                if (persist_indexed_db && storage_outcome == Database::MigrationOutcome::Success)
+                    indexed_db_outcome = TRY(IndexedDBStore::migrate_schema(database));
             }
 
             if (cookies_outcome == Database::MigrationOutcome::Success
                 && hsts_outcome == Database::MigrationOutcome::Success
-                && storage_outcome == Database::MigrationOutcome::Success) {
+                && storage_outcome == Database::MigrationOutcome::Success
+                && indexed_db_outcome == Database::MigrationOutcome::Success) {
                 session->cookie_jar = TRY(CookieJar::create(database));
                 session->hsts_store = TRY(HSTSStore::create(database));
                 session->storage_jar = TRY(StorageJar::create(database));
+                if (persist_indexed_db)
+                    session->indexed_db_store = TRY(IndexedDBStore::create(database));
                 return {};
             }
             return Error::from_string_literal("Container database schema version mismatch");
@@ -2229,6 +2243,7 @@ ErrorOr<void> Application::delete_container(StringView container_id)
             taken.value()->storage_jar->remove_items_accessed_since(earliest);
         if (taken.value()->hsts_store)
             taken.value()->hsts_store->remove_policies_observed_since(earliest);
+        IndexedDBRegistry::the().clear_site_data_since(*taken.value(), earliest);
     }
 
     auto data_dir = LexicalPath::join(profile().paths().data, "Containers"sv, container_id).string();
@@ -2892,8 +2907,9 @@ ErrorOr<void> Application::launch_services()
         auto hsts_outcome = TRY(HSTSStore::migrate_schema(database, Database::MigrationMode::CheckOnly));
         auto storage_outcome = TRY(StorageJar::migrate_schema(database, Database::MigrationMode::CheckOnly));
         auto downloads_outcome = TRY(DownloadStore::migrate_schema(database, Database::MigrationMode::CheckOnly));
+        auto indexed_db_outcome = TRY(IndexedDBStore::migrate_schema(database, Database::MigrationMode::CheckOnly));
 
-        if (cookies_outcome == Database::MigrationOutcome::Success && hsts_outcome == Database::MigrationOutcome::Success && storage_outcome == Database::MigrationOutcome::Success && downloads_outcome == Database::MigrationOutcome::Success) {
+        if (cookies_outcome == Database::MigrationOutcome::Success && hsts_outcome == Database::MigrationOutcome::Success && storage_outcome == Database::MigrationOutcome::Success && downloads_outcome == Database::MigrationOutcome::Success && indexed_db_outcome == Database::MigrationOutcome::Success) {
             // Apply in order, stopping at the first store that finds the database too new
             // (a concurrent process may have migrated it since the preflight).
             cookies_outcome = TRY(CookieJar::migrate_schema(database));
@@ -2906,17 +2922,21 @@ ErrorOr<void> Application::launch_services()
             downloads_outcome = storage_outcome == Database::MigrationOutcome::Success
                 ? TRY(DownloadStore::migrate_schema(database))
                 : Database::MigrationOutcome::DatabaseTooNew;
+            indexed_db_outcome = downloads_outcome == Database::MigrationOutcome::Success
+                ? TRY(IndexedDBStore::migrate_schema(database))
+                : Database::MigrationOutcome::DatabaseTooNew;
         }
 
         // If any store finds the shared file too new, including a concurrent process migrating it
         // between the preflight and an apply above, none of them may persist this session, even if
         // an earlier store already migrated. Otherwise, we would keep writing to a vetoed database.
-        if (cookies_outcome != Database::MigrationOutcome::Success || hsts_outcome != Database::MigrationOutcome::Success || storage_outcome != Database::MigrationOutcome::Success || downloads_outcome != Database::MigrationOutcome::Success) {
-            warnln("Browsing database was created by a newer Ladybird version; cookies, web storage, HSTS policies and unfinished downloads will not be persisted this session");
+        if (cookies_outcome != Database::MigrationOutcome::Success || hsts_outcome != Database::MigrationOutcome::Success || storage_outcome != Database::MigrationOutcome::Success || downloads_outcome != Database::MigrationOutcome::Success || indexed_db_outcome != Database::MigrationOutcome::Success) {
+            warnln("Browsing database was created by a newer Ladybird version; cookies, web storage, IndexedDB databases, HSTS policies and unfinished downloads will not be persisted this session");
             cookies_outcome = Database::MigrationOutcome::DatabaseTooNew;
             hsts_outcome = Database::MigrationOutcome::DatabaseTooNew;
             storage_outcome = Database::MigrationOutcome::DatabaseTooNew;
             downloads_outcome = Database::MigrationOutcome::DatabaseTooNew;
+            indexed_db_outcome = Database::MigrationOutcome::DatabaseTooNew;
         }
 
         if (cookies_outcome == Database::MigrationOutcome::Success)
@@ -2934,16 +2954,21 @@ ErrorOr<void> Application::launch_services()
         else
             m_default_session->storage_jar = StorageJar::create();
 
+        // A headless run, a browser that WebDriver drives, and one that logs process statistics never join a browser
+        // already running on their profile.
+        auto might_share_profile = m_browser_options.headless_mode.has_value() || m_browser_options.webdriver_browser_endpoint.has_value() || m_stats_log;
+
+        // Backends sharing a profile would overwrite each other's records; potentially shared profiles use memory only.
+        if (indexed_db_outcome == Database::MigrationOutcome::Success && !might_share_profile)
+            m_default_session->indexed_db_store = TRY(IndexedDBStore::create(database));
+
         if (downloads_outcome == Database::MigrationOutcome::Success)
             m_download_store = TRY(DownloadStore::create(database));
         else
             m_download_store = DownloadStore::create_disabled();
 
-        // A headless run, a browser that WebDriver drives, and one that logs process statistics never join a browser
-        // already running on their profile. Yet startup recovery would still rewrite the saved session, reset the
-        // unclean-exit count, and demote the open windows of a browser running on this profile. So none of them keeps
-        // its session, leaving the Sessions database as the last run left it.
-        m_persists_sessions = !m_browser_options.headless_mode.has_value() && !m_browser_options.webdriver_browser_endpoint.has_value() && !m_stats_log && !m_browser_options.app_mode.has_value();
+        // Recovery rewrites session state, so it must not run on a profile another browser may be using.
+        m_persists_sessions = !might_share_profile && !m_browser_options.app_mode.has_value();
     } else {
         m_default_session->cookie_jar = CookieJar::create();
         m_default_session->hsts_store = HSTSStore::create();
@@ -4017,6 +4042,9 @@ NonnullRefPtr<Core::Promise<Application::BrowsingDataSizes>> Application::estima
         ->when_resolved([this, promise, since](Requests::CacheSizes cache_sizes) {
             auto cookie_sizes = m_default_session->cookie_jar->estimate_storage_size_accessed_since(since);
             auto storage_sizes = m_default_session->storage_jar->estimate_storage_size_accessed_since(since);
+            auto indexed_db_sizes = m_default_session->indexed_db_store
+                ? m_default_session->indexed_db_store->estimate_size_written_since(since)
+                : Requests::CacheSizes {};
             for (auto const& [_, container_session] : m_container_sessions) {
                 auto c_sizes = container_session->cookie_jar->estimate_storage_size_accessed_since(since);
                 auto s_sizes = container_session->storage_jar->estimate_storage_size_accessed_since(since);
@@ -4024,6 +4052,11 @@ NonnullRefPtr<Core::Promise<Application::BrowsingDataSizes>> Application::estima
                 cookie_sizes.since_requested_time += c_sizes.since_requested_time;
                 storage_sizes.total += s_sizes.total;
                 storage_sizes.since_requested_time += s_sizes.since_requested_time;
+                if (auto const& indexed_db_store = container_session->indexed_db_store) {
+                    auto container_sizes = indexed_db_store->estimate_size_written_since(since);
+                    indexed_db_sizes.total += container_sizes.total;
+                    indexed_db_sizes.since_requested_time += container_sizes.since_requested_time;
+                }
             }
 
             BrowsingDataSizes sizes;
@@ -4031,8 +4064,8 @@ NonnullRefPtr<Core::Promise<Application::BrowsingDataSizes>> Application::estima
             sizes.cache_size_since_requested_time = cache_sizes.since_requested_time;
             sizes.total_cache_size = cache_sizes.total;
 
-            sizes.site_data_size_since_requested_time = cookie_sizes.since_requested_time + storage_sizes.since_requested_time;
-            sizes.total_site_data_size = cookie_sizes.total + storage_sizes.total;
+            sizes.site_data_size_since_requested_time = cookie_sizes.since_requested_time + storage_sizes.since_requested_time + indexed_db_sizes.since_requested_time;
+            sizes.total_site_data_size = cookie_sizes.total + storage_sizes.total + indexed_db_sizes.total;
 
             promise->resolve(sizes);
         })
@@ -4074,17 +4107,20 @@ NonnullRefPtr<Core::Promise<Empty>> Application::clear_browsing_data(ClearBrowsi
         m_default_session->cookie_jar->expire_cookies_accessed_since(options.since);
         m_default_session->storage_jar->remove_items_accessed_since(options.since);
         m_default_session->hsts_store->remove_policies_observed_since(options.since);
+        IndexedDBRegistry::the().clear_site_data_since(*m_default_session, options.since);
 
         if (auto private_session = m_private_session.strong_ref()) {
             private_session->cookie_jar->expire_cookies_accessed_since(options.since);
             private_session->storage_jar->remove_items_accessed_since(options.since);
             private_session->hsts_store->remove_policies_observed_since(options.since);
+            IndexedDBRegistry::the().clear_site_data_since(*private_session, options.since);
         }
 
         for (auto const& [_, container_session] : m_container_sessions) {
             container_session->cookie_jar->expire_cookies_accessed_since(options.since);
             container_session->storage_jar->remove_items_accessed_since(options.since);
             container_session->hsts_store->remove_policies_observed_since(options.since);
+            IndexedDBRegistry::the().clear_site_data_since(*container_session, options.since);
         }
     }
 
