@@ -47,17 +47,38 @@ export function publishGitHubStatuses(repository, result, api = githubApi) {
   if (!Array.isArray(pages) || !pages.length || pages.some(page => page.sha !== sha || !Array.isArray(page.statuses)))
     throw new Error("GitHub did not confirm the exact commit SHA");
   const statuses = pages.flatMap(page => page.statuses);
-
-  const published = desired.map((status) => {
-    const latest = statuses.find(entry => entry.context.toLowerCase() === status.context);
-    if (latest?.state === status.state && latest.description === status.description)
-      return { ...status, id: latest.id, published: false };
-
+  const current = new Map(desired.map((status) => [status.context,
+    statuses.find(entry => entry.context.toLowerCase() === status.context)]));
+  const matches = (actual, expected) =>
+    actual?.state === expected.state && actual.description === expected.description;
+  const create = (status) => {
     const created = api(`${repoPath}/statuses/${sha}`, { body: status });
     if (created.context !== status.context || created.state !== status.state || created.description !== status.description ||
         !Number.isSafeInteger(created.id))
       throw new Error("GitHub did not confirm " + status.context);
-    return { ...status, id: created.id, published: true };
-  });
+    current.set(status.context, created);
+    return created;
+  };
+
+  const pending = desired.map(({ context }) => ({ state: "pending", context,
+    description: `Local Actions publishing (run ${run_id})` }));
+  for (const status of pending) {
+    const terminal = desired.find(candidate => candidate.context === status.context);
+    if (!matches(current.get(status.context), status) && !matches(current.get(status.context), terminal))
+      create(status);
+  }
+
+  const created = new Set();
+  const publicationOrder = [
+    ...desired.filter(status => status.state !== "success"),
+    ...desired.filter(status => status.state === "success"),
+  ];
+  for (const status of publicationOrder) {
+    if (matches(current.get(status.context), status)) continue;
+    create(status);
+    created.add(status.context);
+  }
+  const published = desired.map((status) => ({ ...status, id: current.get(status.context).id,
+    published: created.has(status.context) }));
   return { repository, sha, run_id, statuses: published };
 }

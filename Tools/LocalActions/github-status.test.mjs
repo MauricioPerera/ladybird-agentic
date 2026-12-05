@@ -12,37 +12,67 @@ const sha = "d23c21041331f6fe78e8053b9c87919e4bfd880f";
 const run_id = "134421b8-7cd0-4695-829d-d4335749de13";
 const endpoint = "repos/" + repository;
 
-test("publishes independently mapped terminal results and resumes a partial publication", () => {
-  const existing = [];
+test("invalidates an earlier run and resumes without combining successful contexts", () => {
+  const earlierRun = "6e839b5a-cc05-41b8-920c-68bafe396d75";
+  const existing = [
+    { context: "ladybird/local-actions/manifest", state: "error",
+      description: `Local Actions error (run ${earlierRun})`, id: 1 },
+    { context: "ladybird/local-actions/reconciliation", state: "success",
+      description: `Local Actions passed (run ${earlierRun})`, id: 2 },
+  ];
   const result = { sha, run_id, checks: { manifest: { state: "passed" }, reconciliation: { state: "failed" } } };
-  let failReconciliation = true;
+  const writes = [];
+  let failManifest = true;
 
   function api(path, options) {
     if (options.paginate) {
       assert.equal(path, `${endpoint}/commits/${sha}/status?per_page=100`);
-      return [{ sha, statuses: [] }, { sha, statuses: existing }];
+      return [{ sha, statuses: existing }];
     }
     assert.equal(path, `${endpoint}/statuses/${sha}`);
-    if (options.body.context.endsWith("/reconciliation") && failReconciliation)
+    if (options.body.context.endsWith("/manifest") && options.body.state === "success" && failManifest)
       throw new Error("Temporary GitHub API failure");
     const created = { ...options.body, id: existing.length + 1 };
+    writes.push({ context: created.context, state: created.state });
     existing.unshift(created);
     return created;
   }
 
   assert.throws(() => publishGitHubStatuses(repository, result, api), /Temporary GitHub API failure/);
-  assert.equal(existing.length, 1);
-  failReconciliation = false;
+  assert.deepEqual(writes, [
+    { context: "ladybird/local-actions/manifest", state: "pending" },
+    { context: "ladybird/local-actions/reconciliation", state: "pending" },
+    { context: "ladybird/local-actions/reconciliation", state: "failure" },
+  ]);
+  assert.equal(existing.find(status => status.context.endsWith("/manifest")).state, "pending");
+  assert.equal(existing.find(status => status.context.endsWith("/reconciliation")).state, "failure");
+
+  failManifest = false;
   const retried = publishGitHubStatuses(repository, result, api);
   assert.equal(retried.sha, sha);
   assert.equal(retried.run_id, run_id);
   assert.deepEqual(retried.statuses.map(({ context, state, published }) => ({ context, state, published })), [
-    { context: "ladybird/local-actions/manifest", state: "success", published: false },
-    { context: "ladybird/local-actions/reconciliation", state: "failure", published: true },
+    { context: "ladybird/local-actions/manifest", state: "success", published: true },
+    { context: "ladybird/local-actions/reconciliation", state: "failure", published: false },
   ]);
-  assert.equal(existing.length, 2);
+  assert.deepEqual(writes.at(-1), { context: "ladybird/local-actions/manifest", state: "success" });
+  const count = existing.length;
   assert.ok(publishGitHubStatuses(repository, result, api).statuses.every(({ published }) => !published));
-  assert.equal(existing.length, 2);
+  assert.equal(existing.length, count);
+});
+
+test("publishes passing runs only after both contexts identify the current run", () => {
+  const result = { sha, run_id, checks: { manifest: { state: "passed" }, reconciliation: { state: "passed" } } };
+  const writes = [];
+  const published = publishGitHubStatuses(repository, result, (_, options) => {
+    if (options.paginate) return [{ sha, statuses: [] }];
+    writes.push(options.body);
+    return { ...options.body, id: writes.length };
+  });
+  assert.deepEqual(writes.map(({ state }) => state), ["pending", "pending", "success", "success"]);
+  assert.ok(writes.slice(0, 2).every(({ description }) => description === `Local Actions publishing (run ${run_id})`));
+  assert.ok(writes.slice(2).every(({ description }) => description === `Local Actions passed (run ${run_id})`));
+  assert.ok(published.statuses.every(({ state }) => state === "success"));
 });
 
 test("verifies both verdicts and the remote SHA before any status write", () => {
