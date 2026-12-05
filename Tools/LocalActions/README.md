@@ -50,12 +50,14 @@ The host exports just the committed manifest with `git archive`. The guest check
 
 After both checks finish and GitHub knows the commit, authenticate GitHub CLI with access to write commit statuses in the destination repository. Run the publisher from the host using the same trusted Local Actions checkout that ran the checks.
 
+Use one publishing clone per destination repository. Its Git worktrees share a publication lock, so only one process can publish at a time. Retry a busy publication once the other process exits.
+
 ```sh
 node /path/to/ladybird/Tools/LocalActions/local-actions.mjs --repo . \
   publish FULL_COMMIT_SHA --github OWNER/REPO
 ```
 
-The command verifies the latest saved result for that exact SHA and checker revision against the local run history. It publishes `ladybird/local-actions/manifest` and `ladybird/local-actions/reconciliation` as separate commit statuses. Each status contains the verdict and local run ID. The CSVs, report and credentials stay on the host. If publication stops after the first status, rerun the command for the same SHA to complete it. [GitHub commit statuses](https://docs.github.com/en/rest/commits/statuses)
+The command verifies the latest saved result for that exact SHA and checker revision against the local run history. It publishes `ladybird/local-actions/manifest` and `ladybird/local-actions/reconciliation` as separate commit statuses. Before publishing verdicts, stale contexts are marked pending for the current run; non-success verdicts are then published before successes. Each status contains the verdict and local run ID. The CSVs, report and credentials stay on the host. If publication stops after any status, rerun the command for the same SHA to complete it. [GitHub commit statuses](https://docs.github.com/en/rest/commits/statuses)
 
 Publication is a separate host step after the check and push. GitHub emits a `status` event on a status change. An Actions workflow configured for that event can run in the destination repository. [GitHub status event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#status)
 

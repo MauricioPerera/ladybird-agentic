@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { publishGitHubStatuses, runIdPattern } from "./github-status.mjs";
+import { publishGitHubStatuses, runIdPattern, withGitHubPublicationLock } from "./github-status.mjs";
 
 const workflowPath = ".ladybird/workflows.json";
 const maxArchiveBytes = 3 * 1024 * 1024;
@@ -437,7 +437,8 @@ async function main() {
   const db = openHistory(repo);
   try {
     if (command === "publish") {
-      console.log(JSON.stringify(publishResult(repo, db, argument, values.github), null, 2));
+      const result = withGitHubPublicationLock(repo.stateDir, () => publishResult(repo, db, argument, values.github));
+      console.log(JSON.stringify(result, null, 2));
       return;
     }
     const policy = JSON.parse(fs.readFileSync(path.join(repo.stateDir, "policy.json"), "utf8"));
