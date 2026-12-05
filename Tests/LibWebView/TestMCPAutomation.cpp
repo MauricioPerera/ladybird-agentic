@@ -5,7 +5,6 @@
  */
 
 #include <AK/IPv4Address.h>
-#include <errno.h>
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
@@ -30,6 +29,7 @@
 #include <LibWebView/Extensions/ExtensionStore.h>
 #include <LibWebView/Extensions/ExtensionTypes.h>
 #include <LibWebView/MCPContentShield.h>
+#include <LibWebView/MCPUploadAuthorization.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/Skills/SkillStore.h>
 #include <LibWebView/Skills/SkillTypes.h>
@@ -37,6 +37,7 @@
 #include <LibWebView/Vault/VaultStore.h>
 #include <LibWebView/Vault/VaultTypes.h>
 #include <LibWebView/ViewImplementation.h>
+#include <errno.h>
 
 namespace {
 
@@ -1423,6 +1424,20 @@ JsonObject parse_tool_json_payload(JsonObject const& tool_result)
     return parsed.as_object();
 }
 
+}
+
+TEST_CASE(mcp_upload_authorization_compares_unserialized_origin_identity)
+{
+    Web::HTML::CrossProcessId document_id { 1, 1 };
+    auto effective_origin = URL::Origin::create_opaque();
+    auto other_origin = URL::Origin::create_opaque();
+    WebView::MCPUploadAuthorization authorization { document_id, effective_origin, "test"_string };
+
+    EXPECT_EQ(effective_origin.serialize(), other_origin.serialize());
+    EXPECT(authorization.matches(document_id, effective_origin, "test"sv));
+    EXPECT(!authorization.matches(document_id, other_origin, "test"sv));
+    EXPECT(!authorization.matches({ 1, 2 }, effective_origin, "test"sv));
+    EXPECT(!authorization.matches(document_id, effective_origin, "other"sv));
 }
 
 TEST_CASE(mcp_auth_and_origin_guards)

@@ -410,6 +410,8 @@ void ViewImplementation::did_change_active_document(Badge<CanonicalTraversable>)
     set_title(Utf16String::from_utf8(url().serialize()));
     set_favicon({});
     did_update_url();
+    if (Application::is_initialized())
+        Application::the().did_change_mcp_document(view_id(), traversable().active_document().id());
 }
 
 void ViewImplementation::update_displayed_url()
@@ -4103,13 +4105,13 @@ void ViewImplementation::set_loading_state(bool is_loading)
         on_loading_state_change(is_loading);
 }
 
-void ViewImplementation::run_webdriver_content_command(u64 command_id, Web::WebDriver::SessionBrowsingContext browsing_context, String const& name, JsonValue payload, Vector<String> arguments, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files)
+void ViewImplementation::run_webdriver_content_command(u64 command_id, Web::WebDriver::SessionBrowsingContext browsing_context, String const& name, JsonValue payload, Vector<String> arguments, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files, Optional<MCPUploadAuthorization> upload_authorization)
 {
     Optional<Web::HTML::CrossProcessId> navigable_id;
     if (browsing_context == Web::WebDriver::SessionBrowsingContext::Current)
         navigable_id = m_webdriver_current_navigable_id;
 
-    run_webdriver_content_command(command_id, navigable_id, name, move(payload), move(arguments), WebDriverProtocol::Classic, move(approved_files));
+    run_webdriver_content_command(command_id, navigable_id, name, move(payload), move(arguments), WebDriverProtocol::Classic, move(approved_files), move(upload_authorization));
 }
 
 void ViewImplementation::run_webdriver_bidi_content_command(u64 command_id, Web::HTML::CrossProcessId navigable_id, String const& method, JsonValue params)
@@ -4128,15 +4130,15 @@ void ViewImplementation::run_webdriver_bidi_content_command(WebContentPage& targ
     target.async_run_webdriver_bidi_command(command_id, navigable_id, method, move(params));
 }
 
-void ViewImplementation::run_webdriver_content_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, WebDriverProtocol protocol, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files)
+void ViewImplementation::run_webdriver_content_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, WebDriverProtocol protocol, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files, Optional<MCPUploadAuthorization> upload_authorization)
 {
     if (Web::WebDriver::is_input_state_command(name)) {
-        m_webdriver_input_commands.append({ command_id, { navigable_id, name, move(payload), move(arguments), protocol, move(approved_files) } });
+        m_webdriver_input_commands.append({ command_id, { navigable_id, name, move(payload), move(arguments), protocol, move(approved_files), move(upload_authorization) } });
         if (m_webdriver_input_commands.size() == 1)
             dispatch_next_webdriver_input_command();
         return;
     }
-    dispatch_webdriver_content_command(command_id, navigable_id, name, move(payload), move(arguments), protocol, move(approved_files));
+    dispatch_webdriver_content_command(command_id, navigable_id, name, move(payload), move(arguments), protocol, move(approved_files), move(upload_authorization));
 }
 
 void ViewImplementation::cancel_webdriver_content_command(u64 command_id)
@@ -4193,7 +4195,7 @@ void ViewImplementation::dispatch_next_webdriver_input_command()
     JsonObject envelope;
     envelope.set("__webdriver_input_state"sv, m_webdriver_input_state);
     envelope.set("__webdriver_input_payload"sv, command.payload);
-    dispatch_webdriver_content_command(queued.command_id, command.navigable_id, command.name, move(envelope), command.arguments, command.protocol, command.approved_files);
+    dispatch_webdriver_content_command(queued.command_id, command.navigable_id, command.name, move(envelope), command.arguments, command.protocol, command.approved_files, command.upload_authorization);
 }
 
 void ViewImplementation::complete_webdriver_input_command(u64 command_id, Web::WebDriver::Response response)
@@ -4273,18 +4275,7 @@ static Optional<Web::HTML::CrossProcessId> expected_document_id_from_webdriver_p
     return Web::HTML::CrossProcessId { *namespace_id, *local_id };
 }
 
-static Optional<String> upload_authorization_field_from_webdriver_payload(JsonValue const& payload, StringView name)
-{
-    auto const* payload_object = webdriver_command_payload_object(payload);
-    if (!payload_object)
-        return {};
-    auto value = payload_object->get_string(name);
-    if (!value.has_value())
-        return {};
-    return *value;
-}
-
-void ViewImplementation::dispatch_webdriver_content_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, WebDriverProtocol protocol, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files)
+void ViewImplementation::dispatch_webdriver_content_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, WebDriverProtocol protocol, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files, Optional<MCPUploadAuthorization> upload_authorization)
 {
     if (m_crash_state.has_value() && !m_crash_state->recovery_started) {
         complete_webdriver_input_command(command_id, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "WebContent has crashed"sv));
@@ -4305,17 +4296,16 @@ void ViewImplementation::dispatch_webdriver_content_command(u64 command_id, Opti
         target = traversable().page_hosting(*navigable);
     }
 
+    auto const& document = navigable->active_document();
     auto expected_document_id = expected_document_id_from_webdriver_payload(payload);
-    auto expected_upload_origin = upload_authorization_field_from_webdriver_payload(payload, "expected_upload_origin"sv);
-    auto expected_upload_container = upload_authorization_field_from_webdriver_payload(payload, "expected_upload_container"sv);
-    if (expected_document_id.has_value() && navigable->active_document().id() != *expected_document_id) {
+    if (upload_authorization.has_value()) {
+        if (!upload_authorization->matches(document.id(), document.origin(), container_id())) {
+            complete_webdriver_input_command(command_id, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "File upload target changed before command dispatch"sv));
+            return;
+        }
+        expected_document_id = upload_authorization->document_id;
+    } else if (expected_document_id.has_value() && document.id() != *expected_document_id) {
         complete_webdriver_input_command(command_id, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Expected document changed before command dispatch"sv));
-        return;
-    }
-    auto current_origin = url().origin().is_opaque() ? String {} : url().origin().serialize();
-    if ((expected_upload_origin.has_value() && current_origin != *expected_upload_origin)
-        || (expected_upload_container.has_value() && container_id() != *expected_upload_container)) {
-        complete_webdriver_input_command(command_id, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "File upload target changed before command dispatch"sv));
         return;
     }
 
@@ -4348,7 +4338,7 @@ void ViewImplementation::dispatch_webdriver_content_command(u64 command_id, Opti
         Optional<URL::URL> cookie_document_url;
         if (is_webdriver_cookie_command(name))
             cookie_document_url = navigable->active_document_url();
-        m_pending_webdriver_commands.set(command_id, { *target, name, navigable_id, protocol, false, files_named_by_element_send_keys(name, payload), move(approved_files), false, move(cookie_document_url), expected_document_id, move(expected_upload_origin), move(expected_upload_container) });
+        m_pending_webdriver_commands.set(command_id, { *target, name, navigable_id, protocol, false, files_named_by_element_send_keys(name, payload), move(approved_files), false, move(cookie_document_url), expected_document_id, move(upload_authorization) });
     }
     target->async_run_webdriver_command(command_id, navigable_id, name, move(payload), move(arguments));
 }
@@ -4357,7 +4347,7 @@ void ViewImplementation::run_webdriver_commands_waiting_for_a_document(Badge<Can
 {
     auto commands = move(m_webdriver_commands_waiting_for_a_document);
     for (auto& [command_id, command] : commands)
-        dispatch_webdriver_content_command(command_id, command.navigable_id, command.name, move(command.payload), move(command.arguments), command.protocol, move(command.approved_files));
+        dispatch_webdriver_content_command(command_id, command.navigable_id, command.name, move(command.payload), move(command.arguments), command.protocol, move(command.approved_files), move(command.upload_authorization));
 }
 
 ErrorOr<Optional<IPC::File>> ViewImplementation::take_file_for_webdriver_command(WebContentPage const& page, u64 command_id, StringView path)
@@ -4367,10 +4357,13 @@ ErrorOr<Optional<IPC::File>> ViewImplementation::take_file_for_webdriver_command
         return Error::from_errno(EACCES);
     if (command->expected_document_id.has_value() && !page.hosts_active_document_with_id(*command->expected_document_id))
         return Error::from_errno(EACCES);
-    auto current_origin = url().origin().is_opaque() ? String {} : url().origin().serialize();
-    if ((command->expected_upload_origin.has_value() && current_origin != *command->expected_upload_origin)
-        || (command->expected_upload_container.has_value() && container_id() != *command->expected_upload_container))
-        return Error::from_errno(EACCES);
+    if (command->upload_authorization.has_value()) {
+        if (!has_traversable())
+            return Error::from_errno(EACCES);
+        auto const& document = traversable().active_document();
+        if (!command->upload_authorization->matches(document.id(), document.origin(), container_id()))
+            return Error::from_errno(EACCES);
+    }
 
     // External WebDriver commands retain their existing path-based behavior. Application-owned automation always
     // supplies this optional, even when empty, so only an upload command can carry file authority.

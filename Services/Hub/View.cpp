@@ -248,16 +248,25 @@ void View::forward_callbacks_to_ui(bool is_tab)
             ui->async_view_request_external_url_confirmation(view_id(), answer_id, url, initiator_origin, handler.application_name());
         };
 
-        on_request_mcp_action_approval = [this](String const& action_kind, String const& summary, String const& details, Function<void(bool)> on_complete) {
+        on_request_mcp_action_approval = [this](String const& action_kind, String const& summary, String const& details, Function<void(bool)> on_complete) -> Function<void()> {
             auto* ui = ConnectionFromUI::the();
             if (!ui) {
                 on_complete(false);
-                return;
+                return {};
             }
             auto answer_id = m_next_answer_id++;
             m_pending_answers.set(answer_id, move(on_complete));
             push_state_to_ui();
             ui->async_view_request_mcp_action_approval(view_id(), answer_id, action_kind, summary, details);
+            return [weak_this = make_weak_ptr(), answer_id] {
+                if (!weak_this)
+                    return;
+                auto& view = static_cast<View&>(*weak_this);
+                if (!view.m_pending_answers.remove(answer_id))
+                    return;
+                if (auto* ui = ConnectionFromUI::the())
+                    ui->async_view_cancel_mcp_action_approval(view.view_id(), answer_id);
+            };
         };
 
         on_request_permission = [this](WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome) {

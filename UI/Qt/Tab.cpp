@@ -575,7 +575,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
         dialog->open();
     };
 
-    view().on_request_mcp_action_approval = [this](String const& action_kind, String const& summary, String const& details, auto on_complete) {
+    view().on_request_mcp_action_approval = [this](u64 answer_id, String const& action_kind, String const& summary, String const& details, auto on_complete) {
         if (m_javascript_dialog->is_open() || m_color_picker_dialog || m_external_url_confirmation_dialog || m_mcp_approval_dialog) {
             on_complete(false);
             return;
@@ -586,6 +586,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
         auto title = MUST(String::formatted("Approve Agent Action ({})", action_kind));
         auto* dialog = new QMessageBox(&view());
         m_mcp_approval_dialog = dialog;
+        m_mcp_approval_answer_id = answer_id;
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setIcon(QMessageBox::Icon::Warning);
         dialog->setWindowTitle(qstring_from_ak_string(title));
@@ -599,12 +600,19 @@ void Tab::initialize(Optional<u64> hub_view_id)
 
         QObject::connect(dialog, &QDialog::finished, this, [this, dialog = QPointer<QMessageBox> { dialog }, approve_button, on_complete = AK::move(on_complete)](auto) mutable {
             auto accepted = dialog && dialog->clickedButton() == approve_button;
-            if (m_mcp_approval_dialog == dialog)
+            if (m_mcp_approval_dialog == dialog) {
                 m_mcp_approval_dialog = nullptr;
+                m_mcp_approval_answer_id.clear();
+            }
             on_complete(accepted);
         });
 
         dialog->open();
+    };
+
+    view().on_cancel_mcp_action_approval = [this](u64 answer_id) {
+        if (m_mcp_approval_dialog && m_mcp_approval_answer_id == answer_id)
+            m_mcp_approval_dialog->reject();
     };
 
     m_permission_prompts.create_popover = [this](WebView::PermissionPromptRequest const& request) {

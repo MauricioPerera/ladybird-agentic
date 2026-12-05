@@ -58,7 +58,7 @@
 #include <LibWebView/FileDownloader.h>
 #include <LibWebView/Forward.h>
 #include <LibWebView/LocalFileRoot.h>
-#include <LibWebView/Vault/VaultTypes.h>
+#include <LibWebView/MCPUploadAuthorization.h>
 #include <LibWebView/MediaSessionCoordinator.h>
 #include <LibWebView/Options.h>
 #include <LibWebView/PlatformFeatureDecisions.h>
@@ -68,6 +68,7 @@
 #include <LibWebView/Settings.h>
 #include <LibWebView/StorageJar.h>
 #include <LibWebView/Utilities.h>
+#include <LibWebView/Vault/VaultTypes.h>
 #include <LibWebView/WebDriverSessionConfig.h>
 #include <RequestServer/SiteBinding.h>
 
@@ -126,12 +127,6 @@ public:
 struct ApplicationSettingsObserver;
 struct ApplicationPermissionManagerObserver;
 struct MCPDownloadObserver;
-
-struct MCPUploadAuthorization {
-    Web::HTML::CrossProcessId document_id;
-    String origin;
-    String container;
-};
 
 class WEBVIEW_API Application
     : public DevTools::DevToolsDelegate
@@ -488,6 +483,7 @@ public:
     void request_mcp_user_approval_any_view(String action_kind, String summary, String details, Function<void(bool approved)> callback);
     void did_restrict_mcp_network_access_for_view(u64 view_id);
     void did_revoke_mcp_access_for_view(u64 view_id);
+    void did_change_mcp_document(u64 view_id, Web::HTML::CrossProcessId active_document_id);
     void did_close_mcp_view(u64 view_id);
     void record_mcp_console_output(u64 view_id, ConsoleOutput const&);
     void record_mcp_network_request_started(u64 view_id, u64 request_id, u64 transport_epoch, URL::URL const&, ByteString const& method, Optional<String> const& initiator_type, Optional<URL::Origin> const& initiator_origin, Optional<Web::HTML::CrossProcessId> initiating_top_level_document_id, URL::URL const& source_url, bool is_navigation_request);
@@ -532,7 +528,7 @@ public:
     Optional<String> check_mcp_mutation_allowed(u64 tab_id, StringView action_description, Optional<URL::URL> const& target_url = {}, bool is_webmcp_operation = false) const;
     void authorize_mcp_navigation(u64 tab_id, String action_description, URL::URL target_url, Function<void(Optional<String>, bool)> on_complete);
     void traverse_mcp_history(u64 tab_id, int delta, String action_description, Function<void(Optional<String>)> on_complete);
-    void request_mcp_user_approval(u64 tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback);
+    void request_mcp_user_approval(u64 tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback, Optional<Web::HTML::CrossProcessId> document_id = {});
     Optional<ViewImplementation&> open_automation_tab(Web::HTML::ActivateTab, bool require_mcp_permission = false) const;
     Optional<String> mcp_upload_authorization_error(u64 view_id, MCPUploadAuthorization const&) const;
     Optional<String> app_service_automation_authorization_error(StringView service_id, AppServiceAutomationCapability, u64 view_id, Optional<Web::HTML::CrossProcessId> expected_document_id, StringView expected_origin, StringView expected_container, Optional<URL::URL> const& target_url = {});
@@ -1193,9 +1189,9 @@ private:
     Optional<String> check_mcp_download_allowed(FileDownloader::Download const&, bool require_mutation) const;
     bool is_container_mcp_secret_tainted(StringView container_id) const;
     static JsonObject mcp_notification_entry_to_json(MCPNotificationEntry const&);
-    void cancel_mcp_approvals_for_view(u64 view_id);
+    void cancel_mcp_approvals_for_view(u64 view_id, Optional<Web::HTML::CrossProcessId> active_document_id = {});
     void cancel_all_mcp_approvals();
-    void request_mcp_approval_on_view(Optional<ViewImplementation&>, Optional<u64> tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback);
+    void request_mcp_approval_on_view(Optional<ViewImplementation&>, Optional<u64> tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback, Optional<Web::HTML::CrossProcessId> document_id = {});
 
     struct PendingMCPApproval;
     Vector<WeakPtr<PendingMCPApproval>> m_pending_mcp_approvals;
