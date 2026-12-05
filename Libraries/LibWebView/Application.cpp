@@ -3470,84 +3470,111 @@ void Application::configure_request_server_control_client(Requests::RequestContr
 {
     control_client.on_authorize_network_access = [](int client_id, u64 page_id, URL::URL const& url, ReadonlySpan<ByteString> resolved_addresses, bool proxy_resolves_hostnames) {
         Requests::RequestControlClient::NetworkAccessDecision decision;
+        auto deny = [] {
+            Requests::RequestControlClient::NetworkAccessDecision denied;
+            denied.is_restricted = true;
+            denied.is_allowed = false;
+            return denied;
+        };
         auto session = the().session_for_request_server_client(client_id);
-        if (!session) {
-            decision.is_allowed = false;
-            return decision;
-        }
+        if (!session)
+            return deny();
 
         // The UI process's own clients are trusted and do not represent a renderer page.
         if (the().m_unrestricted_request_server_clients.contains(client_id))
             return decision;
 
-        // A bound client must be attributed to one of the renderer's open pages before it receives the default
-        // unrestricted decision. This also makes unknown clients and stale or forged page IDs fail closed.
-        decision.is_allowed = false;
-
         auto policy = the().mcp_security_policy();
-        Optional<ViewImplementation&> originating_view;
-        auto use_page = [&](WebContentClient& client, Web::PageId candidate_page_id) {
-            auto* page = client.page(candidate_page_id);
-            if (!page || &client.session() != session.ptr())
-                return IterationDecision::Continue;
-            decision.is_allowed = true;
-            auto& view = page->view();
+        auto apply_view_policy = [&](ViewImplementation& view) {
+            bool is_restricted = false;
+            bool is_allowed = true;
             if (view.mcp_artifact_preview_url().has_value()) {
-                originating_view = view;
-                return IterationDecision::Break;
+                is_restricted = true;
+                is_allowed = view.mcp_artifact_preview_allows(url);
+            } else if (view.is_mcp_access_allowed() && mcp_container_is_allowed_by_policy(view.container_id(), policy) && !mcp_url_may_access_private_network(url, policy)) {
+                is_restricted = true;
+                is_allowed = mcp_resolved_network_access_is_allowed(resolved_addresses, proxy_resolves_hostnames);
             }
-            if (!view.is_mcp_access_allowed() || !mcp_container_is_allowed_by_policy(view.container_id(), policy))
-                return IterationDecision::Continue;
-            originating_view = view;
-            return IterationDecision::Break;
+            decision.is_restricted |= is_restricted;
+            decision.is_allowed &= is_allowed;
         };
+
+        bool ownership_is_valid = true;
+        auto use_page = [&](WebContentClient& client, Web::PageId candidate_page_id) {
+            if (&client.session() != session.ptr()) {
+                ownership_is_valid = false;
+                return false;
+            }
+            auto* page = client.page(candidate_page_id);
+            if (!page)
+                return false;
+            apply_view_policy(page->view());
+            return true;
+        };
+        auto use_process = [&](WebContentClient& client) {
+            if (&client.session() != session.ptr()) {
+                ownership_is_valid = false;
+                return false;
+            }
+
+            bool has_live_context = false;
+            client.for_each_page([&](WebContentPage& page) {
+                has_live_context |= use_page(client, page.routed_page_id());
+                return IterationDecision::Continue;
+            });
+            WorkerAgentManager::the().for_each_page_owner_of_host(client, [&](WebContentClient& owner, Web::PageId owner_page_id) {
+                has_live_context |= use_page(owner, owner_page_id);
+                return IterationDecision::Continue;
+            });
+            return has_live_context;
+        };
+
+        WebContentClient* renderer = nullptr;
+        // RequestServerManager rejects client-ID collisions, so a connected ID has at most one renderer owner.
+        WebContentClient::for_each_client([&](WebContentClient& client) {
+            if (!client.request_server_site_bindings().has_connected_client(client_id))
+                return IterationDecision::Continue;
+            renderer = &client;
+            return IterationDecision::Break;
+        });
+        auto* worker_host = WorkerAgentManager::the().host_of_request_server_client(client_id);
 
         if (page_id != 0) {
             auto claimed_page_id = Web::PageId { page_id };
-            WebContentClient::for_each_client([&](WebContentClient& client) {
-                if (&client.session() != session.ptr() || !client.request_server_site_bindings().has_connected_client(client_id))
-                    return IterationDecision::Continue;
-                if (!client.may_act_for_page(claimed_page_id)) {
-                    client.did_misbehave("authorize_network_access"sv, "RequestServer client claimed a page it does not own"sv);
-                    return IterationDecision::Break;
-                }
-                (void)use_page(client, claimed_page_id);
-                return IterationDecision::Break;
-            });
-            if (!decision.is_allowed) {
-                if (auto* host = WorkerAgentManager::the().host_of_request_server_client(client_id))
-                    host->did_misbehave("authorize_network_access"sv, "worker RequestServer client claimed a page ID"sv);
+            if (!renderer) {
+                if (worker_host)
+                    worker_host->did_misbehave("authorize_network_access"sv, "worker RequestServer client claimed a page ID"sv);
+                return deny();
             }
-        } else {
-            WorkerAgentManager::the().for_each_page_owner_of_request_server_client(client_id, [&](WebContentClient& client, Web::PageId candidate_page_id) {
-                return use_page(client, candidate_page_id);
-            });
-            if (!originating_view.has_value()) {
-                WebContentClient::for_each_client([&](WebContentClient& client) {
-                    if (&client.session() != session.ptr() || !client.request_server_site_bindings().has_connected_client(client_id))
-                        return IterationDecision::Continue;
-                    client.for_each_page([&](WebContentPage& page) {
-                        return use_page(client, page.routed_page_id());
-                    });
-                    return originating_view.has_value() ? IterationDecision::Break : IterationDecision::Continue;
-                });
+            if (&renderer->session() != session.ptr())
+                return deny();
+            if (!renderer->may_act_for_page(claimed_page_id)) {
+                renderer->did_misbehave("authorize_network_access"sv, "RequestServer client claimed a page it does not own"sv);
+                return deny();
             }
-        }
-
-        if (!originating_view.has_value())
-            return decision;
-
-        if (originating_view->mcp_artifact_preview_url().has_value()) {
-            decision.is_restricted = true;
-            decision.is_allowed = originating_view->mcp_artifact_preview_allows(url);
+            // A known but closed page can still have an authorization reply in flight, but it no longer authorizes
+            // network access. The claim only identifies the sending renderer; every live context supplies policy.
+            if (!renderer->page(claimed_page_id) || !use_process(*renderer) || !ownership_is_valid)
+                return deny();
             return decision;
         }
 
-        if (mcp_url_may_access_private_network(url, policy))
+        if (renderer) {
+            if (!use_process(*renderer) || !ownership_is_valid)
+                return deny();
             return decision;
+        }
 
-        decision.is_restricted = true;
-        decision.is_allowed = mcp_resolved_network_access_is_allowed(resolved_addresses, proxy_resolves_hostnames);
+        if (!worker_host || &worker_host->session() != session.ptr())
+            return deny();
+
+        bool has_live_worker_owner = false;
+        WorkerAgentManager::the().for_each_page_owner_of_request_server_client(client_id, [&](WebContentClient& owner, Web::PageId owner_page_id) {
+            has_live_worker_owner |= use_page(owner, owner_page_id);
+            return IterationDecision::Continue;
+        });
+        if (!has_live_worker_owner || !use_process(*worker_host) || !ownership_is_valid)
+            return deny();
         return decision;
     };
 

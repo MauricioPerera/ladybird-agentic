@@ -96,9 +96,11 @@ TEST_CASE(request_server_network_authorization_uses_client_page_ownership)
     auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
 
     auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
-    auto authorize = [](int client_id, Web::PageId page_id) {
-        Vector<ByteString> resolved_addresses;
-        return WebView::Application::request_server_control_client().on_authorize_network_access(client_id, page_id.value(), URL::about_blank(), resolved_addresses.span(), false);
+    auto public_url = URL::Parser::basic_parse("https://public.example/"sv).release_value();
+    Vector<ByteString> public_addresses { "93.184.216.34"sv };
+    Vector<ByteString> private_addresses { "127.0.0.1"sv };
+    auto authorize = [&](int client_id, Web::PageId page_id, ReadonlySpan<ByteString> resolved_addresses) {
+        return WebView::Application::request_server_control_client().on_authorize_network_access(client_id, page_id.value(), public_url, resolved_addresses, false);
     };
     auto client_id_for = [](WebView::HeadlessWebView& view) {
         auto client_id = view.page().client().request_server_site_bindings().client_id();
@@ -107,18 +109,51 @@ TEST_CASE(request_server_network_authorization_uses_client_page_ownership)
     };
 
     auto forged_page_id = Web::PageId { 0xdeadbeef };
-    EXPECT(!authorize(-1, forged_page_id).is_allowed);
+    auto unknown_client_decision = authorize(-1, forged_page_id, private_addresses);
+    EXPECT(unknown_client_decision.is_restricted);
+    EXPECT(!unknown_client_decision.is_allowed);
 
     auto ui_client = TRY_OR_FAIL(WebView::Application::request_server_client());
-    EXPECT(authorize(ui_client->request_server_client_id(), forged_page_id).is_allowed);
+    auto ui_decision = authorize(ui_client->request_server_client_id(), forged_page_id, private_addresses);
+    EXPECT(!ui_decision.is_restricted);
+    EXPECT(ui_decision.is_allowed);
 
     auto legitimate_view = WebView::HeadlessWebView::create(theme, { 800, 600 });
-    EXPECT(authorize(client_id_for(*legitimate_view), legitimate_view->page().id()).is_allowed);
+    auto ordinary_decision = authorize(client_id_for(*legitimate_view), legitimate_view->page().id(), private_addresses);
+    EXPECT(!ordinary_decision.is_restricted);
+    EXPECT(ordinary_decision.is_allowed);
+
+    auto check_shared_renderer = [&](bool parent_is_restricted, bool popup_is_restricted) {
+        auto parent = WebView::HeadlessWebView::create(theme, { 800, 600 });
+        OwnPtr<WebView::HeadlessWebView> popup;
+        bool popup_loaded = false;
+        parent->on_new_web_view = [&](auto, auto, WebView::CanonicalTraversable& traversable) {
+            popup = WebView::HeadlessWebView::create_child(*parent, traversable);
+            popup->on_load_finish = [&](auto const&) { popup_loaded = true; };
+            return popup->handle();
+        };
+        parent->run_javascript("window.open('about:blank')"_string);
+        Core::EventLoop::current().spin_until([&] { return popup_loaded; });
+
+        VERIFY(&parent->page().client() == &popup->page().client());
+        parent->set_mcp_access_allowed(parent_is_restricted);
+        popup->set_mcp_access_allowed(popup_is_restricted);
+
+        auto ordinary_page_id = parent_is_restricted ? popup->page().id() : parent->page().id();
+        auto private_decision = authorize(client_id_for(*parent), ordinary_page_id, private_addresses);
+        EXPECT(private_decision.is_restricted == (parent_is_restricted || popup_is_restricted));
+        EXPECT(private_decision.is_allowed == !(parent_is_restricted || popup_is_restricted));
+    };
+    check_shared_renderer(false, false);
+    check_shared_renderer(true, false);
+    check_shared_renderer(false, true);
 
     auto unknown_page_view = WebView::HeadlessWebView::create(theme, { 800, 600 });
     auto& unknown_page_client = unknown_page_view->page().client();
     VERIFY(!unknown_page_client.may_act_for_page(forged_page_id));
-    EXPECT(!authorize(client_id_for(*unknown_page_view), forged_page_id).is_allowed);
+    auto unknown_page_decision = authorize(client_id_for(*unknown_page_view), forged_page_id, private_addresses);
+    EXPECT(unknown_page_decision.is_restricted);
+    EXPECT(!unknown_page_decision.is_allowed);
     EXPECT(!unknown_page_client.is_open());
 
     auto claiming_view = WebView::HeadlessWebView::create(theme, { 800, 600 });
@@ -126,8 +161,61 @@ TEST_CASE(request_server_network_authorization_uses_client_page_ownership)
     auto& claiming_client = claiming_view->page().client();
     VERIFY(&claiming_client != &victim_view->page().client());
     VERIFY(!claiming_client.may_act_for_page(victim_view->page().id()));
-    EXPECT(!authorize(client_id_for(*claiming_view), victim_view->page().id()).is_allowed);
+    auto mismatched_page_decision = authorize(client_id_for(*claiming_view), victim_view->page().id(), private_addresses);
+    EXPECT(mismatched_page_decision.is_restricted);
+    EXPECT(!mismatched_page_decision.is_allowed);
     EXPECT(!claiming_client.is_open());
+
+    auto worker_owner_view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    worker_owner_view->load_from_browser_ui(URL::Parser::basic_parse("data:text/html,<title>worker owner</title>"sv).release_value());
+    Core::EventLoop::current().spin_until([&] { return worker_owner_view->title() == "worker owner"sv; });
+    worker_owner_view->run_javascript(R"js(
+        window.worker = new Worker("data:text/javascript,postMessage('ready')");
+        worker.onmessage = event => document.title = `worker ${event.data}`;
+    )js"_string);
+    Core::EventLoop::current().spin_until([&] { return worker_owner_view->title() == "worker ready"sv; });
+    worker_owner_view->set_mcp_access_allowed(true);
+
+    WebView::RequestServerSiteBindings* worker_bindings = nullptr;
+    WebView::WorkerAgentManager::the().for_each_request_server_site_bindings([&](WebView::RequestServerSiteBindings& bindings) {
+        if (!bindings.client_id().has_value())
+            return IterationDecision::Continue;
+        bool belongs_to_owner = false;
+        WebView::WorkerAgentManager::the().for_each_page_owner_of_request_server_client(*bindings.client_id(), [&](WebView::WebContentClient& owner, Web::PageId owner_page_id) {
+            belongs_to_owner |= &owner == &worker_owner_view->page().client() && owner_page_id == worker_owner_view->page().id();
+            return IterationDecision::Continue;
+        });
+        if (!belongs_to_owner)
+            return IterationDecision::Continue;
+        worker_bindings = &bindings;
+        return IterationDecision::Break;
+    });
+    VERIFY(worker_bindings);
+
+    auto original_worker_client_id = *worker_bindings->client_id();
+    auto worker_private_decision = authorize(original_worker_client_id, Web::PageId { 0 }, private_addresses);
+    EXPECT(worker_private_decision.is_restricted);
+    EXPECT(!worker_private_decision.is_allowed);
+    auto worker_public_decision = authorize(original_worker_client_id, Web::PageId { 0 }, public_addresses);
+    EXPECT(worker_public_decision.is_restricted);
+    EXPECT(worker_public_decision.is_allowed);
+
+    auto replacement = TRY_OR_FAIL(worker_bindings->replace_client(Optional<Utf16String> {}));
+    VERIFY(worker_bindings->has_connected_client(original_worker_client_id));
+    VERIFY(worker_bindings->has_connected_client(replacement.client_id));
+    auto original_transition_decision = authorize(original_worker_client_id, Web::PageId { 0 }, private_addresses);
+    EXPECT(original_transition_decision.is_restricted);
+    EXPECT(!original_transition_decision.is_allowed);
+    auto replacement_transition_decision = authorize(replacement.client_id, Web::PageId { 0 }, private_addresses);
+    EXPECT(replacement_transition_decision.is_restricted);
+    EXPECT(!replacement_transition_decision.is_allowed);
+
+    TRY_OR_FAIL(WebView::WorkerAgentManager::the().simulate_request_server_connection_loss_for_testing(worker_owner_view->page().client(), worker_owner_view->page().id()));
+    auto reconnected_worker_client_id = *worker_bindings->client_id();
+    EXPECT_NE(reconnected_worker_client_id, original_worker_client_id);
+    auto reconnected_worker_decision = authorize(reconnected_worker_client_id, Web::PageId { 0 }, public_addresses);
+    EXPECT(reconnected_worker_decision.is_restricted);
+    EXPECT(reconnected_worker_decision.is_allowed);
 }
 
 // RequestServer asks the UI process for the cookies of a request by the ID of the client that made it. The UI process

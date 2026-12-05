@@ -82,6 +82,8 @@ public:
     void post_broadcast_channel_message(Web::HTML::PostedBroadcastChannelMessage, CanonicalEnvironmentSettingsObject const& source_settings, IPC::ConnectionBase const& source_connection, u64 session_id);
     void for_each_request_server_site_bindings(Function<IterationDecision(RequestServerSiteBindings&)> const&);
     void for_each_page_owner_of_request_server_client(int client_id, Function<IterationDecision(WebContentClient&, Web::PageId)> const&) const;
+    // Every page that owns a worker whose thread runs in host's renderer process.
+    void for_each_page_owner_of_host(WebContentClient&, Function<IterationDecision(WebContentClient&, Web::PageId)> const&) const;
     WebContentClient* host_of_request_server_client(int client_id) const;
     ErrorOr<void> simulate_request_server_connection_loss_for_testing(WebContentClient&, Web::PageId page_id);
 
@@ -122,6 +124,7 @@ private:
         bool has_cross_site_ancestor { false };
         DedicatedWorkerAncestry ancestry;
     };
+    IterationDecision for_each_page_owner_of_worker(WebWorkerClient&, Function<IterationDecision(WebContentClient&, Web::PageId)> const&) const;
     void register_dedicated_worker(DedicatedWorkerOwner const&, CanonicalEnvironmentSettingsObject const& outside_settings, Web::HTML::WorkerAgentStartRequest, IPC::TransportHandle worker_transport);
 
     static bool owner_process_may_host_shared_worker(Owner const&, CanonicalEnvironmentSettingsObject const& outside_settings);
