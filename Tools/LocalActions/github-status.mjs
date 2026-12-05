@@ -4,12 +4,31 @@
  */
 
 import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 const states = new Map([["passed", "success"], ["failed", "failure"], ["error", "error"]]);
 const checks = ["manifest", "reconciliation"];
 const repositoryPattern = /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/;
 const shaPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 export const runIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+export function withGitHubPublicationLock(stateDir, publish) {
+  const lock = new DatabaseSync(path.join(stateDir, "publication.db"), { timeout: 0 });
+  try {
+    try {
+      lock.exec("BEGIN IMMEDIATE");
+    } catch (error) {
+      if (error.errcode === 5) {
+        throw new Error("Another Local Actions publication is in progress. Retry when it finishes.", { cause: error });
+      }
+      throw error;
+    }
+    return publish();
+  } finally {
+    lock.close();
+  }
+}
 
 function githubApi(endpoint, { body, paginate } = {}) {
   const args = ["api", "--hostname", "github.com", endpoint];

@@ -4,13 +4,29 @@
  */
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
-import { publishGitHubStatuses } from "./github-status.mjs";
+import { publishGitHubStatuses, withGitHubPublicationLock } from "./github-status.mjs";
 
 const repository = "example/ladybird";
 const sha = "d23c21041331f6fe78e8053b9c87919e4bfd880f";
 const run_id = "134421b8-7cd0-4695-829d-d4335749de13";
 const endpoint = "repos/" + repository;
+
+test("serializes publications from shared Git metadata and releases the lock on failure", (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "local-actions-publication-"));
+  t.after(() => fs.rmSync(stateDir, { recursive: true }));
+
+  assert.throws(() => withGitHubPublicationLock(stateDir, () => {
+    assert.throws(() => withGitHubPublicationLock(stateDir, () => {
+      assert.fail("A busy publisher must not start another publication");
+    }), /Another Local Actions publication is in progress/);
+    throw new Error("Interrupted publication");
+  }), /Interrupted publication/);
+  assert.equal(withGitHubPublicationLock(stateDir, () => "retried"), "retried");
+});
 
 test("invalidates an earlier run and resumes without combining successful contexts", () => {
   const earlierRun = "6e839b5a-cc05-41b8-920c-68bafe396d75";

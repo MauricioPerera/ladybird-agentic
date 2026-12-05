@@ -50,6 +50,8 @@ The host exports just the committed manifest with `git archive`. The guest check
 
 After both checks finish and GitHub knows the commit, authenticate GitHub CLI with access to write commit statuses in the destination repository. Run the publisher from the host using the same trusted Local Actions checkout that ran the checks.
 
+Use one publishing clone per destination repository. Its Git worktrees share a publication lock, so only one process can publish at a time. Retry a busy publication once the other process exits.
+
 ```sh
 node /path/to/ladybird/Tools/LocalActions/local-actions.mjs --repo . \
   publish FULL_COMMIT_SHA --github OWNER/REPO
