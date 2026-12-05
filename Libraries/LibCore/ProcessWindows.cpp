@@ -11,6 +11,8 @@
 #include <AK/Array.h>
 #include <AK/Assertions.h>
 #include <AK/ByteBuffer.h>
+#include <AK/CharacterTypes.h>
+#include <AK/QuickSort.h>
 #include <AK/ScopeGuard.h>
 #include <AK/String.h>
 #include <AK/Utf16View.h>
@@ -46,10 +48,38 @@ static ErrorOr<HANDLE> duplicate_inheritable_handle(HANDLE handle)
     return duplicate;
 }
 
+static bool environment_variable_less_than(ByteString const& left, ByteString const& right)
+{
+    auto common_length = min(left.length(), right.length());
+    for (size_t i = 0; i < common_length; ++i) {
+        auto left_character = to_ascii_lowercase(static_cast<u8>(left[i]));
+        auto right_character = to_ascii_lowercase(static_cast<u8>(right[i]));
+        if (left_character != right_character)
+            return left_character < right_character;
+    }
+    return left.length() < right.length();
+}
+
 ErrorOr<Process> Process::spawn(ProcessSpawnOptions const& options)
 {
-    // FIXME: Pass a custom environment to CreateProcess.
-    VERIFY(!options.environment.has_value());
+    Vector<char> environment_block;
+    char* environment = nullptr;
+    if (options.environment.has_value()) {
+        auto environment_variables = *options.environment;
+        if (environment_variables.size() > 1)
+            quick_sort(environment_variables, environment_variable_less_than);
+        for (auto const& variable : environment_variables) {
+            if (variable.contains('\0'))
+                return Error::from_string_literal("A process environment entry cannot contain a null byte");
+            TRY(environment_block.try_append(variable.characters(), variable.length()));
+            TRY(environment_block.try_append('\0'));
+        }
+        // CreateProcess requires an extra null after the final entry, or two nulls for an empty environment.
+        TRY(environment_block.try_append('\0'));
+        if (options.environment->is_empty())
+            TRY(environment_block.try_append('\0'));
+        environment = environment_block.data();
+    }
 
     // The child inherits only the handles listed for it, as posix_spawn's file actions give a child only the
     // descriptors they name, so a handle passed to one child never reaches another spawned meanwhile.
@@ -168,7 +198,7 @@ ErrorOr<Process> Process::spawn(ProcessSpawnOptions const& options)
         NULL, // primary thread security attributes
         !inherited_handles.is_empty(),
         creation_flags,
-        NULL, // use parent's environment
+        environment,
         NULL, // working directory
         &startup_info.StartupInfo,
         &process_info);
