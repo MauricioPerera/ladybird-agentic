@@ -3471,8 +3471,18 @@ void Application::configure_request_server_control_client(Requests::RequestContr
     control_client.on_authorize_network_access = [](int client_id, u64 page_id, URL::URL const& url, ReadonlySpan<ByteString> resolved_addresses, bool proxy_resolves_hostnames) {
         Requests::RequestControlClient::NetworkAccessDecision decision;
         auto session = the().session_for_request_server_client(client_id);
-        if (!session)
+        if (!session) {
+            decision.is_allowed = false;
             return decision;
+        }
+
+        // The UI process's own clients are trusted and do not represent a renderer page.
+        if (the().m_unrestricted_request_server_clients.contains(client_id))
+            return decision;
+
+        // A bound client must be attributed to one of the renderer's open pages before it receives the default
+        // unrestricted decision. This also makes unknown clients and stale or forged page IDs fail closed.
+        decision.is_allowed = false;
 
         auto policy = the().mcp_security_policy();
         Optional<ViewImplementation&> originating_view;
@@ -3480,6 +3490,7 @@ void Application::configure_request_server_control_client(Requests::RequestContr
             auto* page = client.page(candidate_page_id);
             if (!page || &client.session() != session.ptr())
                 return IterationDecision::Continue;
+            decision.is_allowed = true;
             auto& view = page->view();
             if (view.mcp_artifact_preview_url().has_value()) {
                 originating_view = view;
@@ -3492,16 +3503,28 @@ void Application::configure_request_server_control_client(Requests::RequestContr
         };
 
         if (page_id != 0) {
+            auto claimed_page_id = Web::PageId { page_id };
             WebContentClient::for_each_client([&](WebContentClient& client) {
-                return use_page(client, Web::PageId { page_id });
+                if (&client.session() != session.ptr() || !client.request_server_site_bindings().has_connected_client(client_id))
+                    return IterationDecision::Continue;
+                if (!client.may_act_for_page(claimed_page_id)) {
+                    client.did_misbehave("authorize_network_access"sv, "RequestServer client claimed a page it does not own"sv);
+                    return IterationDecision::Break;
+                }
+                (void)use_page(client, claimed_page_id);
+                return IterationDecision::Break;
             });
+            if (!decision.is_allowed) {
+                if (auto* host = WorkerAgentManager::the().host_of_request_server_client(client_id))
+                    host->did_misbehave("authorize_network_access"sv, "worker RequestServer client claimed a page ID"sv);
+            }
         } else {
             WorkerAgentManager::the().for_each_page_owner_of_request_server_client(client_id, [&](WebContentClient& client, Web::PageId candidate_page_id) {
                 return use_page(client, candidate_page_id);
             });
             if (!originating_view.has_value()) {
                 WebContentClient::for_each_client([&](WebContentClient& client) {
-                    if (&client.session() != session.ptr() || !client.request_server_site_bindings().has_client(client_id))
+                    if (&client.session() != session.ptr() || !client.request_server_site_bindings().has_connected_client(client_id))
                         return IterationDecision::Continue;
                     client.for_each_page([&](WebContentPage& page) {
                         return use_page(client, page.routed_page_id());

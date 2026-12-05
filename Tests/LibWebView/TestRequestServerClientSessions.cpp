@@ -90,6 +90,46 @@ TEST_CASE(request_server_snapshots_report_session_privacy)
     }
 }
 
+TEST_CASE(request_server_network_authorization_uses_client_page_ownership)
+{
+    Test::HeadlessTestEnvironment environment { "TestRequestServerNetworkAuthorization"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
+    auto authorize = [](int client_id, Web::PageId page_id) {
+        Vector<ByteString> resolved_addresses;
+        return WebView::Application::request_server_control_client().on_authorize_network_access(client_id, page_id.value(), URL::about_blank(), resolved_addresses.span(), false);
+    };
+    auto client_id_for = [](WebView::HeadlessWebView& view) {
+        auto client_id = view.page().client().request_server_site_bindings().client_id();
+        VERIFY(client_id.has_value());
+        return *client_id;
+    };
+
+    auto forged_page_id = Web::PageId { 0xdeadbeef };
+    EXPECT(!authorize(-1, forged_page_id).is_allowed);
+
+    auto ui_client = TRY_OR_FAIL(WebView::Application::request_server_client());
+    EXPECT(authorize(ui_client->request_server_client_id(), forged_page_id).is_allowed);
+
+    auto legitimate_view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    EXPECT(authorize(client_id_for(*legitimate_view), legitimate_view->page().id()).is_allowed);
+
+    auto unknown_page_view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    auto& unknown_page_client = unknown_page_view->page().client();
+    VERIFY(!unknown_page_client.may_act_for_page(forged_page_id));
+    EXPECT(!authorize(client_id_for(*unknown_page_view), forged_page_id).is_allowed);
+    EXPECT(!unknown_page_client.is_open());
+
+    auto claiming_view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    auto victim_view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    auto& claiming_client = claiming_view->page().client();
+    VERIFY(&claiming_client != &victim_view->page().client());
+    VERIFY(!claiming_client.may_act_for_page(victim_view->page().id()));
+    EXPECT(!authorize(client_id_for(*claiming_view), victim_view->page().id()).is_allowed);
+    EXPECT(!claiming_client.is_open());
+}
+
 // RequestServer asks the UI process for the cookies of a request by the ID of the client that made it. The UI process
 // uses the browsing session that it created the client for, so a client of a private session that has since been
 // restarted never gets the new session's cookies.

@@ -541,7 +541,7 @@ void WorkerAgentManager::for_each_page_owner_of_request_server_client(int client
     };
 
     for (auto const& client : m_clients) {
-        if (client->request_server_site_bindings().has_client(client_id) && visit_worker(*client) == IterationDecision::Break)
+        if (client->request_server_site_bindings().has_connected_client(client_id) && visit_worker(*client) == IterationDecision::Break)
             return;
     }
 }
@@ -549,7 +549,7 @@ void WorkerAgentManager::for_each_page_owner_of_request_server_client(int client
 WebContentClient* WorkerAgentManager::host_of_request_server_client(int client_id) const
 {
     for (auto const& client : m_clients) {
-        if (client->request_server_site_bindings().has_client(client_id))
+        if (client->request_server_site_bindings().has_connected_client(client_id))
             return client->host();
     }
     return nullptr;
