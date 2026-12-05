@@ -32,7 +32,7 @@ struct WEBVIEW_API LocalFileRoot {
 
     ByteString path;
     Scope scope { Scope::Directory };
-    Optional<FileIdentity> file_identity;
+    Optional<FileIdentity> file_identity {};
 
     bool covers(StringView canonical_path) const;
     static ErrorOr<ByteString> canonical_path_for_open_file(int opened_file_fd);

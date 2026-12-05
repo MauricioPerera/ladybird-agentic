@@ -7,7 +7,7 @@
 #include <AK/LexicalPath.h>
 #include <LibCore/Directory.h>
 #include <LibCore/File.h>
-#include <LibCore/System.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibTest/TemporaryDirectory.h>
 #include <LibTest/TestCase.h>
 #include <LibWebView/Utilities.h>
@@ -113,7 +113,7 @@ TEST_CASE(windows_roots_remain_bound_to_the_granted_object)
     Vector<WebView::LocalFileRoot> roots { TRY_OR_FAIL(WebView::LocalFileRoot::create_bound(granted_directory, WebView::LocalFileRoot::Scope::Directory)) };
     TRY_OR_FAIL(WebView::open_local_file_for_renderer(original_file, roots));
 
-    TRY_OR_FAIL(Core::System::rename(granted_directory, moved_directory));
+    TRY_OR_FAIL(FileSystem::move_file(moved_directory, granted_directory));
     TRY_OR_FAIL(Core::Directory::create(granted_directory, Core::Directory::CreateDirectories::Yes));
     auto replacement_file = directory.write_file("granted/replacement.txt"sv, "denied"sv);
     expect_refused(replacement_file, roots);
@@ -169,7 +169,7 @@ TEST_CASE(windows_replaced_selected_paths_do_not_grant_their_directory)
     auto file_path = directory.write_file("file.txt"sv, "selected"sv);
     auto moved_path = directory.join("moved.txt"sv);
     auto exact_file_root = TRY_OR_FAIL(WebView::LocalFileRoot::create_bound(file_path, WebView::LocalFileRoot::Scope::File));
-    TRY_OR_FAIL(Core::System::rename(file_path, moved_path));
+    TRY_OR_FAIL(FileSystem::move_file(moved_path, file_path));
     directory.write_file("file.txt"sv, "replacement"sv);
     WebView::LocalFileGrantPolicy policy { directory.root(), {}, directory.root() };
 

@@ -120,7 +120,7 @@ private:
         ByteBuffer contents;
         time_t modified_time { 0 };
         ByteString canonical_path;
-        Optional<LocalFileRoot> exact_file_root;
+        Optional<LocalFileRoot> exact_file_root {};
         bool canonical_path_is_handle_derived { true };
     };
     void read_local_file_for_response();
