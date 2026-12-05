@@ -1,0 +1,22 @@
+{
+  "id": "ladybird-unkernel",
+  "name": "Unkernel",
+  "version": "1.0.0",
+  "entry": "index.html",
+  "window": {
+    "width": 840,
+    "height": 650,
+    "minWidth": 460,
+    "minHeight": 400,
+    "resizable": true
+  },
+  "mcp": {
+    "enabled": false,
+    "allowWebMCP": false
+  },
+  "permissions": {
+    "network": "offline",
+    "crossOriginIsolated": true,
+    "storage": false
+  }
+}

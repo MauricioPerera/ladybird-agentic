@@ -1665,7 +1665,7 @@ void ViewImplementation::complete_external_url_request()
 
 void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator_origin, bool has_transient_activation)
 {
-    if (m_mcp_artifact_preview_url.has_value())
+    if (Application::the().is_bundled_unkernel_desktop() || m_mcp_artifact_preview_url.has_value())
         return;
 
     if (m_external_url_confirmation_pending)

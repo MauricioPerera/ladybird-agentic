@@ -262,6 +262,14 @@ TEST_CASE(app_mode_server_assets_auth_and_fs_jail)
     EXPECT_EQ(root_resp.status_code, 200);
     EXPECT(root_resp.body.contains("OK"sv));
 
+    auto asset_range = send_app_http(port, "GET"sv, "/index.html"sv, {}, {}, {}, "Range: bytes=0-8\r\n"sv);
+    EXPECT_EQ(asset_range.status_code, 206);
+    EXPECT(asset_range.headers.contains("Content-Range: bytes 0-8/"sv));
+    EXPECT_EQ(asset_range.body, "<!doctype"sv);
+
+    auto invalid_asset_range = send_app_http(port, "GET"sv, "/index.html"sv, {}, {}, {}, "Range: bytes=999-\r\n"sv);
+    EXPECT_EQ(invalid_asset_range.status_code, 416);
+
     auto bridge_resp = send_app_http(port, "GET"sv, "/__ladybird_bridge.js"sv);
     EXPECT_EQ(bridge_resp.status_code, 200);
     EXPECT(bridge_resp.body.contains("ladybirdApp"sv));

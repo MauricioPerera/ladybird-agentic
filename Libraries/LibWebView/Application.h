@@ -490,6 +490,7 @@ public:
     void record_mcp_network_response_body_completed(u64 view_id, u64 request_id, u64 transport_epoch);
     void record_mcp_network_request_finished(u64 view_id, u64 request_id, u64 transport_epoch, u64 body_size, Optional<Requests::NetworkError> const&);
     bool has_app_mode_server() const { return m_app_mode_server != nullptr; }
+    bool is_bundled_unkernel_desktop() const { return m_is_bundled_unkernel_desktop; }
     bool is_offline_app_mode_navigation_blocked(URL::URL const& active_doc_url, URL::Origin const& initiator_origin, URL::URL const& target_url) const;
     void record_app_service_network_started(u64 view_id, u64 request_id, URL::URL const&, ByteString const& method, Optional<String> const& initiator_type);
     void record_app_service_network_headers(u64 view_id, u64 request_id, u32 status_code);
@@ -799,6 +800,8 @@ private:
     virtual Optional<String> active_ephemeral_container_id() const override;
     virtual bool ephemeral_default_enabled() const override;
     virtual bool webmcp_only_mode() const override;
+    virtual bool unkernel_desktop_control_enabled() const override { return m_unkernel_desktop_control_enabled; }
+    virtual void control_unkernel_desktop(StringView, JsonObject const&, MCP::OnToolCallComplete) override;
     virtual void on_mcp_session_closed() override;
     virtual void create_container_tool(String name, Optional<String> color, Optional<String> id, MCP::OnToolCallComplete) override;
     virtual void open_tab(Optional<String> url, bool activate, bool wait_for_load, Optional<String> container_id, MCP::OnToolCallComplete) override;
@@ -1279,6 +1282,8 @@ private:
     FlowRunner& app_flow_runner();
 
     OwnPtr<AppModeServer> m_app_mode_server;
+    bool m_is_bundled_unkernel_desktop { false };
+    bool m_unkernel_desktop_control_enabled { false };
     HashMap<String, pid_t> m_app_account_processes;
     Optional<MonotonicTime> m_last_app_account_launch;
     HashMap<String, u64> m_app_service_tabs;

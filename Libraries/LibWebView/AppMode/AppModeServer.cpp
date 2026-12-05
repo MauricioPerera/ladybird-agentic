@@ -1001,6 +1001,42 @@ private:
         return true;
     }
 
+    void send_file_range(Core::File& file, StringView content_type, StringView range_header, u64 total_size, bool send_body)
+    {
+        auto range = parse_byte_range(range_header, total_size);
+        if (!range.has_value()) {
+            auto extra = ByteString::formatted("Accept-Ranges: bytes\r\nContent-Range: bytes */{}\r\n", total_size);
+            send_raw_http_response(416, "text/plain; charset=utf-8"sv, "Range Not Satisfiable"sv.bytes(), send_body, extra);
+            return;
+        }
+
+        auto length = range->end - range->start + 1;
+        if (length > MAX_APP_BINARY_FILE_BYTES) {
+            send_ipc_error(413, "File range exceeds 128 MiB limit"sv);
+            return;
+        }
+        auto slice_len = static_cast<size_t>(length);
+        ByteBuffer slice;
+        if (send_body) {
+            auto buffer = ByteBuffer::create_uninitialized(slice_len);
+            if (buffer.is_error()) {
+                send_ipc_error(500, "Out of memory reading range"sv);
+                return;
+            }
+            slice = buffer.release_value();
+            if (auto result = file.seek(static_cast<i64>(range->start), SeekMode::SetPosition); result.is_error()) {
+                send_ipc_error(500, "Failed seeking file"sv);
+                return;
+            }
+            if (auto result = file.read_until_filled(slice.bytes()); result.is_error()) {
+                send_ipc_error(500, "Failed reading file range"sv);
+                return;
+            }
+        }
+        auto extra = ByteString::formatted("Accept-Ranges: bytes\r\nContent-Range: bytes {}-{}/{}\r\n", range->start, range->end, total_size);
+        send_raw_http_response(206, content_type, slice.bytes(), send_body, extra, slice_len);
+    }
+
     void handle_binary_fs_get(HTTP::HttpRequest const& request, StringView path_only, bool send_body)
     {
         auto header_token = find_header(request, "X-Ladybird-App-Token"sv);
@@ -1054,34 +1090,8 @@ private:
         }
 
         auto content_type = mime_type_for_path(resolved_path);
-        auto range_hdr = find_header(request, "Range"sv);
-        if (range_hdr.has_value()) {
-            auto range = parse_byte_range(*range_hdr, total_size);
-            if (!range.has_value()) {
-                auto extra = ByteString::formatted("Accept-Ranges: bytes\r\nContent-Range: bytes */{}\r\n", total_size);
-                send_raw_http_response(416, "text/plain; charset=utf-8"sv, "Range Not Satisfiable"sv.bytes(), send_body, extra);
-                return;
-            }
-            size_t slice_len = static_cast<size_t>(range->end - range->start + 1);
-            ByteBuffer slice;
-            if (send_body) {
-                auto buf = ByteBuffer::create_uninitialized(slice_len);
-                if (buf.is_error()) {
-                    send_ipc_error(500, "Out of memory reading range"sv);
-                    return;
-                }
-                slice = buf.release_value();
-                if (auto seek_res = file.seek(static_cast<i64>(range->start), SeekMode::SetPosition); seek_res.is_error()) {
-                    send_ipc_error(500, "Failed seeking file"sv);
-                    return;
-                }
-                if (auto read_res = file.read_until_filled(slice.bytes()); read_res.is_error()) {
-                    send_ipc_error(500, "Failed reading file range"sv);
-                    return;
-                }
-            }
-            auto extra = ByteString::formatted("Accept-Ranges: bytes\r\nContent-Range: bytes {}-{}/{}\r\n", range->start, range->end, total_size);
-            send_raw_http_response(206, content_type, slice.bytes(), send_body, extra, slice_len);
+        if (auto range_header = find_header(request, "Range"sv); range_header.has_value()) {
+            send_file_range(file, content_type, *range_header, total_size, send_body);
             return;
         }
 
@@ -1270,13 +1280,24 @@ private:
             send_ipc_error(404, "Unable to open asset"sv);
             return;
         }
-        auto data_or_error = file_or_error.value()->read_until_eof();
+        auto& file = *file_or_error.value();
+        auto content_type = mime_type_for_path(resolved_path);
+        if (auto range_header = find_header(request, "Range"sv); range_header.has_value()) {
+            auto stat = file.stat();
+            if (stat.is_error()) {
+                send_ipc_error(500, "Unable to stat asset"sv);
+                return;
+            }
+            send_file_range(file, content_type, *range_header, static_cast<u64>(stat.value().st_size), send_body);
+            return;
+        }
+        auto data_or_error = file.read_until_eof();
         if (data_or_error.is_error()) {
             send_ipc_error(500, "Unable to read asset"sv);
             return;
         }
 
-        send_raw_http_response(200, mime_type_for_path(resolved_path), data_or_error.value().bytes(), send_body);
+        send_raw_http_response(200, content_type, data_or_error.value().bytes(), send_body);
     }
 
     void handle_webhook_request(HTTP::HttpRequest const& request, StringView path_only)

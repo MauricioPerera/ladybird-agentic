@@ -135,6 +135,8 @@ def stage_package(
     crt_dir: Path,
     sign_cmd: str | None = None,
     sign_dlls: bool = False,
+    unkernel_archive: Path | None = None,
+    unkernel_desktop: Path | None = None,
 ) -> tuple[Path, Path]:
     """Copy runtime binaries, DLLs, Qt plugins, CRT redistributables, and resources into staging."""
     bin_src = build_dir / "bin"
@@ -168,7 +170,7 @@ def stage_package(
         shutil.copy2(src_exe, stage_bin / exe_name)
 
     # Copy runtime DLLs built/deployed in Build/release/bin.
-    dlls = sorted(bin_src.glob("*.dll"))
+    dlls = sorted(dll for dll in bin_src.glob("*.dll") if dll.name != "lagom-test.dll")
     if not dlls:
         raise RuntimeError(f"No DLLs found in {bin_src}")
     for dll in dlls:
@@ -190,6 +192,18 @@ def stage_package(
 
     # Copy runtime assets (share/Lagom).
     shutil.copytree(share_src, stage_share)
+    if unkernel_desktop is not None:
+        subprocess.run(
+            [sys.executable, str(source_dir / "Meta" / "Unkernel" / "stage_desktop.py"),
+             str(unkernel_desktop), str(stage_share / "ladybird" / "unkernel")],
+            check=True,
+        )
+    elif unkernel_archive is not None:
+        subprocess.run(
+            [sys.executable, str(source_dir / "Meta" / "Unkernel" / "stage.py"),
+             str(unkernel_archive), str(stage_share / "ladybird" / "unkernel")],
+            check=True,
+        )
 
     # Copy root license files, icon, and user README.
     for license_src, dest_name in [
@@ -273,6 +287,9 @@ def main() -> int:
     parser.add_argument("--crt-dir", type=Path, default=DEFAULT_CRT_DIR)
     parser.add_argument("--sign-cmd", default=None, help='Optional Authenticode command template with {file}, e.g. signtool sign /fd SHA256 "{file}"')
     parser.add_argument("--sign-dlls", action="store_true", help="Also sign staged DLLs when --sign-cmd is set")
+    unkernel = parser.add_mutually_exclusive_group()
+    unkernel.add_argument("--unkernel-desktop", type=Path, help="Bundle the static desktop from the upstream web/.output directory")
+    unkernel.add_argument("--unkernel-archive", type=Path, help="Bundle the pinned Unkernel npm archive and Mosaic")
     parser.add_argument("--skip-installer", action="store_true", help="Reserved flag; portable zip is built")
     args = parser.parse_args()
 
@@ -285,6 +302,8 @@ def main() -> int:
         crt_dir=args.crt_dir,
         sign_cmd=args.sign_cmd,
         sign_dlls=args.sign_dlls,
+        unkernel_archive=args.unkernel_archive,
+        unkernel_desktop=args.unkernel_desktop,
     )
     create_portable_zip(stage_dir=stage_dir, out_dir=args.out_dir, version=args.version)
     return 0

@@ -7,6 +7,7 @@
 #include <AK/LexicalPath.h>
 #include <AK/Time.h>
 #include <LibCore/Directory.h>
+#include <LibCore/SocketAddress.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/System.h>
 #include <LibDatabase/Database.h>
@@ -154,6 +155,11 @@ TEST_CASE(temporary_profiles_are_unique_and_removed)
         EXPECT_NE(first_root, second_root);
         EXPECT(FileSystem::is_directory(first.paths().config));
         EXPECT(FileSystem::is_directory(second.paths().data));
+#if defined(AK_OS_WINDOWS)
+        auto profile_root = LexicalPath::join("C:/Users/Local Browser User/AppData/Local/Temp"sv, LexicalPath::basename(first_root));
+        auto socket_path = profile_root.append("runtime"sv).append("Ladybird.socket"sv).string();
+        EXPECT(Core::SocketAddress::local(socket_path).to_sockaddr_un().has_value());
+#endif
     }
     EXPECT(!FileSystem::exists(first_root));
     EXPECT(!FileSystem::exists(second_root));

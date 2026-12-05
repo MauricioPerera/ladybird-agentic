@@ -917,6 +917,13 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
             m_browser_options.mcp_disable_webmcp = true;
         if (app_manifest->mcp.access == AppMCPAccess::WebMCPOnly)
             m_browser_options.mcp_webmcp_only = true;
+        if (temporary_profile && !app_manifest->is_remote() && app_manifest->id == "ladybird-unkernel"sv
+            && app_manifest->permissions.network == AppNetworkPolicy::Offline && app_manifest->mcp.enabled
+            && app_manifest->mcp.access == AppMCPAccess::WebMCPOnly) {
+            auto bundled_path = FileSystem::real_path(LexicalPath::join(s_ladybird_resource_root, "ladybird/unkernel"sv).string());
+            m_is_bundled_unkernel_desktop = !bundled_path.is_error() && bundled_path.value() == app_manifest->root_directory;
+            m_unkernel_desktop_control_enabled = m_is_bundled_unkernel_desktop && !mcp_disable_screenshots && !mcp_redact_screenshot_media;
+        }
         if (!app_manifest->is_remote() && m_browser_options.mcp_allowed_domains.is_empty()) {
             m_browser_options.mcp_allowed_domains.append("127.0.0.1"_string);
             for (auto const& domain : app_manifest->mcp.allowed_domains)
@@ -9745,6 +9752,130 @@ static Optional<String> validate_mcp_view_visible(Application const& app, u64 ta
     if (view->viewport_size().is_empty() || (view->has_traversable() && view->traversable().system_visibility_state() == Web::HTML::VisibilityState::Hidden))
         return MUST(String::formatted("Cannot {} while the browser window or tab is minimized or hidden; restore the window first", action_label));
     return {};
+}
+
+void Application::control_unkernel_desktop(StringView tool, JsonObject const& arguments, MCP::OnToolCallComplete complete)
+{
+    auto view = active_web_view();
+    if (!m_unkernel_desktop_control_enabled || !m_app_mode_server || !view.has_value()
+        || !view->has_traversable() || view->url().to_string() != m_app_mode_server->entry_url().to_string()) {
+        complete(mcp_error_result("Open the bundled Unkernel desktop before using its controls"sv));
+        return;
+    }
+    auto view_id = view->view_id();
+    if (auto error = validate_mcp_view_visible(*this, view_id, "control the Unkernel desktop"sv); error.has_value()) {
+        complete(mcp_error_result(*error));
+        return;
+    }
+    auto document_id = view->traversable().active_document().id();
+    auto viewport = view->viewport_size();
+    auto scale = view->device_pixel_ratio();
+    bool capture = tool == "get_guest_screen"sv;
+    JsonObject payload;
+    if (capture) {
+        if (!arguments.is_empty()) {
+            complete(mcp_error_result("get_guest_screen takes no arguments"sv));
+            return;
+        }
+    } else if (tool == "click_guest_screen"sv) {
+        auto x = arguments.get_i64("x"sv);
+        auto y = arguments.get_i64("y"sv);
+        if (arguments.size() != 2 || !x.has_value() || !y.has_value()
+            || *x < 0 || *y < 0 || *x >= viewport.width().value() || *y >= viewport.height().value()) {
+            complete(mcp_error_result("Click coordinates must be inside the guest screenshot"sv));
+            return;
+        }
+        JsonObject pointer_move;
+        pointer_move.set("type"sv, "pointerMove"sv);
+        pointer_move.set("origin"sv, "viewport"sv);
+        pointer_move.set("x"sv, static_cast<i64>(static_cast<double>(*x) / scale));
+        pointer_move.set("y"sv, static_cast<i64>(static_cast<double>(*y) / scale));
+        JsonArray actions;
+        actions.must_append(move(pointer_move));
+        for (auto type : { "pointerDown"sv, "pointerUp"sv }) {
+            JsonObject action;
+            action.set("type"sv, type);
+            action.set("button"sv, 0);
+            actions.must_append(move(action));
+        }
+        JsonObject pointer;
+        pointer.set("pointerType"sv, "mouse"sv);
+        payload = build_synchronized_actions_payload("pointer"sv, "unkernel-mouse"sv, move(pointer), move(actions), {});
+    } else {
+        JsonArray actions;
+        auto append_key = [&](String const& key) {
+            actions.must_append(make_key_action("keyDown"sv, key));
+            actions.must_append(make_key_action("keyUp"sv, key));
+        };
+        if (tool == "type_guest_text"sv) {
+            auto text = arguments.get_string("text"sv);
+            if (arguments.size() != 1 || !text.has_value() || text->is_empty() || text->bytes().size() > 256) {
+                complete(mcp_error_result("Provide 1 to 256 UTF-8 bytes of text"sv));
+                return;
+            }
+            for (auto cp : text->code_points()) {
+                // WebDriver reserves private-use code points for special keys, including modifiers.
+                if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || (cp >= 0xe000 && cp <= 0xf8ff)) {
+                    complete(mcp_error_result("Type plain text and send editing keys separately"sv));
+                    return;
+                }
+                append_key(encode_utf8_code_point(cp));
+            }
+        } else {
+            auto key = arguments.get_string("key"sv);
+            if (tool != "press_guest_key"sv || arguments.size() != 1 || !key.has_value()
+                || !key->is_one_of("Enter"sv, "Backspace"sv, "Delete"sv, "Tab"sv, "Escape"sv, "ArrowUp"sv, "ArrowDown"sv, "ArrowLeft"sv, "ArrowRight"sv, "Home"sv, "End"sv)) {
+                complete(mcp_error_result("Choose a single editing or navigation key"sv));
+                return;
+            }
+            auto parsed = parse_key_and_modifiers(*key, {});
+            if (parsed.is_error()) {
+                complete(mcp_error_result(parsed.release_error()));
+                return;
+            }
+            append_key(parsed.value().key);
+        }
+        payload = build_synchronized_actions_payload("key"sv, "unkernel-keys"sv, {}, move(actions), {});
+    }
+
+    JsonObject expected_document;
+    expected_document.set("namespace_id"sv, document_id.namespace_id);
+    expected_document.set("local_id"sv, document_id.local_id);
+    payload.set("expected_document_id"sv, move(expected_document));
+
+    if (!capture)
+        ensure_mcp_view_system_focus(*view);
+    enqueue_mcp_webdriver_command(view_id, capture ? "take_screenshot"_string : "perform_actions"_string, move(payload), {},
+        [this, view_id, document_id, viewport, scale, capture, complete = move(complete)](Web::WebDriver::Response response) {
+            auto current = active_web_view();
+            if (!current.has_value() || current->view_id() != view_id || !current->has_traversable()
+                || current->traversable().active_document().id() != document_id || current->url().to_string() != m_app_mode_server->entry_url().to_string()) {
+                complete(mcp_error_result("The Unkernel desktop changed during the request"sv));
+                return;
+            }
+            if (response.is_error()) {
+                complete(format_mcp_webdriver_error(response.error()));
+                return;
+            }
+            JsonObject result;
+            if (!capture) {
+                result.set("delivered"sv, true);
+                complete(mcp_ok_json(JsonValue { move(result) }));
+                return;
+            }
+            if (!response.value().is_string() || response.value().as_string().bytes().size() > 8 * MiB) {
+                complete(mcp_error_result("Could not return the guest screenshot as a PNG"sv));
+                return;
+            }
+            if (current->viewport_size() != viewport || current->device_pixel_ratio() != scale) {
+                complete(mcp_error_result("The guest desktop resized during capture. Capture it again."sv));
+                return;
+            }
+            result.set("width"sv, viewport.width().value());
+            result.set("height"sv, viewport.height().value());
+            result.set("untrusted_visual_content"sv, true);
+            complete({ .text = JsonValue { move(result) }.serialized(), .image_base64_png = response.value().as_string() });
+        });
 }
 
 static void perform_mcp_keyboard_text(Application& app, u64 tab_id, String text, bool clear_first, MCP::OnToolCallComplete on_complete)

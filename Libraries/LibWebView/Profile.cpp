@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Array.h>
+#include <AK/Base64.h>
 #include <AK/CharacterTypes.h>
 #include <AK/Hex.h>
 #include <AK/LexicalPath.h>
@@ -124,7 +126,10 @@ ErrorOr<Profile> Profile::create(ProfileSelection const& selection, ProfileRoots
     if (selection.temporary) {
         TRY(Core::Directory::create(roots.temporary, Core::Directory::CreateDirectories::Yes, 0700));
 
-        auto root = LexicalPath::join(roots.temporary, ByteString::formatted("ladybird-profile-{:016x}-{:016x}", get_random<u64>(), get_random<u64>())).string();
+        // Keep the profile path short enough for named IPC sockets under Windows TEMP.
+        auto nonce = get_random<Array<u8, 16>>();
+        auto suffix = TRY(encode_base64url(nonce.span(), AK::OmitPadding::Yes));
+        auto root = LexicalPath::join(roots.temporary, ByteString::formatted("lb-{}", suffix)).string();
         TRY(Core::Directory::create(root, Core::Directory::CreateDirectories::Yes, 0700));
         root = TRY(FileSystem::real_path(root));
 
