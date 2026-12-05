@@ -6326,15 +6326,16 @@ void Application::approve_mcp_egress_origin(URL::URL const& origin_url)
 struct Application::PendingMCPApproval final
     : public RefCounted<Application::PendingMCPApproval>
     , public Weakable<Application::PendingMCPApproval> {
-    PendingMCPApproval(Application* app_ptr, Optional<u64> v_id, String kind, String sum, Function<void(bool)> cb)
+    PendingMCPApproval(Application* app_ptr, Optional<u64> v_id, Optional<Web::HTML::CrossProcessId> document_id, String kind, String sum, Function<void(bool)> cb)
         : app(app_ptr)
         , view_id(v_id)
+        , document_id(document_id)
         , action_kind(move(kind))
         , summary(move(sum))
         , callback(move(cb))
     {
     }
-    void finish(bool approved)
+    void finish(bool approved, bool dismiss_prompt = false)
     {
         if (completed)
             return;
@@ -6343,6 +6344,9 @@ struct Application::PendingMCPApproval final
             timer->stop();
             timer.clear();
         }
+        auto dismiss = move(dismiss_dialog);
+        if (dismiss_prompt && dismiss)
+            dismiss();
         if (app && Application::is_initialized() && &Application::the() == app) {
             app->m_pending_mcp_approvals.remove_all_matching([this](auto const& weak) {
                 auto strong = weak.strong_ref();
@@ -6355,20 +6359,30 @@ struct Application::PendingMCPApproval final
     }
     Application* app { nullptr };
     Optional<u64> view_id;
+    Optional<Web::HTML::CrossProcessId> document_id;
     String action_kind;
     String summary;
     Function<void(bool)> callback;
+    Function<void()> dismiss_dialog;
     RefPtr<Core::Timer> timer;
     bool completed { false };
 };
 
-void Application::cancel_mcp_approvals_for_view(u64 view_id)
+void Application::cancel_mcp_approvals_for_view(u64 view_id, Optional<Web::HTML::CrossProcessId> active_document_id)
 {
     auto snapshot = m_pending_mcp_approvals;
     for (auto const& weak : snapshot) {
-        if (auto strong = weak.strong_ref(); strong && strong->view_id == view_id)
-            strong->finish(false);
+        auto strong = weak.strong_ref();
+        if (!strong || strong->view_id != view_id)
+            continue;
+        if (!active_document_id.has_value() || (strong->document_id.has_value() && strong->document_id != active_document_id))
+            strong->finish(false, true);
     }
+}
+
+void Application::did_change_mcp_document(u64 view_id, Web::HTML::CrossProcessId active_document_id)
+{
+    cancel_mcp_approvals_for_view(view_id, active_document_id);
 }
 
 void Application::cancel_all_mcp_approvals()
@@ -6377,11 +6391,11 @@ void Application::cancel_all_mcp_approvals()
     m_pending_mcp_approvals.clear();
     for (auto const& weak : snapshot) {
         if (auto strong = weak.strong_ref())
-            strong->finish(false);
+            strong->finish(false, true);
     }
 }
 
-void Application::request_mcp_approval_on_view(Optional<ViewImplementation&> view, Optional<u64> tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback)
+void Application::request_mcp_approval_on_view(Optional<ViewImplementation&> view, Optional<u64> tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback, Optional<Web::HTML::CrossProcessId> document_id)
 {
     ++m_mcp_audit_stats.approvals_requested;
     notify_mcp_audit_observers();
@@ -6393,16 +6407,18 @@ void Application::request_mcp_approval_on_view(Optional<ViewImplementation&> vie
     }
 
     auto resolved_view_id = tab_id.value_or(view->view_id());
-    auto pending = adopt_ref(*new PendingMCPApproval(this, resolved_view_id, action_kind, summary, move(callback)));
+    auto pending = adopt_ref(*new PendingMCPApproval(this, resolved_view_id, document_id, action_kind, summary, move(callback)));
     m_pending_mcp_approvals.remove_all_matching([](auto const& weak) { return weak.is_null(); });
     m_pending_mcp_approvals.append(pending->make_weak_ptr<PendingMCPApproval>());
     pending->timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(60), [pending] {
-        pending->finish(false);
+        pending->finish(false, true);
     });
     pending->timer->start();
-    view->on_request_mcp_action_approval(move(action_kind), move(summary), move(details), [pending](bool approved) {
+    auto dismiss_dialog = view->on_request_mcp_action_approval(move(action_kind), move(summary), move(details), [pending](bool approved) {
         pending->finish(approved);
     });
+    if (!pending->completed)
+        pending->dismiss_dialog = move(dismiss_dialog);
 }
 
 Optional<MCPAccessMode> Application::effective_container_mcp_policy(StringView container_id) const
@@ -6626,7 +6642,7 @@ void Application::traverse_mcp_history(u64 tab_id, int delta, String action_desc
     });
 }
 
-void Application::request_mcp_user_approval(u64 tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback)
+void Application::request_mcp_user_approval(u64 tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback, Optional<Web::HTML::CrossProcessId> document_id)
 {
     if (m_mcp_paused) {
         callback(false);
@@ -6637,7 +6653,7 @@ void Application::request_mcp_user_approval(u64 tab_id, String action_kind, Stri
         callback(true);
         return;
     }
-    request_mcp_approval_on_view(find_allowed_mcp_view(tab_id), tab_id, move(action_kind), move(summary), move(details), move(callback));
+    request_mcp_approval_on_view(find_allowed_mcp_view(tab_id), tab_id, move(action_kind), move(summary), move(details), move(callback), document_id);
 }
 
 void Application::request_mcp_user_approval_any_view(String action_kind, String summary, String details, Function<void(bool approved)> callback)
@@ -6823,9 +6839,24 @@ void Application::fail_all_mcp_requests(StringView message)
     stop_mcp_artifact_preview_server();
 }
 
-void Application::enqueue_mcp_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files)
+void Application::enqueue_mcp_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files, Optional<MCPUploadAuthorization> upload_authorization)
 {
-    enqueue_automation_webdriver_command(view_id, move(name), move(payload), move(arguments), true, move(on_complete), move(approved_files));
+    enqueue_automation_webdriver_command(view_id, move(name), move(payload), move(arguments), true, move(on_complete), move(approved_files), {}, {}, {}, {}, {}, move(upload_authorization));
+}
+
+Optional<String> Application::mcp_upload_authorization_error(u64 view_id, MCPUploadAuthorization const& authorization) const
+{
+    auto view = find_allowed_mcp_view(view_id);
+    if (!view.has_value())
+        return String::from_utf8_without_validation(mcp_denied_message.bytes());
+    if (view->container_id() != authorization.container)
+        return "Tab container changed after file upload approval"_string;
+
+    if (!view->has_traversable() || view->traversable().active_document().id() != authorization.document_id)
+        return "Tab document changed after file upload approval"_string;
+    if (!authorization.origin.is_same_origin(view->traversable().active_document().origin()))
+        return "Tab origin changed after file upload approval"_string;
+    return {};
 }
 
 Optional<String> Application::app_service_automation_authorization_error(StringView service_id, AppServiceAutomationCapability capability, u64 view_id, Optional<Web::HTML::CrossProcessId> expected_document_id, StringView expected_origin, StringView expected_container, Optional<URL::URL> const& target_url)
@@ -6876,14 +6907,19 @@ Optional<String> Application::app_service_automation_authorization_error(StringV
     return {};
 }
 
-void Application::enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files, Optional<String> app_service_id, Optional<Web::HTML::CrossProcessId> expected_document_id, Optional<String> expected_origin, Optional<String> expected_container, Optional<AppServiceAutomationCapability> app_service_capability)
+void Application::enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files, Optional<String> app_service_id, Optional<Web::HTML::CrossProcessId> expected_document_id, Optional<String> expected_origin, Optional<String> expected_container, Optional<AppServiceAutomationCapability> app_service_capability, Optional<MCPUploadAuthorization> upload_authorization)
 {
     if (!find_automation_view(view_id, require_mcp_permission).has_value()) {
         on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, String::from_utf8_without_validation(mcp_denied_message.bytes())));
         return;
     }
 
+    Optional<Web::HTML::CrossProcessId> payload_expected_document_id;
     if (app_service_id.has_value()) {
+        if (upload_authorization.has_value()) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Conflicting automation document authorizations"sv));
+            return;
+        }
         if (!expected_document_id.has_value() || !expected_origin.has_value() || !expected_container.has_value() || !app_service_capability.has_value()) {
             on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Incomplete App Mode service authorization"sv));
             return;
@@ -6892,18 +6928,30 @@ void Application::enqueue_automation_webdriver_command(u64 view_id, String name,
             on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error));
             return;
         }
-
-        JsonObject document_id;
-        document_id.set("namespace_id"sv, expected_document_id->namespace_id);
-        document_id.set("local_id"sv, expected_document_id->local_id);
-        if (!payload.is_object())
-            payload = JsonObject {};
-        payload.as_object().set("expected_document_id"sv, move(document_id));
+        payload_expected_document_id = expected_document_id;
     } else if (expected_document_id.has_value() || expected_origin.has_value() || expected_container.has_value() || app_service_capability.has_value()) {
         on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "App Mode service authorization is missing a service ID"sv));
         return;
     }
-
+    if (upload_authorization.has_value()) {
+        if (!require_mcp_permission) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "File upload authorization requires MCP permission"sv));
+            return;
+        }
+        if (auto error = mcp_upload_authorization_error(view_id, *upload_authorization); error.has_value()) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error));
+            return;
+        }
+        payload_expected_document_id = upload_authorization->document_id;
+    }
+    if (payload_expected_document_id.has_value()) {
+        JsonObject document_id;
+        document_id.set("namespace_id"sv, payload_expected_document_id->namespace_id);
+        document_id.set("local_id"sv, payload_expected_document_id->local_id);
+        if (!payload.is_object())
+            payload = JsonObject {};
+        payload.as_object().set("expected_document_id"sv, move(document_id));
+    }
     auto& queue = m_mcp_content_queues.ensure(view_id, [] { return make<MCPViewQueue>(); });
     queue->queued.append({
         .name = move(name),
@@ -6917,6 +6965,7 @@ void Application::enqueue_automation_webdriver_command(u64 view_id, String name,
         .expected_origin = move(expected_origin),
         .expected_container = move(expected_container),
         .app_service_capability = app_service_capability,
+        .upload_authorization = move(upload_authorization),
     });
     if (!queue->in_flight_command_id.has_value())
         dispatch_next_mcp_content_command(view_id);
@@ -6943,6 +6992,13 @@ void Application::dispatch_next_mcp_content_command(u64 view_id)
             VERIFY(command.expected_container.has_value());
             VERIFY(command.app_service_capability.has_value());
             if (auto error = app_service_automation_authorization_error(*command.app_service_id, *command.app_service_capability, view_id, *command.expected_document_id, *command.expected_origin, *command.expected_container); error.has_value()) {
+                if (command.on_complete)
+                    command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error));
+                continue;
+            }
+        }
+        if (command.upload_authorization.has_value()) {
+            if (auto error = mcp_upload_authorization_error(view_id, *command.upload_authorization); error.has_value()) {
                 if (command.on_complete)
                     command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error));
                 continue;
@@ -6977,7 +7033,7 @@ void Application::dispatch_next_mcp_content_command(u64 view_id)
         });
         queue.in_flight_timer->start();
 
-        view->run_webdriver_content_command(command_id, Web::WebDriver::SessionBrowsingContext::CurrentTopLevel, command.name, move(command.payload), move(command.arguments), Optional<Vector<NonnullRefPtr<MCPUploadFile>>> { move(command.approved_files) });
+        view->run_webdriver_content_command(command_id, Web::WebDriver::SessionBrowsingContext::CurrentTopLevel, command.name, move(command.payload), move(command.arguments), Optional<Vector<NonnullRefPtr<MCPUploadFile>>> { move(command.approved_files) }, move(command.upload_authorization));
     }
 }
 
@@ -11571,31 +11627,37 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
 
     auto joined_paths = MUST(joined.to_string());
     auto file_count = file_paths.size();
-    auto expected_origin = view->url().origin().is_opaque() ? String {} : view->url().origin().serialize();
-    auto summary = MUST(String::formatted("Upload {} file(s) to {}", file_count, expected_origin));
+    if (!view->has_traversable()) {
+        on_complete(mcp_error_result("Tab document is unavailable for file upload"sv));
+        return;
+    }
+    auto const& document = view->traversable().active_document();
+    auto document_id = document.id();
+    MCPUploadAuthorization upload_authorization {
+        .document_id = document_id,
+        .origin = document.origin(),
+        .container = view->container_id(),
+    };
+    auto visible_origin = upload_authorization.origin.is_opaque() ? "a document with an opaque origin"_string : upload_authorization.origin.serialize();
+    auto summary = MUST(String::formatted("Upload {} file(s) to {}", file_count, visible_origin));
     auto details = joined_paths;
 
-    request_mcp_user_approval(tab_id, "upload_file"_string, move(summary), move(details), [this, tab_id, expected_origin = move(expected_origin), ref = move(ref), selector = move(selector), element_id = move(element_id), joined_paths = move(joined_paths), file_count, paths_array = move(paths_array), approved_files = move(approved_files), on_complete = move(on_complete)](bool approved) mutable {
+    auto on_approval = [this, tab_id, upload_authorization = move(upload_authorization), ref = move(ref), selector = move(selector), element_id = move(element_id), joined_paths = move(joined_paths), file_count, paths_array = move(paths_array), approved_files = move(approved_files), on_complete = move(on_complete)](bool approved) mutable {
         if (!approved) {
-            on_complete(mcp_error_result("File upload rejected by user (or no interactive approval UI available)"sv));
+            approved_files.clear();
+            on_complete(mcp_error_result("File upload approval was denied, canceled, or unavailable"sv));
             return;
         }
         if (auto err = check_mcp_mutation_allowed(tab_id, "upload file"sv); err.has_value()) {
             on_complete(mcp_error_result(*err));
             return;
         }
-        auto cur_view = find_allowed_mcp_view(tab_id);
-        if (!cur_view.has_value()) {
-            on_complete(mcp_error_result(mcp_denied_message));
-            return;
-        }
-        auto cur_origin = cur_view->url().origin().is_opaque() ? String {} : cur_view->url().origin().serialize();
-        if (cur_origin != expected_origin) {
-            on_complete(mcp_error_result("Tab origin changed during file upload approval prompt (aborting for safety)"sv));
+        if (auto error = mcp_upload_authorization_error(tab_id, upload_authorization); error.has_value()) {
+            on_complete(mcp_error_result(*error));
             return;
         }
 
-        auto send_files = [this, tab_id, joined_paths = move(joined_paths), file_count, paths_array = move(paths_array), approved_files = move(approved_files)](String resolved_element_id, MCP::OnToolCallComplete cb) mutable {
+        auto send_files = [this, tab_id, upload_authorization, joined_paths = move(joined_paths), file_count, paths_array = move(paths_array), approved_files = move(approved_files)](String resolved_element_id, MCP::OnToolCallComplete cb) mutable {
             JsonObject payload;
             payload.set("text"sv, move(joined_paths));
             Vector<String> args;
@@ -11612,12 +11674,12 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
                 result.set("file_count"sv, static_cast<u64>(file_count));
                 result.set("paths"sv, move(paths_array));
                 cb(mcp_ok_json(JsonValue { move(result) }));
-            }, move(approved_files));
+            }, move(approved_files), upload_authorization);
         };
 
         if (element_id.has_value() && !element_id->is_empty()) {
             auto eid = *element_id;
-            enqueue_mcp_webdriver_command(tab_id, "get_element_tag_name"_string, JsonValue {}, { eid }, [this, tab_id, eid, send_files = move(send_files), on_complete = move(on_complete)](Web::WebDriver::Response tag_resp) mutable {
+            enqueue_mcp_webdriver_command(tab_id, "get_element_tag_name"_string, JsonValue {}, { eid }, [this, tab_id, eid, upload_authorization, send_files = move(send_files), on_complete = move(on_complete)](Web::WebDriver::Response tag_resp) mutable {
                 if (tag_resp.is_error()) {
                     on_complete(format_mcp_webdriver_error(tag_resp.error()));
                     return;
@@ -11638,8 +11700,8 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
                         return;
                     }
                     send_files(move(eid), move(on_complete));
-                });
-            });
+                }, {}, upload_authorization);
+            }, {}, upload_authorization);
             return;
         }
 
@@ -11717,8 +11779,9 @@ return el;
                 return;
             }
             send_files(*uuid, move(on_complete));
-        });
-    });
+        }, {}, upload_authorization);
+    };
+    request_mcp_user_approval(tab_id, "upload_file"_string, move(summary), move(details), move(on_approval), document_id);
 }
 
 void Application::list_upload_files(MCP::OnToolCallComplete on_complete)
