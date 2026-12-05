@@ -116,6 +116,10 @@ if (LADYBIRD_ENABLE_UPDATE_CHECK)
     list(APPEND TEST_SOURCES TestUpdateCheck.cpp)
 endif()
 
+if (WIN32)
+    list(APPEND TEST_SOURCES TestOpenLocalFileForRendererWindows.cpp)
+endif()
+
 if (APPLE OR LINUX)
     list(APPEND TEST_SOURCES
         TestCrashReport.cpp

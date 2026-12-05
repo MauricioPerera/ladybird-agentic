@@ -27,6 +27,8 @@ WEBVIEW_API ErrorOr<Web::HTML::SelectedFile> create_selected_file(ByteString con
 struct OpenedLocalFile {
     IPC::File file;
     ByteString canonical_path;
+    Optional<LocalFileRoot> exact_file_root {};
+    bool canonical_path_is_handle_derived { true };
 };
 
 class WEBVIEW_API MCPUploadFile final : public RefCounted<MCPUploadFile> {

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Array.h>
 #include <AK/HashMap.h>
 #include <AK/HashTable.h>
 #include <AK/QuickSort.h>
@@ -56,6 +57,7 @@ static u64 decode_cross_process_id_component(i64 stored_component)
 }
 
 static constexpr size_t NONCE_COLUMN_BYTES = sizeof(URL::Origin::OpaqueData::Nonce);
+static constexpr size_t LOCAL_FILE_ROOT_FILE_ID_BYTES = 16;
 
 static Optional<ReadonlyBytes> nonce_column(Optional<URL::Origin::OpaqueData::Nonce> const& nonce)
 {
@@ -561,6 +563,8 @@ static ErrorOr<void> validate_entry_within_column_caps(Web::HTML::SessionHistory
     TRY(validate_text_column_within_cap(encode_referrer(document_state.request_referrer).url, totals));
     TRY(validate_text_column_within_cap(encode_resource(document_state.resource).string, totals));
     TRY(validate_text_column_within_cap(stored_local_file_root_path(local_file_roots, document_state.id), totals));
+    if (auto root = local_file_roots.get(document_state.id); root.has_value() && root->file_identity.has_value())
+        TRY(add_snapshot_bytes(totals, LOCAL_FILE_ROOT_FILE_ID_BYTES));
 
     if (auto const* container = document_state.history_policy_container.get_pointer<Web::HTML::SerializedPolicyContainer>()) {
         TRY(validate_text_column_within_cap(container->embedder_policy.reporting_endpoint, totals));
@@ -606,7 +610,8 @@ ErrorOr<SessionHistorySnapshotStatements> prepare_session_history_snapshot_state
                 initiator_origin_host, initiator_origin_port, initiator_origin_domain,
                 referrer_kind, referrer_url, referrer_policy, resource_kind, resource_string,
                 about_base_url, navigable_target_name, ever_populated, reload_pending, user_agent_initiated,
-                local_file_root_path, local_file_root_scope)
+                local_file_root_path, local_file_root_scope,
+                local_file_root_volume_serial, local_file_root_file_id)
             VALUES (
                 :history_id, :entry_ordinal, :step, :url, :document_state_namespace_id, :document_state_local_id,
                 :classic_state, :navigation_state,
@@ -618,7 +623,8 @@ ErrorOr<SessionHistorySnapshotStatements> prepare_session_history_snapshot_state
                 :initiator_origin_host, :initiator_origin_port, :initiator_origin_domain,
                 :referrer_kind, :referrer_url, :referrer_policy, :resource_kind, :resource_string,
                 :about_base_url, :navigable_target_name, :ever_populated, :reload_pending, :user_agent_initiated,
-                :local_file_root_path, :local_file_root_scope);
+                :local_file_root_path, :local_file_root_scope,
+                :local_file_root_volume_serial, :local_file_root_file_id);
         )#"sv)),
         .insert_used_step = TRY(database.prepare_statement(
             "INSERT INTO SessionUsedSteps (tab_id, step_ordinal, step) VALUES (:tab_id, :step_ordinal, :step);"sv)),
@@ -671,7 +677,8 @@ ErrorOr<SessionHistorySnapshotStatements> prepare_session_history_snapshot_state
                 initiator_origin_host, initiator_origin_port, initiator_origin_domain,
                 referrer_kind, referrer_url, referrer_policy, resource_kind, resource_string,
                 about_base_url, navigable_target_name, ever_populated, reload_pending, user_agent_initiated,
-                local_file_root_path, local_file_root_scope
+                local_file_root_path, local_file_root_scope,
+                local_file_root_volume_serial, local_file_root_file_id
             FROM SessionEntries
             INNER JOIN SessionHistories ON SessionEntries.history_id = SessionHistories.id
             WHERE SessionHistories.tab_id = :tab_id;
@@ -877,9 +884,18 @@ static ErrorOr<void> store_history_entries(Database::Database& database, Session
         auto resource = encode_resource(document_state.resource);
         auto about_base_url = document_state.about_base_url.map([](auto const& url) { return url.serialize(); });
         auto local_file_root_path = stored_local_file_root_path(local_file_roots, document_state.id);
+        auto local_file_root = local_file_roots.get(document_state.id);
         Optional<i64> local_file_root_scope;
-        if (local_file_root_path.has_value())
-            local_file_root_scope = to_underlying(local_file_roots.get(document_state.id)->scope);
+        Optional<i64> local_file_root_volume_serial;
+        Optional<ReadonlyBytes> local_file_root_file_id;
+        if (local_file_root_path.has_value()) {
+            VERIFY(local_file_root.has_value());
+            local_file_root_scope = to_underlying(local_file_root->scope);
+            if (local_file_root->file_identity.has_value()) {
+                local_file_root_volume_serial = bit_cast<i64>(local_file_root->file_identity->volume_serial_number);
+                local_file_root_file_id = local_file_root->file_identity->file_id.span();
+            }
+        }
 
         TRY(database.try_execute_bound_statement(statements.insert_entry, [&](auto& bind) -> ErrorOr<void> {
             TRY(bind("history_id"sv, history_id));
@@ -922,6 +938,8 @@ static ErrorOr<void> store_history_entries(Database::Database& database, Session
             TRY(bind("user_agent_initiated"sv, document_state.user_agent_initiated == Web::HTML::UserAgentInitiated::Yes));
             TRY(bind("local_file_root_path"sv, local_file_root_path));
             TRY(bind("local_file_root_scope"sv, local_file_root_scope));
+            TRY(bind("local_file_root_volume_serial"sv, local_file_root_volume_serial));
+            TRY(bind("local_file_root_file_id"sv, local_file_root_file_id));
             return {};
         }));
         ++entry_ordinal;
@@ -1496,10 +1514,27 @@ ErrorOr<WebView::SessionHistorySnapshot> load_session_history_snapshot(Database:
             row.user_agent_initiated = TRY(result_row.read_bool("user_agent_initiated"sv));
             auto local_file_root_path = TRY(read_optional_snapshot_text(result_row, "local_file_root_path"sv, totals));
             auto local_file_root_scope = TRY(result_row.read_optional_integer<u8>("local_file_root_scope"sv));
+            auto local_file_root_volume_serial = TRY(result_row.read_optional_integer<i64>("local_file_root_volume_serial"sv));
+            auto local_file_root_file_id = TRY(result_row.read_optional_blob("local_file_root_file_id"sv, LOCAL_FILE_ROOT_FILE_ID_BYTES));
+            if (local_file_root_file_id.has_value())
+                TRY(add_snapshot_bytes(totals, local_file_root_file_id->size()));
+            if (local_file_root_volume_serial.has_value() != local_file_root_file_id.has_value())
+                return Error::from_string_literal("Session history entry has an incomplete local file root identity");
+            if (local_file_root_file_id.has_value() && local_file_root_file_id->size() != LOCAL_FILE_ROOT_FILE_ID_BYTES)
+                return Error::from_string_literal("Session history entry has an invalid local file root identity");
             if (local_file_root_path.has_value() && local_file_root_scope.has_value()) {
                 if (*local_file_root_scope > to_underlying(WebView::LocalFileRoot::Scope::File))
                     return Error::from_string_literal("Session history entry has an unknown local file root scope");
-                row.local_file_root = WebView::LocalFileRoot { local_file_root_path->to_byte_string(), static_cast<WebView::LocalFileRoot::Scope>(*local_file_root_scope) };
+                Optional<WebView::LocalFileRoot::FileIdentity> identity;
+                if (local_file_root_file_id.has_value()) {
+                    identity = WebView::LocalFileRoot::FileIdentity {
+                        bit_cast<u64>(*local_file_root_volume_serial),
+                        Array<u8, LOCAL_FILE_ROOT_FILE_ID_BYTES>::from_span(local_file_root_file_id->bytes()),
+                    };
+                }
+                row.local_file_root = WebView::LocalFileRoot { local_file_root_path->to_byte_string(), static_cast<WebView::LocalFileRoot::Scope>(*local_file_root_scope), move(identity) };
+            } else if (local_file_root_volume_serial.has_value()) {
+                return Error::from_string_literal("Session history entry has an identity without a local file root");
             }
             return row;
         }));

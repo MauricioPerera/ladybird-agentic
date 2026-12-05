@@ -5,9 +5,16 @@
  */
 
 #include <AK/IPv4Address.h>
+#include <AK/MemoryStream.h>
+#include <AK/Queue.h>
+#include <Hub/HubClientEndpoint.h>
+#include <LibIPC/Decoder.h>
+#include <LibIPC/Encoder.h>
+#include <LibTest/TemporaryDirectory.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Origin.h>
 #include <LibURL/Parser.h>
+#include <LibWebView/Utilities.h>
 #include <UI/Qt/SessionHistorySnapshotStorage.h>
 #include <UI/Qt/SessionStore.h>
 
@@ -20,6 +27,13 @@ static URL::Origin::OpaqueData::Nonce sequential_nonce()
     for (size_t i = 0; i < nonce.size(); ++i)
         nonce[i] = static_cast<u8>(i + 1);
     return nonce;
+}
+
+static WebView::LocalFileRoot::FileIdentity test_file_identity(u64 volume_serial_number, u8 first_file_id_byte)
+{
+    WebView::LocalFileRoot::FileIdentity identity { .volume_serial_number = volume_serial_number };
+    identity.file_id[0] = first_file_id_byte;
+    return identity;
 }
 
 static void expect_origin_round_trips(Optional<URL::Origin> const& origin)
@@ -344,6 +358,8 @@ static void insert_minimal_entry(Database::Database& database, SessionHistorySna
     Optional<String> const absent_text;
     Optional<i32> const absent_scroll;
     Optional<u16> const absent_port;
+    Optional<i64> const absent_integer;
+    Optional<ReadonlyBytes> const absent_blob;
 
     database.execute_statement(statements.insert_entry, {},
         history_id, entry_ordinal, static_cast<i64>(0), MUST(String::from_utf8("https://x.example/"sv)), static_cast<i64>(1), document_state_id,
@@ -354,7 +370,7 @@ static void insert_minimal_entry(Database::Database& database, SessionHistorySna
         static_cast<i64>(0), absent_text, absent_text, absent_text, absent_port, absent_text,
         static_cast<i64>(0), absent_text, static_cast<i64>(0),
         static_cast<i64>(0), absent_text,
-        absent_text, String {}, ever_populated, false, false, absent_text, Optional<i64> {});
+        absent_text, String {}, ever_populated, false, false, absent_text, absent_integer, absent_integer, absent_blob);
 }
 
 static i32 count_tab_rows(Database::Database& database, StringView table, i64 tab_id)
@@ -545,6 +561,21 @@ TEST_CASE(snapshot_round_trips_flat_entries)
     EXPECT_EQ(loaded.entries[1].document_state.initiator_origin->domain()->serialize(), "b.example"_string);
 }
 
+static ErrorOr<SessionHistorySnapshot> round_trip_hub_snapshot(SessionHistorySnapshot const& snapshot)
+{
+    IPC::MessageBuffer buffer;
+    IPC::Encoder encoder { buffer };
+    TRY(encoder.encode(snapshot));
+
+    auto data = buffer.take_data();
+    FixedMemoryStream stream { data.span() };
+    Queue<IPC::Attachment> attachments;
+    for (auto& attachment : buffer.take_attachments())
+        attachments.enqueue(move(attachment));
+    IPC::Decoder decoder { stream, attachments };
+    return decoder.decode<SessionHistorySnapshot>();
+}
+
 // The roots of the local file content the browser populated for document states survive a round trip, with their
 // scopes, including in nested histories, and a document state that several entries share is named once.
 TEST_CASE(snapshot_round_trip_preserves_the_local_file_roots_of_document_states)
@@ -567,14 +598,59 @@ TEST_CASE(snapshot_round_trip_preserves_the_local_file_roots_of_document_states)
     snapshot.used_steps = { 0, 1, 2 };
     snapshot.current_used_step_index = 2;
     snapshot.local_file_roots_of_document_states = {
-        { snapshot.entries[0].document_state.id, { "/tmp"sv, WebView::LocalFileRoot::Scope::Directory } },
-        { snapshot.entries[0].document_state.nested_histories[0].entries[0].document_state.id, { "/tmp/child.html"sv, WebView::LocalFileRoot::Scope::File } },
+        { snapshot.entries[0].document_state.id, { "/tmp"sv, WebView::LocalFileRoot::Scope::Directory, test_file_identity(0x1234, 0x56) } },
+        { snapshot.entries[0].document_state.nested_histories[0].entries[0].document_state.id, { "/tmp/child.html"sv, WebView::LocalFileRoot::Scope::File, test_file_identity(0x789a, 0xbc) } },
     };
 
     TRY_OR_FAIL(store_session_history_snapshot(*database, statements, 43, snapshot));
 
     auto loaded = TRY_OR_FAIL(load_session_history_snapshot(*database, statements, 43, 2));
     EXPECT(loaded.local_file_roots_of_document_states == snapshot.local_file_roots_of_document_states);
+}
+
+TEST_CASE(snapshot_preserves_local_file_root_identities_between_hub_and_qt)
+{
+    auto database = make_database();
+    auto statements = prepare_snapshot_tables(*database);
+    insert_tab_row(*database, 43);
+
+    SessionHistorySnapshot snapshot;
+    snapshot.entries.append(make_entry(0, "file:///tmp/parent.html"sv, 1, 0x11, 0x22, "keyA"sv, "idA"sv, {}));
+    snapshot.entries.append(make_entry(1, "file:///tmp/second.html"sv, 2, 0x55, 0x66, "keyB"sv, "idB"sv, {}));
+    snapshot.used_steps = { 0, 1 };
+    snapshot.current_used_step_index = 1;
+    snapshot.local_file_roots_of_document_states = {
+        { snapshot.entries[0].document_state.id, { "/tmp"sv, LocalFileRoot::Scope::Directory, test_file_identity(0x1234, 0x56) } },
+        { snapshot.entries[1].document_state.id, { "/tmp/second.html"sv, LocalFileRoot::Scope::File, test_file_identity(0x789a, 0xbc) } },
+    };
+#if defined(AK_OS_WINDOWS)
+    Test::TemporaryDirectory directory { "QtSessionLocalFileRoot"sv };
+    auto const& path = directory.path().string();
+    snapshot.local_file_roots_of_document_states.first().root = TRY_OR_FAIL(LocalFileRoot::create_bound(path, LocalFileRoot::Scope::Directory));
+#endif
+
+    auto received_by_ui = TRY_OR_FAIL(round_trip_hub_snapshot(snapshot));
+    EXPECT(received_by_ui.local_file_roots_of_document_states == snapshot.local_file_roots_of_document_states);
+    TRY_OR_FAIL(store_session_history_snapshot(*database, statements, 43, received_by_ui));
+
+    auto loaded = TRY_OR_FAIL(load_session_history_snapshot(*database, statements, 43, 1));
+    auto received_by_hub = TRY_OR_FAIL(round_trip_hub_snapshot(loaded));
+    EXPECT(received_by_hub.local_file_roots_of_document_states == snapshot.local_file_roots_of_document_states);
+#if defined(AK_OS_WINDOWS)
+    LocalFileGrantPolicy policy { path, {}, path };
+    auto restored_entry = received_by_hub.local_file_roots_of_document_states.first_matching([&](auto const& entry) {
+        return entry.document_state_id == snapshot.entries[0].document_state.id;
+    });
+    EXPECT(restored_entry.has_value());
+    if (!restored_entry.has_value())
+        return;
+    auto restored = policy.restore(restored_entry->root);
+    EXPECT(restored.has_value());
+    if (restored.has_value()) {
+        Vector<LocalFileRoot> roots { restored.release_value() };
+        TRY_OR_FAIL(open_local_file_for_renderer(path, roots));
+    }
+#endif
 }
 
 // A database from before local file roots marked the entries that held local file content, and those come back with no
@@ -596,6 +672,8 @@ TEST_CASE(snapshot_entries_that_held_local_file_content_load_without_a_root)
     // Take the database back to the schema before local file roots, with the entry marked as holding local file content.
     TRY_OR_FAIL(database->execute_raw(R"#(
         ALTER TABLE SessionTabs DROP COLUMN container_id;
+        ALTER TABLE SessionEntries DROP COLUMN local_file_root_file_id;
+        ALTER TABLE SessionEntries DROP COLUMN local_file_root_volume_serial;
         ALTER TABLE SessionEntries DROP COLUMN local_file_root_scope;
         ALTER TABLE SessionEntries DROP COLUMN local_file_root_path;
         ALTER TABLE SessionEntries ADD COLUMN held_local_file_content INTEGER NOT NULL DEFAULT 0;
@@ -604,7 +682,7 @@ TEST_CASE(snapshot_entries_that_held_local_file_content_load_without_a_root)
     )#"sv));
 
     auto migrated_statements = prepare_snapshot_tables(*database);
-    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 13u });
+    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 14u });
 
     auto loaded = TRY_OR_FAIL(load_session_history_snapshot(*database, migrated_statements, 44, 0));
     EXPECT_EQ(loaded.entries.size(), 1uz);
@@ -632,6 +710,8 @@ TEST_CASE(snapshot_entries_saved_before_the_user_agent_initiated_column_load_as_
     // Take the database back to the baseline schema, keeping the entry's row.
     TRY_OR_FAIL(database->execute_raw(R"#(
         ALTER TABLE SessionTabs DROP COLUMN container_id;
+        ALTER TABLE SessionEntries DROP COLUMN local_file_root_file_id;
+        ALTER TABLE SessionEntries DROP COLUMN local_file_root_volume_serial;
         ALTER TABLE SessionEntries DROP COLUMN local_file_root_scope;
         ALTER TABLE SessionEntries DROP COLUMN local_file_root_path;
         DROP TABLE SessionUpgradeInsecureNavigations;
@@ -654,7 +734,7 @@ TEST_CASE(snapshot_entries_saved_before_the_user_agent_initiated_column_load_as_
     )#"sv));
 
     auto migrated_statements = prepare_snapshot_tables(*database);
-    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 13u });
+    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 14u });
 
     auto loaded = TRY_OR_FAIL(load_session_history_snapshot(*database, migrated_statements, 42, 0));
     EXPECT_EQ(loaded.entries.size(), 1uz);
@@ -684,6 +764,8 @@ TEST_CASE(snapshot_policy_containers_saved_before_the_insecure_requests_policy_l
     // Take the database back to the schema before the insecure requests policy, keeping the container's row.
     TRY_OR_FAIL(database->execute_raw(R"#(
         ALTER TABLE SessionTabs DROP COLUMN container_id;
+        ALTER TABLE SessionEntries DROP COLUMN local_file_root_file_id;
+        ALTER TABLE SessionEntries DROP COLUMN local_file_root_volume_serial;
         ALTER TABLE SessionEntries DROP COLUMN local_file_root_scope;
         ALTER TABLE SessionEntries DROP COLUMN local_file_root_path;
         DROP TABLE SessionUpgradeInsecureNavigations;
@@ -693,7 +775,7 @@ TEST_CASE(snapshot_policy_containers_saved_before_the_insecure_requests_policy_l
     )#"sv));
 
     auto migrated_statements = prepare_snapshot_tables(*database);
-    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 13u });
+    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 14u });
 
     auto loaded = TRY_OR_FAIL(load_session_history_snapshot(*database, migrated_statements, 27, 0));
     auto const* container = loaded.entries[0].document_state.history_policy_container.get_pointer<Web::HTML::SerializedPolicyContainer>();

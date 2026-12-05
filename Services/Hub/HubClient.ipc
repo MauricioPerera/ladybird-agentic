@@ -211,9 +211,16 @@ struct WebView::ContextMenuRequest {
 }
 
 [ExistingCpp]
+struct WebView::LocalFileRoot::FileIdentity {
+    u64 volume_serial_number;
+    Array<u8, 16> file_id;
+}
+
+[ExistingCpp]
 struct WebView::LocalFileRoot {
     ByteString path;
     WebView::LocalFileRoot::Scope scope;
+    Optional<WebView::LocalFileRoot::FileIdentity> file_identity;
 }
 
 [ExistingCpp]

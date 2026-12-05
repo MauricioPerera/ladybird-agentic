@@ -540,7 +540,7 @@ void NavigationLoader::read_local_file_for_response()
             if (TRY(Core::Directory::is_valid_directory(file->fd())))
                 return Error::from_errno(EISDIR);
             auto stat = TRY(file->stat());
-            return LocalFile { TRY(file->read_until_eof()), stat.st_mtime, move(opened.canonical_path) };
+            return LocalFile { TRY(file->read_until_eof()), stat.st_mtime, move(opened.canonical_path), move(opened.exact_file_root), opened.canonical_path_is_handle_derived };
         };
         auto local_file = read_local_file();
 
@@ -554,11 +554,11 @@ void NavigationLoader::read_local_file_for_response()
     });
 }
 
-Optional<LocalFileRoot> NavigationLoader::root_of_local_file(ByteString const& canonical_path) const
+Optional<LocalFileRoot> NavigationLoader::root_of_local_file(LocalFile const& local_file) const
 {
     if (m_local_file_access.has<UserSelectedLocalFile>())
-        return Application::local_file_grant_policy().root_for_opened_file(canonical_path);
-    return m_local_file_access.get<Vector<LocalFileRoot>>().first_matching([&](auto const& root) { return root.covers(canonical_path); }).copy();
+        return Application::local_file_grant_policy().root_for_opened_file(local_file.canonical_path, local_file.exact_file_root, local_file.canonical_path_is_handle_derived);
+    return m_local_file_access.get<Vector<LocalFileRoot>>().first_matching([&](auto const& root) { return root.covers(local_file.canonical_path); }).copy();
 }
 
 void NavigationLoader::did_read_local_file_for_response(ErrorOr<LocalFile> local_file)
@@ -567,7 +567,7 @@ void NavigationLoader::did_read_local_file_for_response(ErrorOr<LocalFile> local
         return;
 
     if (!local_file.is_error()) {
-        m_local_file_root = root_of_local_file(local_file.value().canonical_path);
+        m_local_file_root = root_of_local_file(local_file.value());
         if (!m_local_file_root.has_value())
             local_file = Error::from_errno(EACCES);
     }

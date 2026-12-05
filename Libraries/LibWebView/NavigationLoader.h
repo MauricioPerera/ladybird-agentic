@@ -120,9 +120,11 @@ private:
         ByteBuffer contents;
         time_t modified_time { 0 };
         ByteString canonical_path;
+        Optional<LocalFileRoot> exact_file_root {};
+        bool canonical_path_is_handle_derived { true };
     };
     void read_local_file_for_response();
-    Optional<LocalFileRoot> root_of_local_file(ByteString const& canonical_path) const;
+    Optional<LocalFileRoot> root_of_local_file(LocalFile const&) const;
     void did_read_local_file_for_response(ErrorOr<LocalFile>);
     void read_web_ui_page_for_response();
 
