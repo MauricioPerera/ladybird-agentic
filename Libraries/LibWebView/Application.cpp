@@ -976,6 +976,34 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
 
     create_platform_options(m_browser_options, m_request_server_options, m_web_content_options);
 
+    // Account children currently reconstruct their security context from command-line arguments. Only the implicit
+    // App Mode profile and manifest-derived MCP policy can be reconstructed by the child without broadening the
+    // parent's profile or capability boundaries.
+    bool has_explicit_mcp_configuration = mcp_port.has_value()
+        || mcp_token.has_value()
+        || mcp_upload_dir.has_value()
+        || mcp_allow_extension_install
+        || mcp_allow_skill_write
+        || mcp_vault_passphrase.has_value()
+        || mcp_allowed_containers_arg.has_value()
+        || mcp_container_policies_arg.has_value()
+        || mcp_allowed_domains_arg.has_value()
+        || mcp_blocked_domains_arg.has_value()
+        || mcp_allow_private_network
+        || mcp_disable_eval_js
+        || mcp_allow_eval_js
+        || mcp_disable_webmcp
+        || mcp_webmcp_only
+        || mcp_disable_screenshots
+        || mcp_redact_screenshot_media
+        || mcp_auto_approve
+        || mcp_max_tabs.has_value();
+    bool account_launch_security_context_is_reconstructible = !profile_name.has_value()
+        && !profile_path.has_value()
+        && !temporary_profile
+        && !disable_sql_database
+        && !has_explicit_mcp_configuration;
+
     String app_profile_name;
     if (app_manifest.has_value() && !profile_name.has_value() && !profile_path.has_value() && !temporary_profile) {
         app_profile_name = AppManifest::profile_name_for_account(app_manifest->storage_id, effective_account_id);
@@ -1108,6 +1136,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
         } else {
             auto app_data_dir = LexicalPath::join(profile().paths().data, "AppData"sv, app_manifest->storage_id).string();
             auto resolved_profile_name = String::from_utf8_with_replacement_character(profile().identifier());
+            bool enable_account_launch = account_launch_security_context_is_reconstructible && accounts_registry_path.has_value();
             auto effective_manifest = *app_manifest;
             if (m_browser_options.mcp_webmcp_only)
                 effective_manifest.mcp.access = AppMCPAccess::WebMCPOnly;
@@ -1119,6 +1148,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                 .profile_name = move(resolved_profile_name),
                 .accounts_registry_path = move(accounts_registry_path),
                 .disable_sql_database = m_browser_options.disable_sql_database == DisableSQLDatabase::Yes,
+                .enable_account_launch = enable_account_launch,
                 .enable_webmcp_shim = app_manifest->mcp.enabled && app_manifest->mcp.allow_webmcp && !m_browser_options.mcp_disable_webmcp,
                 .mcp_port_provider = [this]() -> Optional<u16> { return this->mcp_port(); },
                 .on_quit_requested = [this]() { quit_for_signal(); },

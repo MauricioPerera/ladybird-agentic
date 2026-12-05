@@ -121,6 +121,7 @@ struct WEBVIEW_API AppModeServerConfig {
     String profile_name {};
     Optional<ByteString> accounts_registry_path {};
     bool disable_sql_database { false };
+    bool enable_account_launch { false };
     bool enable_webmcp_shim { true };
     Function<Optional<u16>()> mcp_port_provider {};
     Function<void()> on_quit_requested {};
@@ -168,6 +169,7 @@ public:
     String const& account_label() const { return m_account_label; }
     String const& profile_name() const { return m_profile_name; }
     Optional<ByteString> const& accounts_registry_path() const { return m_accounts_registry_path; }
+    bool account_launch_enabled() const { return m_enable_account_launch; }
     AppKVStore* kv_store() const { return m_kv_store.ptr(); }
 
     void push_service_notification(StringView origin, Optional<u64> tab_id, StringView event_type, StringView title, StringView body, StringView tag, i64 timestamp_ms);
@@ -254,6 +256,7 @@ private:
     OwnPtr<AppKVStore> m_kv_store;
     NonnullRefPtr<Core::TCPServer> m_server;
     bool m_using_stable_port { false };
+    bool m_enable_account_launch { false };
     bool m_enable_webmcp_shim { true };
     String m_session_token;
     Function<Optional<u16>()> m_mcp_port_provider;

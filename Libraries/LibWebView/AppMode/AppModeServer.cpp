@@ -1691,6 +1691,10 @@ private:
                 send_ipc_error(400, "Account 'id' must start with [a-z0-9] and contain only [a-z0-9_-] (1..64 chars)"sv);
                 return;
             }
+            if (!m_server->account_launch_enabled()) {
+                send_ipc_error(403, "Account launching is disabled for this profile or security configuration"sv);
+                return;
+            }
             bool create_if_missing = args.get_bool("createIfMissing"sv).value_or(false);
             if (m_server->accounts_registry_path().has_value()) {
                 auto found = AppAccountRegistry::find(*m_server->accounts_registry_path(), *account_id);
@@ -3068,6 +3072,7 @@ AppModeServer::AppModeServer(
     , m_kv_store(move(kv_store))
     , m_server(move(server))
     , m_using_stable_port(using_stable_port)
+    , m_enable_account_launch(config.enable_account_launch)
     , m_enable_webmcp_shim(config.enable_webmcp_shim)
     , m_session_token(move(session_token))
     , m_mcp_port_provider(move(config.mcp_port_provider))
@@ -3160,6 +3165,8 @@ void AppModeServer::request_quit()
 
 ErrorOr<void> AppModeServer::launch_account(StringView account_id)
 {
+    if (!m_enable_account_launch)
+        return Error::from_string_literal("Account launcher is disabled for this security context");
     if (!m_on_launch_account)
         return Error::from_string_literal("Account launcher is unavailable");
     return m_on_launch_account(account_id);
