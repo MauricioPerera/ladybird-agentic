@@ -510,38 +510,46 @@ void WorkerAgentManager::for_each_request_server_site_bindings(Function<Iteratio
     });
 }
 
+IterationDecision WorkerAgentManager::for_each_page_owner_of_worker(WebWorkerClient& worker, Function<IterationDecision(WebContentClient&, Web::PageId)> const& callback) const
+{
+    for (auto const& entry : m_agents) {
+        auto const& agent = entry.value;
+        if (agent.client.ptr() != &worker)
+            continue;
+        for (auto const& owner : agent.owners) {
+            auto owner_client = owner.client.strong_ref();
+            if (owner_client && callback(*owner_client, owner.page_id) == IterationDecision::Break)
+                return IterationDecision::Break;
+        }
+        return IterationDecision::Continue;
+    }
+
+    auto ancestry = m_dedicated_worker_ancestries.find(&worker);
+    if (ancestry == m_dedicated_worker_ancestries.end())
+        return IterationDecision::Continue;
+    if (ancestry->value.page_owner.has_value()) {
+        auto owner_client = ancestry->value.page_owner->client.strong_ref();
+        if (owner_client)
+            return callback(*owner_client, ancestry->value.page_owner->page_id);
+        return IterationDecision::Continue;
+    }
+    if (auto worker_owner = ancestry->value.worker_owner.strong_ref())
+        return for_each_page_owner_of_worker(*worker_owner, callback);
+    return IterationDecision::Continue;
+}
+
 void WorkerAgentManager::for_each_page_owner_of_request_server_client(int client_id, Function<IterationDecision(WebContentClient&, Web::PageId)> const& callback) const
 {
-    Function<IterationDecision(WebWorkerClient&)> visit_worker;
-    visit_worker = [&](WebWorkerClient& worker) {
-        for (auto const& entry : m_agents) {
-            auto const& agent = entry.value;
-            if (agent.client.ptr() != &worker)
-                continue;
-            for (auto const& owner : agent.owners) {
-                auto owner_client = owner.client.strong_ref();
-                if (owner_client && callback(*owner_client, owner.page_id) == IterationDecision::Break)
-                    return IterationDecision::Break;
-            }
-            return IterationDecision::Continue;
-        }
-
-        auto ancestry = m_dedicated_worker_ancestries.find(&worker);
-        if (ancestry == m_dedicated_worker_ancestries.end())
-            return IterationDecision::Continue;
-        if (ancestry->value.page_owner.has_value()) {
-            auto owner_client = ancestry->value.page_owner->client.strong_ref();
-            if (owner_client)
-                return callback(*owner_client, ancestry->value.page_owner->page_id);
-            return IterationDecision::Continue;
-        }
-        if (auto worker_owner = ancestry->value.worker_owner.strong_ref())
-            return visit_worker(*worker_owner);
-        return IterationDecision::Continue;
-    };
-
     for (auto const& client : m_clients) {
-        if (client->request_server_site_bindings().has_client(client_id) && visit_worker(*client) == IterationDecision::Break)
+        if (client->request_server_site_bindings().has_connected_client(client_id) && for_each_page_owner_of_worker(*client, callback) == IterationDecision::Break)
+            return;
+    }
+}
+
+void WorkerAgentManager::for_each_page_owner_of_host(WebContentClient& host, Function<IterationDecision(WebContentClient&, Web::PageId)> const& callback) const
+{
+    for (auto const& client : m_clients) {
+        if (client->host() == &host && for_each_page_owner_of_worker(*client, callback) == IterationDecision::Break)
             return;
     }
 }
@@ -549,7 +557,7 @@ void WorkerAgentManager::for_each_page_owner_of_request_server_client(int client
 WebContentClient* WorkerAgentManager::host_of_request_server_client(int client_id) const
 {
     for (auto const& client : m_clients) {
-        if (client->request_server_site_bindings().has_client(client_id))
+        if (client->request_server_site_bindings().has_connected_client(client_id))
             return client->host();
     }
     return nullptr;
