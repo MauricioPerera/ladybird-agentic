@@ -1234,6 +1234,10 @@ protected:
         bool only_waits_for_navigation { false };
         // The URL of the document a cookie command is for, whose cookies alone the renderer may reach.
         Optional<URL::URL> cookie_document_url {};
+        // The document whose authorization permits this command to use browser-held resources.
+        Optional<Web::HTML::CrossProcessId> expected_document_id {};
+        Optional<String> expected_upload_origin {};
+        Optional<String> expected_upload_container {};
     };
     HashMap<u64, PendingWebDriverCommand> m_pending_webdriver_commands;
     HashMap<u64, PendingWebDriverCommand> m_pending_webdriver_crash_commands;
