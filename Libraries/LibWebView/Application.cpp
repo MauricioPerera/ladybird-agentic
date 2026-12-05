@@ -1467,6 +1467,10 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     return app_flow_runner().cancel_run(run_id);
                 },
                 .on_service_run_flow = [this](StringView service_id, Optional<String> flow_id, Optional<FlowDefinition> inline_flow, HashMap<String, String> variables, HashTable<String> tainted_variables, Vector<String> redacted_values, Optional<String> tainted_variables_origin, bool open_if_closed, bool activate, bool close_on_finish, bool wait_for_completion, Function<void(Optional<FlowRunRecord>, Optional<String>)> on_done) {
+                    if (!m_app_mode_server || m_app_mode_server->manifest().permissions.network == AppNetworkPolicy::Offline) {
+                        on_done({}, "Service flows are disabled in offline App Mode"_string);
+                        return;
+                    }
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value() || !svc->allow_flows) {
                         on_done({}, "Service 'flows' permission is disabled or service undeclared"_string);
@@ -6863,6 +6867,8 @@ Optional<String> Application::app_service_automation_authorization_error(StringV
 {
     if (!m_app_mode_server)
         return "App Mode service authorization is unavailable"_string;
+    if (m_app_mode_server->manifest().permissions.network == AppNetworkPolicy::Offline)
+        return "App Mode service automation is disabled in offline App Mode"_string;
 
     auto service = m_app_mode_server->find_effective_service(service_id);
     if (!service.has_value())

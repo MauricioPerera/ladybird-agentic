@@ -1975,8 +1975,8 @@ private:
         }
 
         if (manifest.permissions.network == AppNetworkPolicy::Offline
-            && command->is_one_of("tabs.registerService"sv, "tabs.open"sv, "tabs.focus"sv, "tabs.navigate"sv, "tabs.eval"sv, "tabs.readMarkdown"sv, "tabs.listTools"sv, "tabs.callTool"sv, "tabs.runFlow"sv, "triggers.save"sv)) {
-            send_ipc_error(403, "Forbidden: Service tab operations and triggers are disabled in offline App Mode"sv);
+            && command->is_one_of("tabs.registerService"sv, "tabs.open"sv, "tabs.focus"sv, "tabs.navigate"sv, "tabs.eval"sv, "tabs.readMarkdown"sv, "tabs.listTools"sv, "tabs.callTool"sv, "tabs.runFlow"sv, "flows.save"sv, "triggers.save"sv, "triggers.setEnabled"sv)) {
+            send_ipc_error(403, "Forbidden: Service tab operations, flow mutation, and triggers are disabled in offline App Mode"sv);
             return;
         }
 
@@ -3332,6 +3332,9 @@ Optional<AppTriggerConfig const&> AppModeServer::find_trigger(StringView id) con
 
 ErrorOr<AppTriggerConfig> AppModeServer::save_trigger(AppTriggerConfig cfg)
 {
+    if (m_manifest.permissions.network == AppNetworkPolicy::Offline)
+        return Error::from_string_literal("Triggers are disabled in offline App Mode");
+
     for (size_t i = 0; i < m_triggers.size(); ++i) {
         if (m_triggers[i].id == cfg.id) {
             cfg.last_fired_at_ms = m_triggers[i].last_fired_at_ms;
@@ -3365,6 +3368,9 @@ ErrorOr<AppTriggerConfig> AppModeServer::save_trigger(AppTriggerConfig cfg)
 
 AppModeServer::WebhookDispatchResult AppModeServer::receive_webhook(StringView trigger_id, StringView provided_token, StringView raw_body)
 {
+    if (m_manifest.permissions.network == AppNetworkPolicy::Offline)
+        return { 403, "Inbound webhooks are disabled in offline App Mode"_string, 0, {} };
+
     AppTriggerConfig* target = nullptr;
     for (auto& t : m_triggers) {
         if (t.id == trigger_id && t.type == "webhook"sv && t.enabled) {
@@ -3435,6 +3441,9 @@ bool AppModeServer::delete_trigger(StringView id)
 
 ErrorOr<AppTriggerConfig> AppModeServer::set_trigger_enabled(StringView id, bool enabled)
 {
+    if (m_manifest.permissions.network == AppNetworkPolicy::Offline)
+        return Error::from_string_literal("Triggers are disabled in offline App Mode");
+
     for (auto& t : m_triggers) {
         if (t.id == id) {
             t.enabled = enabled;
@@ -3471,7 +3480,7 @@ void AppModeServer::evaluate_event_triggers(StringView event_type, StringView se
 
 void AppModeServer::fire_trigger(String const& trigger_id, HashMap<String, String> trigger_vars, HashTable<String> tainted_keys)
 {
-    if (m_is_shutting_down || !m_on_service_run_flow)
+    if (m_is_shutting_down || m_manifest.permissions.network == AppNetworkPolicy::Offline || !m_on_service_run_flow)
         return;
     AppTriggerConfig* target = nullptr;
     for (auto& t : m_triggers) {
@@ -3552,7 +3561,7 @@ bool AppModeServer::cron_matches_local_time(StringView expr, int minute, int hou
 
 void AppModeServer::evaluate_cron_at(int year, int month, int day, int hour, int minute, int dow, i64 now_ms)
 {
-    if (m_is_shutting_down)
+    if (m_is_shutting_down || m_manifest.permissions.network == AppNetworkPolicy::Offline)
         return;
 
     auto slot = MUST(String::formatted("{:04d}-{:02d}-{:02d} {:02d}:{:02d}", year, month, day, hour, minute));
@@ -3593,7 +3602,7 @@ void AppModeServer::evaluate_cron_at(int year, int month, int day, int hour, int
 
 void AppModeServer::tick_cron_triggers()
 {
-    if (m_is_shutting_down)
+    if (m_is_shutting_down || m_manifest.permissions.network == AppNetworkPolicy::Offline)
         return;
     auto now_ts = UnixDateTime::now();
     auto now_ms = now_ts.milliseconds_since_epoch();
@@ -3628,7 +3637,7 @@ void AppModeServer::sync_interval_timers()
         m_cron_timer.clear();
     }
 
-    if (m_is_shutting_down)
+    if (m_is_shutting_down || m_manifest.permissions.network == AppNetworkPolicy::Offline)
         return;
 
     bool has_cron = false;
@@ -3676,7 +3685,7 @@ void AppModeServer::request_service_register_consent(AppServiceConfig const& ser
 void AppModeServer::load_triggers_from_disk()
 {
     m_triggers.clear();
-    if (m_data_directory.is_empty())
+    if (m_manifest.permissions.network == AppNetworkPolicy::Offline || m_data_directory.is_empty())
         return;
     auto triggers_path = LexicalPath::join(m_data_directory, "triggers.json"sv).string();
     if (!FileSystem::is_regular_file(triggers_path))
