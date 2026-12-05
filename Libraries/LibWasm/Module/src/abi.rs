@@ -213,6 +213,9 @@ pub struct ExecutionContext {
     /// Where an exception continues in compiled code, or in the entry trampoline: rsp, rbp and the address the
     /// resume stub jumps to.
     pub resume: [u64; 3],
+    /// The store's interrupt word, or null if it is this context's stack limit. A private interpreter stack has
+    /// its own stack limit and uses the store's word for interruption.
+    pub interrupt_word: *const AtomicU64,
 }
 
 /// What the interpreter knows about a type at runtime: how to check subtyping against it, and how objects of it are
@@ -396,6 +399,7 @@ pub fn layout_constants() -> String {
     field!("SEGMENT_CONTENTS", Segment, contents);
     field!("SEGMENT_LENGTH", Segment, length);
     field!("CONTEXT_STACK_LIMIT", ExecutionContext, stack_limit);
+    field!("CONTEXT_INTERRUPT_WORD", ExecutionContext, interrupt_word);
     field!("CONTEXT_ENTRY_FP", ExecutionContext, entry_fp);
     field!("CONTEXT_ENTRY_RECORD", ExecutionContext, entry_record);
     field!("CONTEXT_ARGUMENTS", ExecutionContext, arguments);

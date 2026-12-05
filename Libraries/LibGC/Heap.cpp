@@ -793,6 +793,18 @@ static void for_each_cell_among_possible_pointers(Heap const& heap, PossiblePoin
     visit(possible_pointers.pointers, false);
 }
 
+NO_SANITIZE_ADDRESS void Heap::visit_conservative_words(Cell::Visitor& visitor, ReadonlySpan<FlatPtr> words) const
+{
+    auto bounds = PossiblePointerBounds::current();
+    PossiblePointers possible_pointers;
+    for (auto word : words)
+        add_possible_value(possible_pointers, word, HeapRoot { .type = HeapRoot::Type::StackPointer }, bounds);
+    for_each_cell_among_possible_pointers(*this, possible_pointers, [&](Cell* cell, auto const&, FlatPtr) {
+        if (cell->state() == Cell::State::Live)
+            visitor.visit(cell);
+    });
+}
+
 class GraphConstructorVisitor final : public Cell::Visitor {
 public:
     explicit GraphConstructorVisitor(HashMap<Cell*, HeapRoot> const& roots)

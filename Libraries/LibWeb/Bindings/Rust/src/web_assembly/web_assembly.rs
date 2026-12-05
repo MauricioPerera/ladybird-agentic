@@ -434,6 +434,10 @@ impl WebAssembly {
                 attributes,
             );
         }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if super::jspi::enabled() {
+            super::jspi::install(vm, cx.realm(), namespace_object);
+        }
     }
 
     // https://webassembly.github.io/spec/js-api/#dom-webassembly-jstag

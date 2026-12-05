@@ -8,6 +8,7 @@ const labels = {
 const number = new Intl.NumberFormat("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const phases = {
     downloading: "Descargando los CSV en Ladybird…",
+    waiting_for_downloads: "Esperando a que terminen los dos CSV en Ladybird…",
     reconciling: "Comparando en Unkernel…",
     opening_preview: "Abriendo el informe publicado…",
 };
@@ -191,6 +192,14 @@ async function registerTools() {
         },
     }, { signal: controller.signal });
     if (artifact_bus) {
+        async function startDownloadRun(source) {
+            try {
+                return await startRun(source);
+            } catch (error) {
+                return { error: error.message, code: "START_FAILED", retryable: error.status === 409 };
+            }
+        }
+
         context.registerTool({
             name: "download_and_reconcile",
             description: "Descarga dos CSV desde los enlaces de una pestaña abierta, concilia pedidos y pagos y abre el informe publicado en Ladybird. Úsala cuando ya identifiques ambos enlaces.",
@@ -206,13 +215,22 @@ async function registerTools() {
                 },
                 additionalProperties: false,
             },
-            execute: async plan => {
-                try {
-                    return await startRun({ download_plan: plan });
-                } catch (error) {
-                    return { error: error.message, code: "START_FAILED", retryable: error.status === 409 };
-                }
+            execute: plan => startDownloadRun({ download_plan: plan }),
+        }, { signal: controller.signal });
+        context.registerTool({
+            name: "watch_downloads_and_reconcile",
+            description: "Espera a que terminen dos descargas identificadas en la pestaña de origen. Luego concilia los CSV y abre el informe en Ladybird. Obtén los IDs con list_downloads.",
+            inputSchema: {
+                type: "object",
+                required: ["tab_id", "orders_download_id", "payments_download_id"],
+                properties: {
+                    tab_id: { type: "integer", minimum: 1, description: "ID de la pestaña de origen." },
+                    orders_download_id: { type: "integer", minimum: 1, description: "ID de la descarga CSV de pedidos." },
+                    payments_download_id: { type: "integer", minimum: 1, description: "ID de la descarga CSV de pagos." },
+                },
+                additionalProperties: false,
             },
+            execute: watch => startDownloadRun({ download_watch: watch }),
         }, { signal: controller.signal });
     }
     context.registerTool({

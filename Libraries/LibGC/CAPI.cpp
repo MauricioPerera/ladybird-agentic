@@ -490,6 +490,11 @@ void gc_visitor_visit_values(GCVisitor* visitor, uint64_t const* values, size_t 
     as_visitor(visitor).visit(ReadonlySpan<NanBoxedValue> { reinterpret_cast<NanBoxedValue const*>(values), count });
 }
 
+void gc_visitor_visit_conservative_words(GCHeap const* heap, GCVisitor* visitor, uintptr_t const* words, size_t count)
+{
+    as_heap(heap).visit_conservative_words(as_visitor(visitor), ReadonlySpan<FlatPtr> { words, count });
+}
+
 void gc_visitor_visit_ephemeron(GCVisitor* visitor, GCCell* key, uint64_t const* value)
 {
     as_visitor(visitor).visit_ephemeron(*from_gc_cell(key), *reinterpret_cast<NanBoxedValue const*>(value));

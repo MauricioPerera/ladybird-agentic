@@ -25,7 +25,7 @@ jobs:
       # The package commit can differ from workflow_run.head_sha for a manual build of an older reference. Read the
       # corresponding package's COMMIT marker on a hosted worker without webhook secrets or benchmark code.
       - name: 'Download Linux JS repl metadata source'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           name: ladybird-js-Linux-x86_64
           path: js-repl-metadata
@@ -76,7 +76,7 @@ jobs:
 
     steps:
       - name: 'Download macOS JS repl metadata source'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           name: ladybird-js-macOS-arm64
           path: js-repl-metadata
@@ -205,7 +205,7 @@ jobs:
           ./run.py ${run_options}
 
       - name: 'Save results as an artifact'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: js-benchmarks-results-${{ matrix.os_name }}-${{ matrix.arch }}
           path: js-benchmarks/results.json

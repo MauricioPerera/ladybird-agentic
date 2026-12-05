@@ -10,7 +10,9 @@
 /// Export the runtime functions that the interpreter and compiled code call, under the names they call them by, with
 /// the System V calling convention on every x86-64 target, Windows included.
 macro_rules! export_runtime_functions {
-    ($($symbol:ident => $function:ident),* $(,)?) => {
+    (@kind) => { $crate::runtime::private_stack::HostCallKind::Runtime };
+    (@kind $kind:ident) => { $crate::runtime::private_stack::HostCallKind::$kind };
+    ($($symbol:ident => $function:ident $(: $kind:ident)?),* $(,)?) => {
         $(
             /// # Safety
             ///
@@ -18,6 +20,12 @@ macro_rules! export_runtime_functions {
             #[cfg(all(target_arch = "x86_64", windows))]
             #[unsafe(no_mangle)]
             pub unsafe extern "sysv64" fn $symbol(context: *mut ExecutionContext) -> u64 {
+                #[cfg(wasm_interpreter)]
+                if let Some(result) = unsafe {
+                    $crate::runtime::private_stack::defer_call(context, $function, export_runtime_functions!(@kind $($kind)?))
+                } {
+                    return result;
+                }
                 unsafe { $function(context) }
             }
 
@@ -41,6 +49,10 @@ pub mod helpers;
 pub mod interpreter;
 pub mod jit;
 pub mod memory;
+#[cfg(all(wasm_interpreter, target_arch = "x86_64", windows))]
+mod private_stack;
+#[cfg(all(wasm_interpreter, target_arch = "x86_64", windows))]
+pub use private_stack::{InvocationStep, SuspendibleInvocation};
 pub mod ranges;
 
 use crate::abi::{
@@ -215,9 +227,14 @@ pub struct TagInstance {
 }
 
 /// A function the embedder implements.
-pub trait HostFunction {
+pub trait HostFunction: std::any::Any {
     /// Get the arguments and return the results, in the function type's order.
     fn call(&self, store: &mut Store, arguments: &[Value]) -> Result<Vec<Value>, Trap>;
+
+    /// Whether a suspendible WebAssembly invocation may yield this import to its embedder.
+    fn may_suspend(&self) -> bool {
+        false
+    }
 
     /// Visit the cells the function refers to, which its function keeps alive.
     fn visit_edges(&self, _visitor: &heap::Visitor) {}
@@ -228,7 +245,7 @@ pub trait HostFunction {
     }
 }
 
-impl<F: Fn(&mut Store, &[Value]) -> Result<Vec<Value>, Trap>> HostFunction for F {
+impl<F: Fn(&mut Store, &[Value]) -> Result<Vec<Value>, Trap> + 'static> HostFunction for F {
     fn call(&self, store: &mut Store, arguments: &[Value]) -> Result<Vec<Value>, Trap> {
         self(store, arguments)
     }
@@ -370,6 +387,10 @@ const STACK_RESERVE: usize = 256 * 1024;
 /// while their embedder, other entities, or running code refer to them, and belong to the store that made them.
 pub struct Store {
     context: Box<ExecutionContext>,
+    #[cfg(all(wasm_interpreter, target_arch = "x86_64", windows))]
+    private_stacks: Vec<std::rc::Weak<private_stack::InterpreterStack>>,
+    #[cfg(all(wasm_interpreter, target_arch = "x86_64", windows))]
+    promise_integration: bool,
     /// Where entities, GC objects, exceptions, runtime types, and memories live.
     pub heap: heap::Heap,
     /// The cell through which the heap traces the runtime types, which the store keeps for as long as it lives.
@@ -438,7 +459,12 @@ impl Store {
                 rtts: std::ptr::null(),
                 exception: 0,
                 resume: [0; 3],
+                interrupt_word: std::ptr::null(),
             }),
+            #[cfg(all(wasm_interpreter, target_arch = "x86_64", windows))]
+            private_stacks: Vec::new(),
+            #[cfg(all(wasm_interpreter, target_arch = "x86_64", windows))]
+            promise_integration: false,
             canonicalizer: TypeCanonicalizer::new(),
             types: Vec::new(),
             pending_trap: None,
@@ -458,6 +484,24 @@ impl Store {
     /// it is for as long as the store lives.
     pub fn stack_limit_word(&self) -> *const AtomicU64 {
         &raw const self.context.stack_limit
+    }
+
+    #[cfg(all(wasm_interpreter, target_arch = "x86_64", windows))]
+    fn track_private_stack(&mut self, stack: &Rc<private_stack::InterpreterStack>) {
+        self.private_stacks.retain(|weak| weak.strong_count() != 0);
+        self.private_stacks.push(Rc::downgrade(stack));
+    }
+
+    /// Opt a newly created store into suspendible WebAssembly invocations. The private
+    /// stack may contain only interpreter frames, so all code in this store is interpreted.
+    #[cfg(all(wasm_interpreter, target_arch = "x86_64", windows))]
+    pub fn enable_promise_integration(&mut self) {
+        assert!(
+            self.jit.is_none(),
+            "promise integration must be enabled before instantiation"
+        );
+        self.disable_jit();
+        self.promise_integration = true;
     }
 
     /// Have the heap keep the runtime types for as long as the store lives. The store must not move after this.
@@ -1278,7 +1322,7 @@ impl Store {
             saved_entry_fp: 0,
             saved_entry_record: std::ptr::null_mut(),
         };
-        unsafe { interpreter::enter(&mut record) };
+        unsafe { interpreter::enter(&raw mut record) };
         // NB: A trap may have skipped calls into compiled code that held large images.
         jit::release_large_images(large_images);
         if record.trap != crate::abi::TRAP_NONE {
@@ -1294,11 +1338,7 @@ impl Store {
         let callback = callback.clone();
         let values = callback.call(self, arguments)?;
         // NB: Code reads the results as the function's type says they are, and they must fit where they go.
-        if !values_match(&values, &self.function(address).ty.results) {
-            return Err(Trap::Host(
-                "a host function returned results that do not match its type".to_string(),
-            ));
-        }
+        check_host_results(&values, &self.function(address).ty.results)?;
         Ok(values)
     }
 
@@ -1317,8 +1357,6 @@ impl Store {
     ) -> Result<(), Trap> {
         // NB: The function lives in a cell of the heap, not in the store, which the call may change.
         let function = unsafe { address.get() };
-        let parameter_slots = function.header.param_slots as usize;
-        let slots = unsafe { ak::slice_from_raw_parts(arguments, parameter_slots) };
         // Host calls are frequent in code that uses JavaScript wrappers for exception handling. Most have only a
         // few arguments, so keep those on the stack instead of allocating a vector for each call.
         let mut small_values = [Value::I32(0); 8];
@@ -1329,21 +1367,40 @@ impl Store {
             large_values.resize(function.ty.params.len(), Value::I32(0));
             &mut large_values
         };
-        let mut slot = parameter_slots;
-        for (value, &ty) in values.iter_mut().zip(&function.ty.params) {
-            slot -= ty.slot_count() as usize;
-            *value = Value::from_slots(ty, &slots[slot..]);
-        }
+        unsafe { read_host_arguments(function, arguments, values) };
         let values = self.call_host(address, values)?;
-        let mut next = results;
-        for value in values.iter().rev() {
-            let (value, count) = value.to_slots();
-            unsafe {
-                next.copy_from_nonoverlapping(value.as_ptr(), count);
-                next = next.add(count);
-            }
-        }
+        unsafe { write_host_results(&values, results) };
         Ok(())
+    }
+}
+
+/// `arguments` must point to all of the function's operand slots. `values` must have one entry per parameter.
+unsafe fn read_host_arguments(function: &FunctionInstance, arguments: *const u64, values: &mut [Value]) {
+    let mut slot = function.header.param_slots as usize;
+    let slots = unsafe { ak::slice_from_raw_parts(arguments, slot) };
+    for (value, &ty) in values.iter_mut().zip(&function.ty.params) {
+        slot -= ty.slot_count() as usize;
+        *value = Value::from_slots(ty, &slots[slot..]);
+    }
+}
+
+fn check_host_results(values: &[Value], types: &[ValType]) -> Result<(), Trap> {
+    if !values_match(values, types) {
+        return Err(Trap::Host(
+            "a host function returned results that do not match its type".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// `results` must have writable room for the slots of every value.
+unsafe fn write_host_results(values: &[Value], mut results: *mut u64) {
+    for value in values.iter().rev() {
+        let (value, count) = value.to_slots();
+        unsafe {
+            results.copy_from_nonoverlapping(value.as_ptr(), count);
+            results = results.add(count);
+        }
     }
 }
 

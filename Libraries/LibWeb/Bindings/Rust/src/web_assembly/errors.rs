@@ -26,6 +26,8 @@ pub(crate) enum WebAssemblyError {
     Compile,
     Link,
     Runtime,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Suspend,
 }
 
 impl WebAssemblyError {
@@ -36,6 +38,8 @@ impl WebAssemblyError {
             Self::Compile => "CompileError",
             Self::Link => "LinkError",
             Self::Runtime => "RuntimeError",
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Self::Suspend => "SuspendError",
         }
     }
 
@@ -47,6 +51,8 @@ impl WebAssemblyError {
         match index {
             0 => Self::Compile,
             1 => Self::Link,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            3 => Self::Suspend,
             _ => Self::Runtime,
         }
     }
@@ -60,13 +66,21 @@ const fn constructor_hooks<const ERROR: usize>() -> JSHostFunctionHooks {
     }
 }
 
-static CONSTRUCTOR_HOOKS: [JSHostFunctionHooks; 3] = [
+pub(crate) const ERROR_COUNT: usize = if cfg!(all(windows, target_arch = "x86_64")) {
+    4
+} else {
+    3
+};
+
+static CONSTRUCTOR_HOOKS: [JSHostFunctionHooks; ERROR_COUNT] = [
     constructor_hooks::<{ WebAssemblyError::Compile as usize }>(),
     constructor_hooks::<{ WebAssemblyError::Link as usize }>(),
     constructor_hooks::<{ WebAssemblyError::Runtime as usize }>(),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    constructor_hooks::<{ WebAssemblyError::Suspend as usize }>(),
 ];
 
-static CONSTRUCTOR_CLASSES: [JSHostClass; 3] = [
+static CONSTRUCTOR_CLASSES: [JSHostClass; ERROR_COUNT] = [
     JSHostClass::new(
         JS_HOST_CLASS_FUNCTION,
         "CompileErrorConstructor",
@@ -86,6 +100,14 @@ static CONSTRUCTOR_CLASSES: [JSHostClass; 3] = [
         "RuntimeErrorConstructor",
         None,
         (&raw const CONSTRUCTOR_HOOKS[2]).cast(),
+        JS_HOST_CLASS_HAS_CONSTRUCTOR,
+    ),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    JSHostClass::new(
+        JS_HOST_CLASS_FUNCTION,
+        "SuspendErrorConstructor",
+        None,
+        (&raw const CONSTRUCTOR_HOOKS[3]).cast(),
         JS_HOST_CLASS_HAS_CONSTRUCTOR,
     ),
 ];

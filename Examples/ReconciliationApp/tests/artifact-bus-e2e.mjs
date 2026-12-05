@@ -12,13 +12,14 @@ import { eventually, startBrowser } from "./browser.mjs";
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 export const fixtureNames = ["pedidos.csv", "pagos.csv"];
 
-export async function runArtifactBusE2E(binary, fixtureBytes, { signal } = {}) {
+export async function runArtifactBusE2E(binary, fixtureBytes, { signal, testDownloadEvents = false } = {}) {
     signal?.throwIfAborted();
     const wait = (check, label) => eventually(check, label, { signal });
     const request = url => fetch(url, { signal, redirect: "error" });
     const filenames = ["pedidos-semana.csv", "pedidos.csv"];
     const files = new Map(filenames.map((name, index) => [name, fixtureBytes[index]]));
     const requests = new Map();
+    const downloadGates = new Map();
     const fixture = createServer(async (request, response) => {
         if (request.method !== "GET") {
             response.writeHead(405).end();
@@ -42,7 +43,14 @@ export async function runArtifactBusE2E(binary, fixtureBytes, { signal } = {}) {
             await delay(500);
         response.writeHead(200, { "Content-Type": "text/csv; charset=utf-8",
             "Content-Disposition": `attachment; filename="${name}"`, "Content-Length": file.length, "X-Content-Type-Options": "nosniff" });
-        response.end(file);
+        const gate = downloadGates.get(name);
+        if (gate) {
+            response.write(file.subarray(0, 1));
+            await gate.promise;
+            response.end(file.subarray(1));
+        } else {
+            response.end(file);
+        }
     });
     fixture.listen(0, "127.0.0.1");
     await once(fixture, "listening");
@@ -184,13 +192,89 @@ export async function runArtifactBusE2E(binary, fixtureBytes, { signal } = {}) {
         const previewBody = await previewPage.text();
         assert.match(previewBody, /P-002/);
 
+        let downloadEvents;
+        if (testDownloadEvents) {
+            const publishedReports = async () => {
+                const { artifacts } = await browser.tool("list_tab_artifacts");
+                return artifacts.filter(artifact => artifact.sandbox_runtime === "unkernel").map(artifact => artifact.artifact_id);
+            };
+            const reportsBefore = await publishedReports();
+            const requestsBefore = filenames.map(name => requests.get(name));
+            for (const [index, name] of filenames.entries()) {
+                downloadGates.set(name, Promise.withResolvers());
+                await browser.tool("click", { tab_id: browser.tab_id, selector: "#csv-" + index });
+            }
+            const downloadIds = await wait(async () => {
+                const { downloads } = await browser.tool("list_downloads", { status: "in_progress" });
+                const ids = filenames.map(name => downloads.find(download => new URL(download.url).pathname === "/" + name)?.download_id);
+                return ids.every(Number.isSafeInteger) ? ids : null;
+            }, "dos descargas CSV en curso");
+            assert.notEqual(downloadIds[0], downloadIds[1]);
+            assert.ok(downloadIds.every(id => ![...inputs, ...auto.inputs].some(input => input.download_id === id)));
+            await wait(() => app.evaluate('return !document.getElementById("start").disabled;'), "mesa lista para observar descargas");
+            const rejected = await app.page("watch_downloads_and_reconcile", {
+                tab_id: browser.tab_id, orders_download_id: downloadIds[0], payments_download_id: downloadIds[0],
+            });
+            assert.equal((rejected.result ?? rejected).code, "START_FAILED");
+            const newReply = await app.page("watch_downloads_and_reconcile", {
+                tab_id: browser.tab_id, orders_download_id: downloadIds[0], payments_download_id: downloadIds[1],
+            });
+            const watching = newReply.result ?? newReply;
+            assert.equal(watching.phase, "waiting_for_downloads", JSON.stringify(watching));
+            const jobUrl = new URL("api/runs/" + watching.id, desk.url);
+
+            downloadGates.get(filenames[0]).resolve();
+            await wait(async () => {
+                const { downloads } = await browser.tool("list_downloads", { status: "completed" });
+                return downloads.some(download => download.download_id === downloadIds[0]);
+            }, "finalización del primer CSV");
+            const waiting = await (await request(jobUrl)).json();
+            assert.equal(waiting.phase, "waiting_for_downloads");
+            assert.equal(waiting.status, "running");
+            assert.equal((await request(jobUrl.href + "/report")).status, 404);
+            assert.deepEqual(await publishedReports(), reportsBefore);
+
+            downloadGates.get(filenames[1]).resolve();
+            const observed = await wait(async () => {
+                const job = await (await request(jobUrl)).json();
+                if (job.status === "failed")
+                    throw new Error(job.error);
+                return job.status === "complete" ? job.report : null;
+            }, "informe tras los dos eventos de descarga");
+            assert.equal(observed.preview.status, "opened");
+            assert.deepEqual(observed.inputs.map(input => input.download_id), downloadIds);
+            assert.deepEqual(observed.inputs.map(input => input.sha256), auto.inputs.map(input => input.sha256));
+            assert.deepEqual(filenames.map(name => requests.get(name)), requestsBefore.map(count => count + 1));
+            const eventsArtifact = await browser.getArtifact(observed.report_artifact_id);
+            assert.equal(eventsArtifact.status, 200);
+            assert.deepEqual(Buffer.from(await eventsArtifact.arrayBuffer()), autoPayload);
+            const lineage = JSON.parse(Buffer.from(eventsArtifact.headers.get("X-Ladybird-Artifact-Lineage"), "base64"));
+            assert.equal(lineage.run_id, observed.run_id);
+            assert.deepEqual(lineage.inputs.filter(input => input.artifact_id),
+                observed.inputs.map(({ artifact_id, sha256 }) => ({ artifact_id, sha256 })));
+            await wait(() => app.evaluate('return !document.getElementById("start").disabled;'), "mesa lista después del informe por eventos");
+            const replay = await app.page("watch_downloads_and_reconcile", {
+                tab_id: browser.tab_id, orders_download_id: downloadIds[0], payments_download_id: downloadIds[1],
+            });
+            assert.equal((replay.result ?? replay).id, watching.id);
+            assert.equal((replay.result ?? replay).status, "complete");
+            assert.deepEqual((await publishedReports()).filter(id => !reportsBefore.includes(id)), [observed.report_artifact_id]);
+            downloadEvents = { waiting_after_first_csv: true, rejected_repeated_id: true, replay_reused_run: true, reports_published: 1,
+                inputs: observed.inputs, run_id: observed.run_id, report_artifact_id: observed.report_artifact_id,
+                preview: observed.preview, lineage };
+        }
+
         const results = { pass: true, app_mode: true, loopback: true, rejects_missing_or_repeated_ids: true,
-            webmcp_actions: ["download_and_reconcile"], reused_previous_downloads: false,
+            webmcp_actions: downloadEvents ? ["download_and_reconcile", "watch_downloads_and_reconcile"] : ["download_and_reconcile"],
+            reused_previous_downloads: false,
             inputs: auto.inputs, run_id: auto.run_id, report_artifact_id: auto.report_artifact_id,
             report_sha256: sha256(autoPayload), counts: report.counts, published_lineage: autoLineage,
-            preview: { ...auto.preview, loopback: true, checked_folio: "P-002" }, captured_inputs_regression: visible };
+            preview: { ...auto.preview, loopback: true, checked_folio: "P-002" }, captured_inputs_regression: visible,
+            ...(downloadEvents ? { download_events: downloadEvents } : {}) };
         return { results, report: auto, payload: autoPayload };
     } finally {
+        for (const gate of downloadGates.values())
+            gate.resolve();
         await Promise.allSettled([app?.close(), browser?.close()]);
         desk?.server.close();
         fixture.close();
@@ -202,7 +286,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (!binary)
         throw new Error("Uso: node tests/artifact-bus-e2e.mjs <Ladybird> [directorio de resultados]");
     const fixtureBytes = await Promise.all(fixtureNames.map(name => readFile(new URL("fixtures/" + name, import.meta.url))));
-    const { results, report, payload } = await runArtifactBusE2E(binary, fixtureBytes);
+    const { results, report, payload } = await runArtifactBusE2E(binary, fixtureBytes, { testDownloadEvents: true });
     if (output) {
         await mkdir(output, { recursive: true });
         await writeFile(join(output, "resultados.json"), JSON.stringify(results, null, 2) + "\n");

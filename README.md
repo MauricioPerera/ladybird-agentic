@@ -36,6 +36,21 @@ See [build instructions](Documentation/BuildInstructionsLadybird.md) for informa
 
 Ladybird runs on Linux, macOS, Windows (native builds without renderer sandbox yet, or WSL2), and many other \*Nixes.
 
+### Ladybird Agentic for Windows x64
+
+- [Download the Windows x64 portable ZIP for `e9c4204`](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-e9c4204-Windows-x86_64-portable.zip) · [ZIP SHA-256](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-e9c4204-Windows-x86_64-portable.zip.sha256)
+
+  SHA-256 `4679d144f6d98dc13250bb41715f6c118769d4be24d884477eae3d5fb104572a`
+- [Download the Windows x64 installer for `e9c4204`](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-e9c4204-Windows-x86_64-setup.exe) · [Installer SHA-256](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-e9c4204-Windows-x86_64-setup.exe.sha256)
+
+  SHA-256 `060341126ecce54ec3b726d12fd343af5012e763cffeb926d437a3fbef90d5f5`
+
+An in-place upgrade from `4d132d4` to `e9c4204` on Windows 11 x64 preserved all 12 files in a synthetic profile.
+Ladybird started successfully and retained its history entry, bookmark, settings, cookie, and `localStorage` value.
+
+The extracted portable build booted Unkernel in a Worker inside a visible Ladybird tab over loopback. All 4,096 pixels in the 64 × 64 framebuffer matched, and both the guest command and Ladybird exited with code `0`. Experimental JSPI is disabled by default.
+[Release notes and verification](https://github.com/MauricioPerera/ladybird-agentic/releases/tag/windows-x86_64-latest) · [JSPI setup and test procedure](Documentation/ExperimentalWasmJspi.es.md)
+
 ## How do I read the documentation?
 
 Code-related documentation can be found in the [documentation](Documentation/) folder. For this fork's MCP, security shield, container, and extension capabilities, see [FORK.md](FORK.md) and the [Fork Architecture Manual](Documentation/ForkArchitectureAndCapabilities.md).

@@ -6,11 +6,12 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { validateLadybirdMcpUrl } from "../../Tools/ArtifactBus/client.mjs";
-import { captureDownloads, connectSourceBrowser, openReportPreview, validDownloadPlan } from "./download-flow.mjs";
+import { captureDownloads, connectSourceBrowser, openReportPreview, validDownloadPlan, validDownloadWatch, waitForDownloads } from "./download-flow.mjs";
 import { reconcile } from "./unkernel.mjs";
 
 const maxFileBytes = 64 * 1024;
 const maxRequestBytes = 8 * maxFileBytes;
+const downloadWatchKey = Symbol("downloadWatchKey");
 const assets = new Map(await Promise.all([
     ["", "index.html", "text/html"],
     ["app.js", "app.js", "text/javascript"],
@@ -49,8 +50,12 @@ export async function startServer({ artifactBus, signal } = {}) {
     let active = false;
     let origin;
 
-    async function reconcileRun(run, orders, payments, plan) {
-        const downloads = plan ? await captureDownloads(browser, plan) : null;
+    async function reconcileRun(run, orders, payments, plan, watch) {
+        let downloads;
+        if (plan)
+            downloads = await captureDownloads(browser, plan);
+        else if (watch)
+            downloads = await waitForDownloads(browser, watch);
         run.phase = "reconciling";
         const report = await reconcile(...(downloads ?? [orders, payments]), artifactBus, { signal });
         if (downloads) {
@@ -107,10 +112,19 @@ export async function startServer({ artifactBus, signal } = {}) {
             const orders = input?.orders;
             const payments = input?.payments;
             const plan = input?.download_plan;
+            const watch = input?.download_watch;
             const fromBus = orders?.artifact_id !== undefined || payments?.artifact_id !== undefined;
-            if (plan !== undefined) {
-                if (!validDownloadPlan(plan) || orders !== undefined || payments !== undefined) {
+            if (plan !== undefined || watch !== undefined) {
+                if (orders !== undefined || payments !== undefined || (plan !== undefined && watch !== undefined)) {
+                    json(response, 400, { error: "Elige una sola forma de indicar los dos CSV." });
+                    return;
+                }
+                if (plan !== undefined && !validDownloadPlan(plan)) {
                     json(response, 400, { error: "Indica la pestaña y los dos enlaces con sus nombres CSV." });
+                    return;
+                }
+                if (watch !== undefined && !validDownloadWatch(watch)) {
+                    json(response, 400, { error: "Indica la pestaña y dos IDs de descarga distintos para pedidos y pagos." });
                     return;
                 }
                 if (!browser) {
@@ -132,16 +146,28 @@ export async function startServer({ artifactBus, signal } = {}) {
                 json(response, 400, { error: "Selecciona dos CSV UTF-8 de hasta 64 KiB cada uno." });
                 return;
             }
+            const watchKey = watch && `${watch.tab_id}:${watch.orders_download_id}:${watch.payments_download_id}`;
+            if (watchKey) {
+                const existing = [...runs.values()].find(job => job[downloadWatchKey] === watchKey && job.status !== "failed");
+                if (existing) {
+                    const { id, status, phase } = existing;
+                    json(response, status === "running" ? 202 : 200, { id, status, phase });
+                    return;
+                }
+            }
             if (active) {
                 json(response, 409, { error: "Ya hay una conciliación en curso." });
                 return;
             }
             active = true;
-            const run = { id: randomUUID(), status: "running", phase: plan ? "downloading" : "reconciling" };
+            const phase = watch ? "waiting_for_downloads" : plan ? "downloading" : "reconciling";
+            const run = { id: randomUUID(), status: "running", phase };
+            if (watchKey)
+                run[downloadWatchKey] = watchKey;
             if (runs.size >= 12)
                 runs.delete(runs.keys().next().value);
             runs.set(run.id, run);
-            reconcileRun(run, orders, payments, plan).then(report => {
+            reconcileRun(run, orders, payments, plan, watch).then(report => {
                 Object.assign(run, { status: "complete", report });
             }, error => {
                 Object.assign(run, { status: "failed", error: error.message });
