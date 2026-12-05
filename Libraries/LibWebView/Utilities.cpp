@@ -6,6 +6,7 @@
  */
 
 #include <AK/AnyOf.h>
+#include <AK/CharacterTypes.h>
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
 #include <AK/LexicalPath.h>
@@ -28,26 +29,51 @@
 namespace WebView {
 
 #if defined(AK_OS_WINDOWS)
-static ErrorOr<ByteString> final_path_for_file_handle(int fd)
+struct OpenedWindowsPath {
+    ByteString path;
+    LocalFileRoot::FileIdentity file_identity;
+};
+
+static ErrorOr<OpenedWindowsPath> opened_windows_path_for_file_handle(int fd)
 {
-    auto handle = to_handle(fd);
-    auto required_size = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (required_size == 0)
+    FILE_ID_INFO file_id_info {};
+    if (!GetFileInformationByHandleEx(to_handle(fd), FileIdInfo, &file_id_info, sizeof(file_id_info)))
         return Error::from_windows_error();
+    return OpenedWindowsPath {
+        TRY(LocalFileRoot::canonical_path_for_open_file(fd)),
+        {
+            file_id_info.VolumeSerialNumber,
+            Array<u8, 16>::from_span({ file_id_info.FileId.Identifier, sizeof(file_id_info.FileId.Identifier) }),
+        },
+    };
+}
 
-    Vector<wchar_t> path_buffer;
-    TRY(path_buffer.try_resize(required_size));
-    auto path_length = GetFinalPathNameByHandleW(handle, path_buffer.data(), required_size, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (path_length == 0 || path_length >= required_size)
-        return Error::from_windows_error();
-
-    auto path = TRY(Utf16View { reinterpret_cast<char16_t const*>(path_buffer.data()), path_length }.to_byte_string());
+static bool path_uses_alternate_data_stream(StringView path)
+{
     if (path.starts_with("\\\\?\\UNC\\"sv))
-        path = ByteString::formatted("\\\\{}", path.substring_view(8));
-    else if (path.starts_with("\\\\?\\"sv))
-        path = path.substring(4);
-    // Normalized handle paths preserve the filesystem spelling, including case-sensitive components.
-    return LexicalPath::canonicalized_path(path).replace("\\"sv, "/"sv, ReplaceMode::All);
+        path = path.substring_view(8);
+    else if (path.starts_with("\\\\?\\"sv) || path.starts_with("\\\\.\\"sv))
+        path = path.substring_view(4);
+
+    auto first_colon = path.find(':');
+    if (!first_colon.has_value())
+        return false;
+    if (*first_colon != 1 || !is_ascii_alpha(path[0]))
+        return true;
+    return path.find(':', *first_colon + 1).has_value();
+}
+
+static bool opened_path_is_covered_by_root(OpenedWindowsPath const& opened_path, OpenedWindowsPath const& opened_root, LocalFileRoot::Scope scope)
+{
+    if (opened_path.file_identity.volume_serial_number != opened_root.file_identity.volume_serial_number)
+        return false;
+    if (opened_path.path == opened_root.path)
+        return scope == LocalFileRoot::Scope::Directory || opened_path.file_identity == opened_root.file_identity;
+    if (scope == LocalFileRoot::Scope::File)
+        return false;
+    if (!opened_path.path.starts_with(opened_root.path))
+        return false;
+    return opened_root.path.ends_with('/') || opened_path.path[opened_root.path.length()] == '/';
 }
 #endif
 
@@ -70,14 +96,74 @@ ErrorOr<Web::HTML::SelectedFile> create_selected_file(ByteString const& file_pat
 static ErrorOr<OpenedLocalFile> open_local_file(ByteString const& path, Optional<ReadonlySpan<LocalFileRoot>> roots)
 {
 #if defined(AK_OS_WINDOWS)
-    // FIXME: Check the roots here too, once FileSystem::real_path() resolves links and drive-letter paths.
-    (void)roots;
+    if (roots.has_value() && path_uses_alternate_data_stream(path))
+        return Error::from_errno(EACCES);
+
     auto file = TRY(Core::File::open(path, Core::File::OpenMode::Read));
 
     // Files and directories are disk handles, while devices and pipes are not.
     if (GetFileType(to_handle(file->fd())) != FILE_TYPE_DISK)
         return Error::from_errno(EACCES);
-    return OpenedLocalFile { IPC::File::adopt_file(move(file)), LexicalPath::canonicalized_path(path) };
+    auto stat = TRY(file->stat());
+    if (!S_ISREG(stat.st_mode) && !S_ISDIR(stat.st_mode))
+        return Error::from_errno(EACCES);
+
+    auto final_path = LocalFileRoot::canonical_path_for_open_file(file->fd());
+    if (roots.has_value() && final_path.is_error())
+        return final_path.release_error();
+    bool canonical_path_is_handle_derived = !final_path.is_error();
+    auto canonical_path = canonical_path_is_handle_derived
+        ? final_path.release_value()
+        : LexicalPath::canonicalized_path(path).replace("\\"sv, "/"sv, ReplaceMode::All);
+    if (roots.has_value() && path_uses_alternate_data_stream(canonical_path))
+        return Error::from_errno(EACCES);
+
+    if (roots.has_value()) {
+        FILE_ID_INFO file_id_info {};
+        if (!GetFileInformationByHandleEx(to_handle(file->fd()), FileIdInfo, &file_id_info, sizeof(file_id_info)))
+            return Error::from_windows_error();
+        OpenedWindowsPath opened_path {
+            canonical_path,
+            {
+                file_id_info.VolumeSerialNumber,
+                Array<u8, 16>::from_span({ file_id_info.FileId.Identifier, sizeof(file_id_info.FileId.Identifier) }),
+            },
+        };
+
+        bool is_covered = false;
+        for (auto const& root : *roots) {
+            if (!root.file_identity.has_value() || path_uses_alternate_data_stream(root.path))
+                continue;
+
+            // Roots are recorded from final paths. Refusing a reparse point here prevents a saved grant from being
+            // retargeted, while the requested path may follow links because its final, retained handle is authorized.
+            auto root_file_or_error = Core::File::open(root.path, Core::File::OpenMode::Read | Core::File::OpenMode::NoFollow);
+            if (root_file_or_error.is_error())
+                continue;
+            auto root_file = root_file_or_error.release_value();
+            auto matches_root = root.matches_open_file(root_file->fd());
+            if (matches_root.is_error() || !matches_root.value())
+                continue;
+
+            auto opened_root_or_error = opened_windows_path_for_file_handle(root_file->fd());
+            if (opened_root_or_error.is_error())
+                continue;
+            if (opened_path_is_covered_by_root(opened_path, opened_root_or_error.value(), root.scope)) {
+                is_covered = true;
+                break;
+            }
+        }
+        if (!is_covered)
+            return Error::from_errno(EACCES);
+    }
+
+    Optional<LocalFileRoot> exact_file_root;
+    if (!roots.has_value() && S_ISREG(stat.st_mode)) {
+        auto bound_root = LocalFileRoot::create_bound(canonical_path, LocalFileRoot::Scope::File, file->fd());
+        if (!bound_root.is_error())
+            exact_file_root = bound_root.release_value();
+    }
+    return OpenedLocalFile { IPC::File::adopt_file(move(file)), move(canonical_path), move(exact_file_root), canonical_path_is_handle_derived };
 #else
     auto canonical_path = TRY(FileSystem::real_path(path));
     if (roots.has_value() && !any_of(*roots, [&](auto const& root) { return root.covers(canonical_path); }))
@@ -106,7 +192,6 @@ static ErrorOr<OpenedLocalFile> open_local_file(ByteString const& path, Optional
 
 ErrorOr<OpenedLocalFile> open_local_file_for_renderer(ByteString const& path, ReadonlySpan<LocalFileRoot> roots)
 {
-    // NB: Windows doesn't check the roots yet, so a renderer without any is refused before it gets there.
     if (roots.is_empty())
         return Error::from_errno(EACCES);
     return open_local_file(path, roots);
@@ -156,8 +241,8 @@ ErrorOr<NonnullRefPtr<MCPUploadFile>> open_and_validate_mcp_upload_file(StringVi
     if (!S_ISREG(stat.st_mode))
         return Error::from_errno(EACCES);
 
-    auto final_root = TRY(final_path_for_file_handle(root->fd()));
-    auto final_file = TRY(final_path_for_file_handle(file->fd()));
+    auto final_root = TRY(LocalFileRoot::canonical_path_for_open_file(root->fd()));
+    auto final_file = TRY(LocalFileRoot::canonical_path_for_open_file(file->fd()));
     if (!LocalFileRoot { move(final_root), LocalFileRoot::Scope::Directory }.covers(final_file))
         return Error::from_errno(EACCES);
     auto opened_file = IPC::File::adopt_file(move(file));

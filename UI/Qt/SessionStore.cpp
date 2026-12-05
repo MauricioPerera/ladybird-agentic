@@ -31,6 +31,7 @@ static constexpr u32 SESSIONS_SCHEMA_RESTART_VERSION = 10u;
 static constexpr u32 SESSIONS_SCHEMA_LOCAL_FILE_CONTENT_VERSION = 11u;
 static constexpr u32 SESSIONS_SCHEMA_LOCAL_FILE_ROOTS_VERSION = 12u;
 static constexpr u32 SESSIONS_SCHEMA_TAB_CONTAINERS_VERSION = 13u;
+static constexpr u32 SESSIONS_SCHEMA_LOCAL_FILE_ROOT_IDENTITIES_VERSION = 14u;
 
 // After this many unclean exits in a row, launch restore stops, so a session that crashes the browser doesn't restore
 // into the same crash every time.
@@ -319,6 +320,13 @@ ErrorOr<Database::MigrationOutcome> SessionStore::PersistedStorage::migrate_sche
             .version = SESSIONS_SCHEMA_TAB_CONTAINERS_VERSION,
             .sql = R"#(
                 ALTER TABLE SessionTabs ADD COLUMN container_id TEXT NOT NULL DEFAULT '';
+            )#"sv,
+        },
+        {
+            .version = SESSIONS_SCHEMA_LOCAL_FILE_ROOT_IDENTITIES_VERSION,
+            .sql = R"#(
+                ALTER TABLE SessionEntries ADD COLUMN local_file_root_volume_serial INTEGER;
+                ALTER TABLE SessionEntries ADD COLUMN local_file_root_file_id BLOB;
             )#"sv,
         },
     });

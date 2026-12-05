@@ -6,7 +6,9 @@
 
 #pragma once
 
+#include <AK/Array.h>
 #include <AK/ByteString.h>
+#include <AK/Error.h>
 #include <AK/Optional.h>
 #include <AK/StringView.h>
 #include <AK/Variant.h>
@@ -21,10 +23,22 @@ struct WEBVIEW_API LocalFileRoot {
         File,
     };
 
+    struct FileIdentity {
+        u64 volume_serial_number { 0 };
+        Array<u8, 16> file_id {};
+
+        bool operator==(FileIdentity const&) const = default;
+    };
+
     ByteString path;
     Scope scope { Scope::Directory };
+    Optional<FileIdentity> file_identity;
 
     bool covers(StringView canonical_path) const;
+    static ErrorOr<ByteString> canonical_path_for_open_file(int opened_file_fd);
+    static ErrorOr<LocalFileRoot> create_bound(ByteString path, Scope);
+    static ErrorOr<LocalFileRoot> create_bound(ByteString path, Scope, int opened_file_fd);
+    ErrorOr<bool> matches_open_file(int opened_file_fd) const;
     bool operator==(LocalFileRoot const&) const = default;
 };
 
@@ -40,7 +54,7 @@ public:
     LocalFileGrantPolicy() = default;
     LocalFileGrantPolicy(ByteString home_directory, Vector<ByteString> profile_directories, Optional<ByteString> root_for_tests = {});
 
-    LocalFileRoot root_for_opened_file(ByteString const& canonical_file_path) const;
+    LocalFileRoot root_for_opened_file(ByteString const& canonical_file_path, Optional<LocalFileRoot> exact_file_root = {}, bool canonical_path_is_handle_derived = true) const;
 
     // A saved root, if it's still allowed. A disallowed directory root is dropped, since narrowing it to a file root
     // wouldn't keep access to its contents.
