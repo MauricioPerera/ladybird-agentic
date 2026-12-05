@@ -13,6 +13,7 @@
 #include <AK/JsonValue.h>
 #include <AK/LexicalPath.h>
 #include <AK/Random.h>
+#include <AK/ScopeGuard.h>
 #include <AK/StringBuilder.h>
 #include <LibCore/DirIterator.h>
 #include <LibCore/Directory.h>
@@ -37,6 +38,8 @@ namespace WebView {
 static constexpr size_t MAX_APP_REQUEST_BYTES = 8 * 1024 * 1024;
 static constexpr size_t MAX_APP_IPC_FILE_BYTES = 4 * 1024 * 1024;
 static constexpr size_t MAX_APP_BINARY_FILE_BYTES = 128 * 1024 * 1024;
+static constexpr size_t MAX_APP_STATIC_ASSET_BYTES = 128 * 1024 * 1024;
+static constexpr size_t MAX_APP_STATIC_ASSET_BYTES_IN_FLIGHT = 128 * 1024 * 1024;
 static constexpr size_t MAX_ACTIVE_APP_CONNECTIONS = 64;
 static constexpr size_t MAX_APP_SSE_CLIENTS = 16;
 static constexpr size_t MAX_SERVICE_NOTIFICATIONS = 200;
@@ -1243,6 +1246,25 @@ private:
             return;
         }
 
+        if (auto sec_fetch_site = find_header(request, "Sec-Fetch-Site"sv); sec_fetch_site.has_value()) {
+            auto trimmed = sec_fetch_site->trim_whitespace();
+            if (!trimmed.equals_ignoring_ascii_case("same-origin"sv) && !trimmed.equals_ignoring_ascii_case("none"sv)) {
+                send_ipc_error(403, "Forbidden: Cross-site access to app asset denied"sv);
+                return;
+            }
+        }
+        auto expected_origin = m_server->origin();
+        if (auto origin = find_header(request, "Origin"sv); origin.has_value() && !constant_time_equals(origin->trim_whitespace().bytes(), expected_origin.bytes())) {
+            send_ipc_error(403, "Forbidden: Origin mismatch on app asset"sv);
+            return;
+        }
+        if (auto referer = find_header(request, "Referer"sv); referer.has_value()) {
+            if (auto parsed_ref = URL::Parser::basic_parse(*referer); !parsed_ref.has_value() || parsed_ref->origin().is_opaque() || parsed_ref->origin().serialize() != expected_origin) {
+                send_ipc_error(403, "Forbidden: Cross-origin Referer on app asset"sv);
+                return;
+            }
+        }
+
         auto decoded = URL::percent_decode(path_only);
         auto rel = decoded.view();
         if (rel.starts_with('/'))
@@ -1270,13 +1292,54 @@ private:
             send_ipc_error(404, "Unable to open asset"sv);
             return;
         }
-        auto data_or_error = file_or_error.value()->read_until_eof();
-        if (data_or_error.is_error()) {
+        auto& file = *file_or_error.value();
+        auto stat_or_error = file.stat();
+        if (stat_or_error.is_error()) {
+            send_ipc_error(500, "Unable to stat asset"sv);
+            return;
+        }
+        auto const& stat = stat_or_error.value();
+        if (!S_ISREG(stat.st_mode) || stat.st_size < 0) {
+            send_ipc_error(404, "Asset is not a regular file"sv);
+            return;
+        }
+        auto asset_size = static_cast<u64>(stat.st_size);
+        if (asset_size > MAX_APP_STATIC_ASSET_BYTES) {
+            send_ipc_error(413, "Asset exceeds 128 MiB limit"sv);
+            return;
+        }
+
+        auto content_type = mime_type_for_path(resolved_path);
+        if (!send_body) {
+            send_raw_http_response(200, content_type, {}, false, {}, static_cast<size_t>(asset_size));
+            return;
+        }
+
+        auto response_size = static_cast<size_t>(asset_size);
+        if (m_server->m_static_asset_bytes_in_flight > MAX_APP_STATIC_ASSET_BYTES_IN_FLIGHT - response_size) {
+            send_ipc_error(503, "Static asset response capacity exceeded"sv);
+            return;
+        }
+        m_server->m_static_asset_bytes_in_flight += response_size;
+        ScopeGuard release_response_bytes = [&] {
+            m_server->m_static_asset_bytes_in_flight -= response_size;
+        };
+
+        ByteBuffer body;
+        if (response_size > 0) {
+            auto body_or_error = ByteBuffer::create_uninitialized(response_size);
+            if (body_or_error.is_error()) {
+                send_ipc_error(500, "Unable to allocate asset response"sv);
+                return;
+            }
+            body = body_or_error.release_value();
+        }
+        if (auto read_result = file.read_until_filled(body.bytes()); read_result.is_error()) {
             send_ipc_error(500, "Unable to read asset"sv);
             return;
         }
 
-        send_raw_http_response(200, mime_type_for_path(resolved_path), data_or_error.value().bytes(), send_body);
+        send_raw_http_response(200, content_type, body.bytes(), true, {}, response_size);
     }
 
     void handle_webhook_request(HTTP::HttpRequest const& request, StringView path_only)

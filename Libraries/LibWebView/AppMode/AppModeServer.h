@@ -292,6 +292,7 @@ private:
     RefPtr<Core::Timer> m_cron_timer;
     HashMap<String, String> m_cron_last_slot;
     HashTable<NonnullRefPtr<Connection>> m_connections;
+    size_t m_static_asset_bytes_in_flight { 0 };
     bool m_is_shutting_down { false };
 };
 

@@ -232,6 +232,10 @@ TEST_CASE(app_mode_server_assets_auth_and_fs_jail)
     MUST(index_file->write_until_depleted("<!doctype html><html><body>OK</body></html>"sv.bytes()));
     index_file->close();
 
+    auto oversized_asset = MUST(Core::File::open(LexicalPath::join(app_dir, "oversized.bin"sv).string(), Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+    MUST(oversized_asset->truncate(128 * 1024 * 1024 + 1));
+    oversized_asset->close();
+
     auto outside_file = MUST(Core::File::open(LexicalPath::join(root, "secret.txt"sv).string(), Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
     MUST(outside_file->write_until_depleted("top-secret"sv.bytes()));
     outside_file->close();
@@ -261,6 +265,27 @@ TEST_CASE(app_mode_server_assets_auth_and_fs_jail)
     auto root_resp = send_app_http(port, "GET"sv, "/"sv);
     EXPECT_EQ(root_resp.status_code, 200);
     EXPECT(root_resp.body.contains("OK"sv));
+
+    auto root_head_resp = send_app_http(port, "HEAD"sv, "/"sv);
+    EXPECT_EQ(root_head_resp.status_code, 200);
+    EXPECT(root_head_resp.raw_body.is_empty());
+    EXPECT(root_head_resp.headers.contains("Content-Length: 43"sv));
+
+    auto same_origin_asset_resp = send_app_http(port, "GET"sv, "/"sv, {}, origin, {}, "Sec-Fetch-Site: same-origin\r\n"sv);
+    EXPECT_EQ(same_origin_asset_resp.status_code, 200);
+    EXPECT(same_origin_asset_resp.body.contains("OK"sv));
+
+    auto cross_site_asset_resp = send_app_http(port, "GET"sv, "/"sv, {}, {}, {}, "Sec-Fetch-Site: cross-site\r\n"sv);
+    EXPECT_EQ(cross_site_asset_resp.status_code, 403);
+
+    auto cross_origin_asset_resp = send_app_http(port, "GET"sv, "/"sv, {}, "https://evil.example"sv);
+    EXPECT_EQ(cross_origin_asset_resp.status_code, 403);
+
+    auto oversized_asset_resp = send_app_http(port, "GET"sv, "/oversized.bin"sv);
+    EXPECT_EQ(oversized_asset_resp.status_code, 413);
+
+    auto oversized_asset_head_resp = send_app_http(port, "HEAD"sv, "/oversized.bin"sv);
+    EXPECT_EQ(oversized_asset_head_resp.status_code, 413);
 
     auto bridge_resp = send_app_http(port, "GET"sv, "/__ladybird_bridge.js"sv);
     EXPECT_EQ(bridge_resp.status_code, 200);
