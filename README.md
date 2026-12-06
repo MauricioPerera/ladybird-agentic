@@ -38,17 +38,20 @@ Ladybird runs on Linux, macOS, Windows (native builds without renderer sandbox y
 
 ### Ladybird Agentic for Windows x64
 
-- [Download the Windows x64 portable ZIP for `26fbc311310e`](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-26fbc31-Windows-x86_64-portable.zip) · [ZIP SHA-256](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-26fbc31-Windows-x86_64-portable.zip.sha256)
+- [Download the Windows x64 portable ZIP for `a5ce1def6aa5`](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-a5ce1de-Windows-x86_64-portable.zip) · [ZIP SHA-256](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-a5ce1de-Windows-x86_64-portable.zip.sha256)
 
-  SHA-256 `5f41c603c5c1922848b2fc5f76a4e165faca00d5327501854eea3da43725087e`
-- [Download the Windows x64 installer for `26fbc311310e`](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-26fbc31-Windows-x86_64-setup.exe) · [Installer SHA-256](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-26fbc31-Windows-x86_64-setup.exe.sha256)
+  SHA-256 `85750546269dc2947ba4da5947d5127e021d1202444b88667e3c5c59f87cd249`
+- [Download the Windows x64 installer for `a5ce1def6aa5`](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-a5ce1de-Windows-x86_64-setup.exe) · [Installer SHA-256](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-a5ce1de-Windows-x86_64-setup.exe.sha256)
 
-  SHA-256 `16cc2a2af32e1708189783e0b56687318162879d1162749bcd57cf15749dd5f2`
+  SHA-256 `ff9b2044a9194fc944b0dbcdf4766389caa7b130012ce05e7cecb22b647c4209`
 
-The in-place upgrade from `087078f` to `26fbc311310e` on Windows 11 x64 preserved all 12 files in a synthetic profile, including its history, bookmark, settings, cookie, and `localStorage` value.
+The in-place upgrade from `26fbc311310e` to `a5ce1def6aa5` on Windows 11 x64 preserved all 12 files in a synthetic profile, including its history, bookmark, settings, cookie, and `localStorage` value.
 All 344 installed files matched the portable ZIP. The first run failed when closing the browser after a second launch. Two full reruns passed with the same packages.
 
-All 14 native App Mode tests passed, along with a loopback test from the extracted ZIP. At 128 MiB, `HEAD` returned `200` and a byte-range request returned `206`. For a file over the limit, `GET`, `HEAD`, and a byte-range request returned `413`.
+Compositor, ImageDecoder, RequestServer, and WebContent started from the extracted ZIP. The IPC checks verified that Ladybird rendered a loopback test page and that a second launch with a long named profile reached the existing process. All four native helper environment tests passed.
+The Vault opened with the synthetic passphrase and stayed locked when the browser started without it.
+
+For the earlier `26fbc311310e` build, all 14 native App Mode tests passed, along with a loopback test from the extracted ZIP. At 128 MiB, `HEAD` returned `200` and a byte-range request returned `206`. For a file over the limit, `GET`, `HEAD`, and a byte-range request returned `413`.
 Reopening the same App Mode profile offline preserved its run history and local file and key-value access. The test recorded zero new trigger runs and zero requests to the fixture service.
 
 The earlier `e9c4204` portable build booted Unkernel in a Worker inside a visible Ladybird tab over loopback. All 4,096 pixels in the 64 × 64 framebuffer matched, and both the guest command and Ladybird exited with code `0`. Experimental JSPI is disabled by default.
