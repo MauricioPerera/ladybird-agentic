@@ -459,6 +459,7 @@ TEST_CASE(app_mode_accounts_registry_and_ipc)
         .account_label = "Default"_string,
         .profile_name = "app-acct-test"_string,
         .accounts_registry_path = registry_path,
+        .enable_account_launch = true,
         .on_launch_account = [&](StringView account_id) -> ErrorOr<void> {
             launched_account = TRY(String::from_utf8(account_id));
             return {};
@@ -498,6 +499,26 @@ TEST_CASE(app_mode_accounts_registry_and_ipc)
     EXPECT(account_overflow.is_error());
     auto existing_account_update = TRY_OR_FAIL(WebView::AppAccountRegistry::upsert(registry_path, "acct-test"sv, "trabajo"sv, "Trabajo Updated"sv, false));
     EXPECT_EQ(existing_account_update.label, "Trabajo Updated"_string);
+
+    bool disabled_launcher_called = false;
+    auto disabled_manifest = TRY_OR_FAIL(WebView::AppManifest::load_from_file(manifest_path));
+    auto disabled_server = TRY_OR_FAIL(WebView::AppModeServer::create({
+        .manifest = move(disabled_manifest),
+        .data_directory = LexicalPath::join(root, "disabled-data"sv).string(),
+        .account_id = "disabled"_string,
+        .account_label = "Disabled"_string,
+        .profile_name = "custom-profile"_string,
+        .accounts_registry_path = registry_path,
+        .on_launch_account = [&](StringView) -> ErrorOr<void> {
+            disabled_launcher_called = true;
+            return {};
+        },
+    }));
+    auto disabled_origin = disabled_server->origin();
+    auto disabled_launch_resp = send_app_http(disabled_server->local_port(), "POST"sv, "/__ladybird_ipc"sv, R"({"command":"accounts.launch","args":{"id":"trabajo"}})"sv,
+        disabled_origin.bytes_as_string_view(), disabled_server->session_token().bytes_as_string_view());
+    EXPECT_EQ(disabled_launch_resp.status_code, 403);
+    EXPECT(!disabled_launcher_called);
 }
 
 TEST_CASE(app_mode_bridge_defers_webmcp_invocation_to_native_injection)
