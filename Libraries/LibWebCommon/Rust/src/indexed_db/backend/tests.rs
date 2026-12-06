@@ -796,6 +796,79 @@ fn overlapping_read_write_transactions_run_one_after_the_other() {
 }
 
 #[test]
+fn queued_operations_count_against_the_session_memory_limit() {
+    let mut harness = Harness::new();
+    let client = harness.client();
+    let connection = harness.database_with_records(client, &[]);
+    harness.transaction(client, connection, 1, &["store"], Mode::ReadWrite);
+    harness.transaction(client, connection, 2, &["store"], Mode::ReadWrite);
+
+    let put = |key, byte| Operation::Put {
+        store: name("store"),
+        value: vec![byte; 40],
+        key: Some(number(key)),
+        index_keys: Vec::new(),
+        no_overwrite: false,
+    };
+    let queued_put_bytes = put(1.0, 1).queued_bytes();
+    let failure_bytes = QueuedOperation::Fail(Error::new(
+        ErrorKind::QuotaExceeded,
+        "The databases of this browsing session are at their memory limit",
+    ))
+    .bytes();
+    let session = harness
+        .backend
+        .session_bytes()
+        .saturating_add(queued_put_bytes)
+        .saturating_add(failure_bytes);
+    harness.backend.set_limits(Limits {
+        storage_key: u64::MAX,
+        session,
+    });
+
+    let accepted = harness.request();
+    harness.backend.handle(
+        client,
+        Request::Operation {
+            transaction: 2,
+            request: accepted,
+            operation: put(1.0, 1),
+        },
+    );
+    let refused = harness.request();
+    harness.backend.handle(
+        client,
+        Request::Operation {
+            transaction: 2,
+            request: refused,
+            operation: put(2.0, 2),
+        },
+    );
+    assert!(harness.events().is_empty(), "a waiting transaction keeps request order");
+    let waiting = harness.backend.transactions.get(&(client, 2)).unwrap();
+    assert_eq!(waiting.queued_bytes, queued_put_bytes.saturating_add(failure_bytes));
+    assert!(matches!(
+        waiting.operations.back(),
+        Some((request, QueuedOperation::Fail(error)))
+            if *request == refused && error.kind == ErrorKind::QuotaExceeded
+    ));
+
+    let events = harness.commit(client, 1);
+    assert!(matches!(
+        &events[..],
+        [
+            (_, Event::TransactionCompleted { transaction: 1 }),
+            (_, Event::OperationSucceeded { transaction: 2, request: succeeded, .. }),
+            (_, Event::OperationFailed { transaction: 2, request: failed, error }),
+        ] if *succeeded == accepted && *failed == refused && error.kind == ErrorKind::QuotaExceeded
+    ));
+    harness.commit(client, 2);
+    harness.transaction(client, connection, 3, &["store"], Mode::ReadOnly);
+    assert_eq!(harness.get(client, 3, "store", number(1.0)), Some(vec![1; 40]));
+    assert_eq!(harness.get(client, 3, "store", number(2.0)), None);
+}
+
+#[test]
 fn a_departed_client_aborts_its_transactions_and_closes_its_connections() {
     let mut harness = Harness::new();
     let first = harness.client();
