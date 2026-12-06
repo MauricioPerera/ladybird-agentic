@@ -506,7 +506,9 @@ TEST_CASE(app_mode_accounts_registry_and_ipc)
             return {};
         },
     }));
-    auto disabled_launch_resp = send_app_http(disabled_server->local_port(), "POST"sv, "/__ladybird_ipc"sv, R"({"command":"accounts.launch","args":{"id":"trabajo"}})"sv, disabled_server->origin(), disabled_server->session_token());
+    auto disabled_origin = disabled_server->origin();
+    auto disabled_launch_resp = send_app_http(disabled_server->local_port(), "POST"sv, "/__ladybird_ipc"sv, R"({"command":"accounts.launch","args":{"id":"trabajo"}})"sv,
+        disabled_origin.bytes_as_string_view(), disabled_server->session_token().bytes_as_string_view());
     EXPECT_EQ(disabled_launch_resp.status_code, 403);
     EXPECT(!disabled_launcher_called);
 }
