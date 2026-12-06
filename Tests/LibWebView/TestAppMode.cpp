@@ -1657,22 +1657,69 @@ TEST_CASE(app_mode_offline_airgap_and_cross_origin_isolation)
         "permissions": {
             "network": "offline",
             "crossOriginIsolated": true
+        },
+        "services": {
+            "mail": {
+                "label": "Mail",
+                "defaultUrl": "https://mail.example.com/",
+                "origins": ["https://mail.example.com"],
+                "permissions": ["open", "flows"]
+            }
         }
     })JSON"sv);
     auto offline_manifest = MUST(WebView::AppManifest::load_from_file(offline_path));
     EXPECT_EQ(offline_manifest.permissions.network, WebView::AppNetworkPolicy::Offline);
     EXPECT(offline_manifest.permissions.cross_origin_isolated);
 
+    auto unrestricted_manifest = offline_manifest;
+    unrestricted_manifest.permissions.network = WebView::AppNetworkPolicy::Unrestricted;
+    {
+        auto unrestricted_server = MUST(WebView::AppModeServer::create({
+            .manifest = unrestricted_manifest,
+            .data_directory = data_dir,
+            .disable_sql_database = true,
+            .enable_webmcp_shim = false,
+        }));
+        auto persisted_trigger = unrestricted_server->save_trigger({
+            .id = "persisted-cron"_string,
+            .name = "Persisted cron"_string,
+            .type = "cron"_string,
+            .service_id = "mail"_string,
+            .flow_id = "stale-flow"_string,
+            .open_if_closed = true,
+            .cron_expr = "15 10 * * *"_string,
+        });
+        EXPECT(!persisted_trigger.is_error());
+        EXPECT(unrestricted_server->find_trigger("persisted-cron"sv).has_value());
+    }
+
+    u32 offline_flow_invocations = 0;
     {
         auto server = MUST(WebView::AppModeServer::create({
             .manifest = offline_manifest,
             .data_directory = data_dir,
             .disable_sql_database = true,
             .enable_webmcp_shim = false,
+            .on_service_run_flow = [&](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, Vector<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)>) {
+                offline_flow_invocations++;
+            },
         }));
         auto port = server->local_port();
         auto origin = server->origin();
         auto token = server->session_token();
+
+        EXPECT(!server->find_trigger("persisted-cron"sv).has_value());
+        server->evaluate_cron_at(2026, 11, 28, 10, 15, 6, 1795860900000LL);
+        EXPECT_EQ(offline_flow_invocations, 0u);
+        EXPECT(server->save_trigger({
+            .id = "offline-trigger"_string,
+            .name = "Offline trigger"_string,
+            .type = "cron"_string,
+            .service_id = "mail"_string,
+            .flow_id = "offline-flow"_string,
+            .cron_expr = "15 10 * * *"_string,
+        }).is_error());
+        EXPECT(server->set_trigger_enabled("persisted-cron"sv, true).is_error());
 
         auto page = send_app_http(port, "GET"sv, "/"sv);
         EXPECT_EQ(page.status_code, 200);
@@ -1703,6 +1750,10 @@ TEST_CASE(app_mode_offline_airgap_and_cross_origin_isolation)
         EXPECT_EQ(blocked_reg.status_code, 403);
         auto blocked_call = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.callTool","args":{"serviceId":"mail","toolName":"t"}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
         EXPECT_EQ(blocked_call.status_code, 403);
+        auto blocked_flow_save = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"JSON({"command":"flows.save","args":{"flow":{"id":"stale-flow","name":"Stale Flow","steps":[]}}})JSON"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
+        EXPECT_EQ(blocked_flow_save.status_code, 403);
+        auto blocked_trigger_enable = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"triggers.setEnabled","args":{"id":"persisted-cron","enabled":true}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
+        EXPECT_EQ(blocked_trigger_enable.status_code, 403);
         auto blocked_hook = send_app_http(port, "POST"sv, "/__ladybird_webhook/hook1"sv, R"({"x":1})"sv);
         EXPECT_EQ(blocked_hook.status_code, 403);
 
