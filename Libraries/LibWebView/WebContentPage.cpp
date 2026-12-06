@@ -2267,7 +2267,7 @@ void WebContentPage::did_request_file_picker(Web::HTML::CrossProcessId requestin
 {
     // A file picker needs and consumes the activation of the user's input. Trust only the active document and input
     // that the UI process tracks; a compromised renderer can forge both this request and its own activation state.
-    if (!hosts_active_document_with_id(requesting_document_id) || !consume_transient_user_activation()) {
+    if (Application::the().is_bundled_unkernel_desktop() || !hosts_active_document_with_id(requesting_document_id) || !consume_transient_user_activation()) {
         async_file_picker_closed({});
         return;
     }
@@ -2324,7 +2324,7 @@ void WebContentPage::did_change_background_color(Gfx::Color color)
 //     with a copy or paste shortcut, a click on a page control, or the browser's Paste command.
 void WebContentPage::did_insert_clipboard_item(Web::Clipboard::SystemClipboardItem item, String, Optional<Web::HTML::CrossProcessId> writing_document_id)
 {
-    if (!has_transient_user_activation())
+    if (Application::the().is_bundled_unkernel_desktop() || !has_transient_user_activation())
         return;
 
     // A page writes only text, HTML and PNG data. Any other format can carry more, like a list of file URLs that the
@@ -2700,7 +2700,7 @@ void WebContentPage::did_update_indexed_database(String update)
 void WebContentPage::did_request_clipboard_entries_for_paste(u64 request_id)
 {
     Vector<Web::Clipboard::SystemClipboardItem> items;
-    if (!may_synthesize_input(*this) && !view().take_paste_shortcut_handled_by({}, *this)) {
+    if (Application::the().is_bundled_unkernel_desktop() || (!may_synthesize_input(*this) && !view().take_paste_shortcut_handled_by({}, *this))) {
         async_retrieved_clipboard_entries(request_id, items);
         return;
     }
@@ -2719,7 +2719,7 @@ void WebContentPage::did_request_clipboard_entries(u64 request_id, Web::HTML::Cr
 {
     Vector<Web::Clipboard::SystemClipboardItem> items;
     auto document = hosted_document_with_id(reading_document_id);
-    if (!document || !has_transient_user_activation()) {
+    if (Application::the().is_bundled_unkernel_desktop() || !document || !has_transient_user_activation()) {
         async_retrieved_clipboard_entries(request_id, items);
         return;
     }
@@ -3093,6 +3093,8 @@ void WebContentPage::did_destroy_child_frame(Web::HTML::CrossProcessId frame_id)
 
 Messages::WebContentClient::DidStartDownloadWithoutRequestResponse WebContentPage::did_start_download_without_request(URL::URL url, ByteString suggested_filename, Optional<u64> total_size)
 {
+    if (Application::the().is_bundled_unkernel_desktop())
+        return { Optional<u64> {} };
     auto destination = choose_download_destination_or_report_error(url, suggested_filename);
     if (!destination.has_value())
         return { Optional<u64> {} };
@@ -3116,6 +3118,8 @@ Messages::WebContentClient::DidStartDownloadWithoutRequestResponse WebContentPag
 
 Messages::WebContentClient::DidStartDownloadResponse WebContentPage::did_start_download(Web::HTML::CrossProcessId navigable_id, Optional<Utf16String> navigation_id, URL::URL url, ByteString suggested_filename, Optional<u64> total_size, HTTP::Cookie::SameSiteContext same_site_context, int request_server_client_id, u64 request_server_request_id, ByteBuffer initial_data, JsonValue network_response)
 {
+    if (Application::the().is_bundled_unkernel_desktop())
+        return { Optional<u64> {} };
     // A download taking over an in-flight population's response body ends that navigation without a document;
     // the reporting process ends its side when its population output says the download was handled. The body
     // identifiers preserve the original RequestServer transfer lease, so only the process and navigation that

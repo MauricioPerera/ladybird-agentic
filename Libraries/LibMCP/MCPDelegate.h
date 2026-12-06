@@ -105,6 +105,11 @@ public:
     virtual Optional<String> active_ephemeral_container_id() const { return {}; }
     virtual bool ephemeral_default_enabled() const { return true; }
     virtual bool webmcp_only_mode() const { return false; }
+    virtual bool unkernel_desktop_control_enabled() const { return false; }
+    virtual void control_unkernel_desktop(StringView, JsonObject const&, OnToolCallComplete complete)
+    {
+        complete({ .is_error = true, .text = "Unkernel desktop controls are unavailable"_string });
+    }
     virtual void on_mcp_session_closed() { }
     virtual void create_container_tool(String name, Optional<String> color, Optional<String> id, OnToolCallComplete) = 0;
 

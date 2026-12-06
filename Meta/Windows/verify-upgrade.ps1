@@ -81,6 +81,28 @@ function Test-Browser([string]$Stage) {
         }
     } until ($title -like "*Upgrade check $Stage FAIL*" -or [datetime]::UtcNow -ge $deadline)
     $report.browser[$Stage] = [ordered]@{ title = $title; data = $proof }
+    if ($Stage -eq 'updated' -and $null -ne $proof) {
+        $forwardLog = Join-Path $logs 'updated-reopen.log'
+        $forwarding = @{
+            FilePath = $exe
+            ArgumentList = @("--profile=$profileName", 'about:blank')
+            WorkingDirectory = Split-Path $exe
+            WindowStyle = 'Hidden'
+            PassThru = $true
+            RedirectStandardOutput = $forwardLog
+            RedirectStandardError = Join-Path $logs 'updated-reopen-errors.log'
+        }
+        $duplicate = Start-Process @forwarding
+        try {
+            if (!$duplicate.WaitForExit(15000) -or $duplicate.ExitCode -ne 0 -or
+                !(Select-String -LiteralPath $forwardLog -SimpleMatch 'Opening in existing process') -or $proc.HasExited) {
+                throw 'The updated browser did not forward a second launch to the existing window.'
+            }
+            $report.browser[$Stage].forwarded_second_launch = $true
+        } finally {
+            if (!$duplicate.HasExited) { $duplicate.Kill() }
+        }
+    }
     if (!$proc.CloseMainWindow() -or !$proc.WaitForExit(15000)) { throw "$Stage browser did not close normally." }
     $report.browser[$Stage].exit_code = $proc.ExitCode
     if ($proc.ExitCode -ne 0 -or !$proof.cookie -or !$proof.storage -or ($Stage -ne 'seed' -and !$proof.sentCookie)) {
