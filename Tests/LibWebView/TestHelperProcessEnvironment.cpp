@@ -33,6 +33,22 @@ TEST_CASE(helper_environment_keeps_only_allowed_variables)
     EXPECT(!request_server_environment.contains_slow("GITHUB_TOKEN=secret"sv));
 }
 
+TEST_CASE(helper_environment_keeps_ladybird_credentials_out)
+{
+    MUST(Core::Environment::set("LADYBIRD_VAULT_PASSPHRASE"sv, "vault-secret"sv, Core::Environment::Overwrite::Yes));
+    MUST(Core::Environment::set("LADYBIRD_MCP_TOKEN"sv, "mcp-secret"sv, Core::Environment::Overwrite::Yes));
+    MUST(Core::Environment::set("LADYBIRD_FUTURE_API_KEY"sv, "future-secret"sv, Core::Environment::Overwrite::Yes));
+    MUST(Core::Environment::set("Ladybird_Other_Password"sv, "case-secret"sv, Core::Environment::Overwrite::Yes));
+
+    for (auto type : { WebView::ProcessType::Compositor, WebView::ProcessType::WebContent, WebView::ProcessType::RequestServer, WebView::ProcessType::ImageDecoder, WebView::ProcessType::MediaServer, WebView::ProcessType::AudioServer, WebView::ProcessType::VideoDecoderServer, WebView::ProcessType::WebRTCClient }) {
+        auto environment = WebView::Process::helper_process_environment(type);
+        EXPECT(!environment.contains_slow("LADYBIRD_VAULT_PASSPHRASE=vault-secret"sv));
+        EXPECT(!environment.contains_slow("LADYBIRD_MCP_TOKEN=mcp-secret"sv));
+        EXPECT(!environment.contains_slow("LADYBIRD_FUTURE_API_KEY=future-secret"sv));
+        EXPECT(!environment.contains_slow("Ladybird_Other_Password=case-secret"sv));
+    }
+}
+
 TEST_CASE(helper_environment_keeps_loader_and_session_variables_out)
 {
     MUST(Core::Environment::set("LD_PRELOAD"sv, "/tmp/evil.so"sv, Core::Environment::Overwrite::Yes));

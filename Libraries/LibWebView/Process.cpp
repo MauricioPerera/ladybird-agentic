@@ -55,6 +55,48 @@ Process Process::for_browser()
     return Process { ProcessType::Browser, Core::System::getpid() };
 }
 
+static bool is_sensitive_ladybird_environment_variable(StringView name)
+{
+    static constexpr auto ladybird_prefix = "LADYBIRD_"sv;
+    static constexpr Array sensitive_name_components {
+        "CREDENTIAL"sv,
+        "CREDENTIALS"sv,
+        "KEY"sv,
+        "PASSPHRASE"sv,
+        "PASSWORD"sv,
+        "SECRET"sv,
+        "TOKEN"sv,
+    };
+
+    if (!name.starts_with(ladybird_prefix, CaseSensitivity::CaseInsensitive))
+        return false;
+
+    auto ladybird_name = name.substring_view(ladybird_prefix.length());
+    return any_of(ladybird_name.split_view('_'), [&](auto component) {
+        return any_of(sensitive_name_components, [&](auto sensitive_component) {
+            return component.equals_ignoring_ascii_case(sensitive_component);
+        });
+    });
+}
+
+static bool environment_name_equals(StringView name, StringView expected_name)
+{
+#if defined(AK_OS_WINDOWS)
+    return name.equals_ignoring_ascii_case(expected_name);
+#else
+    return name == expected_name;
+#endif
+}
+
+static bool environment_name_starts_with(StringView name, StringView expected_prefix)
+{
+#if defined(AK_OS_WINDOWS)
+    return name.starts_with(expected_prefix, CaseSensitivity::CaseInsensitive);
+#else
+    return name.starts_with(expected_prefix);
+#endif
+}
+
 void Process::did_register(Badge<ProcessManager>, u64 child_id)
 {
     m_child_id = child_id;
@@ -104,6 +146,17 @@ Vector<ByteString> Process::helper_process_environment(ProcessType type)
         "FONTCONFIG_FILE"sv,
         "FONTCONFIG_PATH"sv,
         "__CF_USER_TEXT_ENCODING"sv,
+#if defined(AK_OS_WINDOWS)
+        // Windows libraries and Core::StandardPaths consult these for fonts and per-user storage.
+        "APPDATA"sv,
+        "LOCALAPPDATA"sv,
+        "SYSTEMDRIVE"sv,
+        "SYSTEMROOT"sv,
+        "TEMP"sv,
+        "TMP"sv,
+        "USERPROFILE"sv,
+        "WINDIR"sv,
+#endif
     };
     static constexpr Array allowed_prefixes {
         "ASAN_"sv,
@@ -143,14 +196,23 @@ Vector<ByteString> Process::helper_process_environment(ProcessType type)
     Vector<ByteString> environment;
     for (auto** variable = Core::Environment::raw_environ(); *variable; ++variable) {
         auto entry = Core::Environment::Entry::from_chars(*variable);
-        auto is_allowed = allowed_names.contains_slow(entry.name) || any_of(allowed_prefixes, [&](auto prefix) { return entry.name.starts_with(prefix); });
+        // Product-prefixed configuration is generally safe to propagate, but credentials must stay in the Browser.
+        // Match components case-insensitively for Windows, where environment variable names are case-insensitive.
+        if (is_sensitive_ladybird_environment_variable(entry.name))
+            continue;
+        auto is_allowed = any_of(allowed_names, [&](auto name) { return environment_name_equals(entry.name, name); })
+            || any_of(allowed_prefixes, [&](auto prefix) { return environment_name_starts_with(entry.name, prefix); });
         if (type == ProcessType::RequestServer) {
-            is_allowed |= certificate_names.contains_slow(entry.name);
+            is_allowed |= any_of(certificate_names, [&](auto name) { return environment_name_equals(entry.name, name); });
         }
         if (type == ProcessType::AudioServer)
-            is_allowed |= audio_names.contains_slow(entry.name);
-        if (type == ProcessType::Compositor || type == ProcessType::VideoDecoderServer)
-            is_allowed |= any_of(gpu_prefixes, [&](auto prefix) { return entry.name.starts_with(prefix); });
+            is_allowed |= any_of(audio_names, [&](auto name) { return environment_name_equals(entry.name, name); });
+        if (type == ProcessType::Compositor || type == ProcessType::VideoDecoderServer) {
+            is_allowed |= any_of(gpu_prefixes, [&](auto prefix) { return environment_name_starts_with(entry.name, prefix); });
+#if defined(AK_OS_WINDOWS)
+            is_allowed |= environment_name_equals(entry.name, "QT_D3D_ADAPTER_INDEX"sv);
+#endif
+        }
         if (is_allowed)
             environment.append(entry.full_entry);
     }
@@ -205,9 +267,7 @@ static void apply_helper_spawn_options([[maybe_unused]] ProcessType type, Core::
     // Ctrl+C in the terminal that the Browser was started from must reach only the Browser, which ends its helpers once
     // it has quit. A helper that died of it first would look like a crash to a Browser that is still running.
     spawn_options.new_process_group = true;
-#if defined(AK_OS_MACOS) || defined(AK_OS_LINUX)
     spawn_options.environment = Process::helper_process_environment(type);
-#endif
 
 #if !defined(AK_OS_WINDOWS)
     // Helpers must not read the terminal or pipe that the Browser was started from.
@@ -288,7 +348,7 @@ ErrorOr<Process::ProcessAndIPCTransport> Process::spawn_and_connect_to_process(P
     // Only the helper's ends reach the helper, and only this helper.
     spawn_options.file_actions.append(Core::FileAction::DupFd { .write_fd = channel[1], .fd = channel[1] });
     spawn_options.file_actions.append(Core::FileAction::DupFd { .write_fd = broker_channel[1], .fd = broker_channel[1] });
-    TRY(Core::Environment::set("SOCKET_TAKEOVER"sv, ByteString::formatted("ipc:{};handle-broker:{}", channel[1], broker_channel[1]), Core::Environment::Overwrite::Yes));
+    spawn_options.environment->append(ByteString::formatted("SOCKET_TAKEOVER=ipc:{};handle-broker:{}", channel[1], broker_channel[1]));
 
     process = TRY(Core::Process::spawn(spawn_options));
 
