@@ -48,6 +48,7 @@ WHISPER = Path("/usr/local/libexec/ladybird-private-ui/whisper-cli")
 WHISPER_MODEL = Path("/usr/local/share/ladybird-private-mcp/ggml-base.bin")
 PDF_SOCKET = "/run/ladybird-unkernel-pdf.sock"
 PDF_TOOL = "read_whatsapp_pdf"
+PDF_IDENTITY_SCRIPT = Path(__file__).with_name("whatsapp-pdf-identity.js").read_text(encoding="utf-8")
 ARCHIVE_ADD = "archive_whatsapp_attachment"
 ARCHIVE_LIST = "list_archived_attachments"
 ARCHIVE_READ = "read_archived_attachment"
@@ -1458,23 +1459,63 @@ class Browser:
                 except ToolError:
                     pass
 
-    def read_pdf(self, name, filename, identity=None):
+    def pdf_chat_tab(self, name, identity):
         tab = self.whatsapp_tab()
         if self.elements(tab, MEDIA_CLOSE) or self.elements(tab, MESSAGE_MENU):
             raise ToolError("Ya hay un visor o un menú abierto en WhatsApp.")
         if not self.header_matches(tab, name):
             query = name[1:] if name.startswith("@") else name
             self.select_chat(tab, name, search_text=query)
-        if identity is not None:
-            self.check_shared_chat_identity(tab, name, identity)
+        self.check_shared_chat_identity(tab, name, identity)
+        return tab
+
+    def pdf_identity(self, tab, filename):
+        self.require_whatsapp(tab)
+        result = self.call(
+            "eval_js",
+            tab_id=tab,
+            script=(
+                f"if (location.origin !== {json.dumps(WHATSAPP[:-1])}) return {{document: null}};"
+                "const { Chat, Msg } = window.require('WAWebCollections');"
+                f"return {{document: ({PDF_IDENTITY_SCRIPT})(Chat, Msg, {json.dumps(filename)})}};"
+            ),
+        )
+        value = result.get("value")
+        row = value.get("document") if isinstance(value, dict) else None
+        chat_id = row.get("chatId") if isinstance(row, dict) else None
+        message_id = row.get("messageId") if isinstance(row, dict) else None
+        digest = row.get("hash") if isinstance(row, dict) else None
+        if (
+            not isinstance(chat_id, str)
+            or not re.fullmatch(r"[0-9-]{1,100}@(g\.us|c\.us|lid|s\.whatsapp\.net)", chat_id)
+            or not isinstance(message_id, str)
+            or not re.fullmatch(r"[\x21-\x7e]{1,256}", message_id)
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"[A-Za-z0-9+/]{43}=?", digest)
+        ):
+            raise ToolError("No pude identificar un único PDF con ese nombre en los metadatos del chat.")
+        sha256 = base64.b64decode(digest.rstrip("=") + "=", validate=True)
+        return {"chat_id": chat_id, "message_id": message_id, "sha256": sha256.hex()}
+
+    def resolve_pdf_identity(self, name, filename, identity):
+        tab = self.pdf_chat_tab(name, identity)
+        document = self.pdf_identity(tab, filename)
+        self.check_shared_chat_identity(tab, name, document["chat_id"])
+        if identity is not None and document["chat_id"] != identity:
+            raise ViewChanged("El chat cambió durante la selección del PDF.")
+        return document
+
+    def read_pdf(self, name, filename, identity=None, document=None):
+        tab = self.pdf_chat_tab(name, identity)
+        if document is not None and self.pdf_identity(tab, filename) != document:
+            raise ViewChanged("El PDF seleccionado cambió después de la aprobación.")
         original_drawer = bool(self.elements(tab, PDF_DRAWER))
         preview_opened = False
         try:
             self.open_pdf_gallery(tab)
-            document = self.find_pdf_card(tab, name, filename)
-            if not self.header_matches(tab, name):
-                raise ViewChanged("El chat cambió antes de seleccionar el PDF.")
-            self.call("click", tab_id=tab, ref=document["ref"])
+            card = self.find_pdf_card(tab, name, filename)
+            self.check_shared_chat_identity(tab, name, identity)
+            self.call("click", tab_id=tab, ref=card["ref"])
             preview_opened = True
             title = visible_name(filename)
             viewer_title = re.compile(r"(?:^|[·•])\s*" + re.escape(title) + r"$")
@@ -1496,14 +1537,12 @@ class Browser:
                 time.sleep(0.2)
             else:
                 raise ToolError("No pude verificar el nombre del PDF en el visor de WhatsApp.")
-            if not self.header_matches(tab, name):
-                raise ViewChanged("El chat cambió antes de descargar el PDF.")
+            self.check_shared_chat_identity(tab, name, identity)
             previous_files = {item.name for item in DOWNLOAD_DIR.iterdir()}
             previous_ids = {item["download_id"] for item in self.attachment_downloads()}
             self.call("click", tab_id=tab, element_id=handle(download[0]))
             data = self.downloaded_payload(tab, previous_ids, previous_files, expected_filename=filename)
-            if not self.header_matches(tab, name):
-                raise ViewChanged("El chat cambió durante la descarga del PDF.")
+            self.check_shared_chat_identity(tab, name, identity)
             return data
         finally:
             try:
@@ -1710,18 +1749,19 @@ class Gateway:
             if not self.pdf_slot.acquire(blocking=False):
                 raise ToolError("Ya hay otra extracción de PDF en curso.")
             try:
-                target = (container_id, name, identity, filename)
-                if container_id == DEFAULT_CONTAINER and not self.document_approvals.consume(approval_id, target):
-                    challenge = self.document_approvals.request(target)
-                    if challenge is None:
-                        raise ToolError("Hay demasiadas solicitudes de aprobación pendientes. Espera a que venzan.")
-                    return challenge
-                data = self.browser_result(
-                    method,
-                    {"chat_name": name, "filename": filename, "chat_identity": identity},
-                    container_id=container_id,
-                    timeout=80,
-                )
+                browser_deadline = time.monotonic() + 80
+                selection = {"chat_name": name, "filename": filename, "chat_identity": identity}
+                document = None
+                if container_id == DEFAULT_CONTAINER:
+                    challenge = self.prepare_pdf_approval(selection, approval_id, "read_pdf")
+                    if challenge is not None:
+                        return challenge
+                    document = selection["document"]
+                remaining = browser_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ToolError("Se agotó el tiempo para abrir el PDF.")
+                data = self.browser_result(method, selection, container_id=container_id, timeout=remaining)
+                self.verify_pdf_download(data, document)
                 return {
                     "container_id": container_id,
                     "chat": name,
@@ -1749,6 +1789,32 @@ class Gateway:
             }
         finally:
             self.transcription_slot.release()
+
+    def prepare_pdf_approval(self, selection, approval_id, operation):
+        if approval_id is not None and (
+            not isinstance(approval_id, str) or not re.fullmatch(self.document_policy.ID_PATTERN, approval_id)
+        ):
+            raise ToolError("El identificador de aprobación no es válido.")
+        document = self.browser_result(
+            "resolve_pdf_identity", selection, container_id=DEFAULT_CONTAINER, timeout=38
+        )
+        target = (
+            DEFAULT_CONTAINER, selection["chat_name"], document["chat_id"], selection["filename"], operation, document
+        )
+        if approval_id is None:
+            challenge = self.document_approvals.request(target)
+            if challenge is None:
+                raise ToolError("Hay demasiadas solicitudes de aprobación pendientes. Espera a que venzan.")
+            return challenge
+        if not self.document_approvals.consume(approval_id, target):
+            raise ToolError("La aprobación no está vigente para ese PDF. Solicita una nueva lectura.")
+        selection.update(chat_identity=document["chat_id"], document=document)
+        return None
+
+    @staticmethod
+    def verify_pdf_download(data, document):
+        if document is not None and not hmac.compare_digest(hashlib.sha256(data).hexdigest(), document["sha256"]):
+            raise ToolError("El archivo descargado no corresponde al PDF aprobado.")
 
     def archive_approval(self, profile, target, approval_id):
         if approval_id is not None and (
@@ -1837,16 +1903,24 @@ class Gateway:
             label = f"Imagen, GIF o video en el mensaje {position}, contado desde el más reciente al ejecutar"
         else:
             label = "Última nota de voz disponible al ejecutar"
-        target = (profile, name, identity, label, "save_archive")
-        challenge = self.archive_approval(profile, target, args.get("approval_id"))
+        browser_deadline = time.monotonic() + 100
+        if kind == "pdf" and profile == DEFAULT_CONTAINER:
+            challenge = self.prepare_pdf_approval(selection, args.get("approval_id"), "save_archive")
+        else:
+            target = (profile, name, identity, label, "save_archive")
+            challenge = self.archive_approval(profile, target, args.get("approval_id"))
         if challenge is not None:
             return challenge
+        remaining = browser_deadline - time.monotonic()
+        if remaining <= 0:
+            raise ToolError("Se agotó el tiempo para abrir el adjunto.")
         data, mime, filename, saved_kind = self.browser_result(
-            ARCHIVE_ADD, selection, container_id=profile, timeout=100
+            ARCHIVE_ADD, selection, container_id=profile, timeout=remaining
         )
         if not isinstance(data, bytes) or (saved_kind == "pdf" and not data.startswith(b"%PDF-")):
             raise ToolError("El contenido seleccionado no es un PDF válido.")
-        entry = self.archive.save(profile, name, identity, filename, mime, saved_kind, data)
+        self.verify_pdf_download(data, selection.get("document"))
+        entry = self.archive.save(profile, name, selection["chat_identity"], filename, mime, saved_kind, data)
         self.process_archive_entry(profile, entry, data)
         return self.archive.get(profile, entry["archive_id"])
 
@@ -1907,7 +1981,8 @@ class Gateway:
             name, identity, kind = args["chat_name"], args.get("chat_identity"), args["kind"]
             if kind == "pdf":
                 filename = args["filename"]
-                return browser.read_pdf(name, filename, identity), "application/pdf", filename, "pdf"
+                data = browser.read_pdf(name, filename, identity, args.get("document"))
+                return data, "application/pdf", filename, "pdf"
             if kind == "voice":
                 data, filename = browser.read_latest_voice(name, identity)
                 mime = {
@@ -1923,8 +1998,12 @@ class Gateway:
             return data, mime, filename, mime.split("/", 1)[0]
         if method == VOICE_TOOL:
             return browser.read_latest_voice(args["chat_name"])[0]
+        if method == "resolve_pdf_identity":
+            return browser.resolve_pdf_identity(args["chat_name"], args["filename"], args.get("chat_identity"))
         if method == PDF_TOOL:
-            return browser.read_pdf(args["chat_name"], args["filename"], args.get("chat_identity"))
+            return browser.read_pdf(
+                args["chat_name"], args["filename"], args.get("chat_identity"), args.get("document")
+            )
         if method == FILES_TOOL:
             if set(args) not in ({"chat_name", "chat_identity", "query"}, {"chat_name", "query"}):
                 raise ToolError("Indica un chat seleccionado y el nombre del archivo que buscas.")

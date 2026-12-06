@@ -6,11 +6,11 @@ import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from "@modelconte
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createDemoAuth, demoAccount, demoScope } from "./dot-demo-auth.ts";
-import { initializeEventSubscriptions, registerMcpEvents } from "./mcp-events.ts";
+import { registerMcpEvents } from "./mcp-events.ts";
+import { createEventDelivery, createEventDeliveryApp } from "./event-delivery.ts";
 import { registerLadybirdChatTools } from "./dot-whatsapp-tools.ts";
 
-export function createConnector(db: DatabaseSync, origin: URL, password: string) {
-    initializeEventSubscriptions(db);
+export function createConnector(db: DatabaseSync, origin: URL, password: string, delivery = createEventDelivery(db)) {
     const app = express();
     app.disable("x-powered-by");
     app.set("trust proxy", "loopback");
@@ -44,7 +44,7 @@ export function createConnector(db: DatabaseSync, origin: URL, password: string)
 
     app.post("/mcp", express.json({ limit: "64kb" }), async (req, res) => {
         const mcp = new McpServer({ name: "ladybird-private-mcp", version: "0.1.0" });
-        registerMcpEvents(mcp, db, owner);
+        registerMcpEvents(mcp, db, owner, delivery.revoke);
         registerLadybirdChatTools(mcp, owner);
         const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
         res.once("close", () => {
@@ -71,5 +71,9 @@ if (import.meta.main) {
     }
     const db = new DatabaseSync("/var/lib/codex-webhook/events.sqlite");
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL");
-    createConnector(db, origin, password).listen(8791, "127.0.0.1");
+    const delivery = createEventDelivery(db);
+    if (process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === "1") {
+        createEventDeliveryApp(delivery).listen({ fd: 3 });
+    }
+    createConnector(db, origin, password, delivery).listen(8791, "127.0.0.1");
 }

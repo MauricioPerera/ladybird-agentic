@@ -19,7 +19,7 @@ if database_path.is_file():
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'demo_subscriptions'"
         ).fetchone():
             rows = database.execute(
-                "SELECT id, url, secret, expires_at AS expires FROM demo_subscriptions "
+                "SELECT id, expires_at AS expires FROM demo_subscriptions "
                 "WHERE owner = ? AND topic = ? AND expires_at > ?",
                 (selector["owner"], selector["topic"], now),
             ).fetchall()

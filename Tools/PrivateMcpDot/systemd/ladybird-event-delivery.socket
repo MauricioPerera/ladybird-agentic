@@ -1,0 +1,13 @@
+[Unit]
+Description=Canal local para las entregas de eventos de Dot
+
+[Socket]
+ListenStream=/run/ladybird-event-delivery.sock
+SocketMode=0660
+SocketUser=codex-webhook
+SocketGroup=ladybird-ui
+Service=codex-webhook.service
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

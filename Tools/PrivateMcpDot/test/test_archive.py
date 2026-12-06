@@ -1,3 +1,4 @@
+import hashlib
 import importlib
 import os
 import sys
@@ -58,19 +59,42 @@ class ArchiveTests(unittest.TestCase):
         gateway.archive = self.archive
         gateway.document_policy = policy
         gateway.document_approvals = policy.DocumentApprovals(ORIGIN)
-        gateway.browser_result = Mock(return_value=(PDF, "application/pdf", "Guía.pdf", "pdf"))
+        document = {
+            "chat_id": "12@lid",
+            "message_id": "false_12@lid_fixture",
+            "sha256": hashlib.sha256(PDF).hexdigest(),
+        }
+        downloaded = PDF
+
+        def browser_result(method, selection, **_):
+            if method == "resolve_pdf_identity":
+                return dict(document)
+            self.assertEqual(selection["document"], document)
+            return downloaded, "application/pdf", "Guía.pdf", "pdf"
+
+        gateway.browser_result = Mock(side_effect=browser_result)
         gateway.pdf_slot = threading.Lock()
         gateway.transcription_slot = threading.Lock()
 
         args = {"chat_name": "Ejemplo", "chat_identity": "12@lid", "kind": "pdf", "filename": "Guía.pdf"}
         challenge = gateway.archive_tool(gateway_module.ARCHIVE_ADD, args, "personal")
-        gateway.browser_result.assert_not_called()
+        self.assertEqual([call.args[0] for call in gateway.browser_result.call_args_list], ["resolve_pdf_identity"])
         approval_id = challenge["approval_id"]
         self.assertEqual(gateway.document_approvals.portal(approval_id, approve=True)["operation"], "save_archive")
         with patch.object(gateway_module, "extract_pdf_in_unkernel", side_effect=gateway_module.ToolError("fixture")):
             saved = gateway.archive_tool(gateway_module.ARCHIVE_ADD, {**args, "approval_id": approval_id}, "personal")
         self.assertEqual(saved["processing_status"], "failed")
-        gateway.browser_result.assert_called_once()
+        self.assertEqual(
+            [call.args[0] for call in gateway.browser_result.call_args_list],
+            ["resolve_pdf_identity", "resolve_pdf_identity", gateway_module.ARCHIVE_ADD],
+        )
+
+        challenge = gateway.archive_tool(gateway_module.ARCHIVE_ADD, args, "personal")
+        changed_id = challenge["approval_id"]
+        self.assertTrue(gateway.document_approvals.portal(changed_id, approve=True)["approved"])
+        downloaded = b"%PDF-1.4 another synthetic archive fixture"
+        with self.assertRaisesRegex(gateway_module.ToolError, "no corresponde"):
+            gateway.archive_tool(gateway_module.ARCHIVE_ADD, {**args, "approval_id": changed_id}, "personal")
 
         gateway.browser_result = Mock(side_effect=AssertionError("The archive must work offline"))
         archive_id = saved["archive_id"]

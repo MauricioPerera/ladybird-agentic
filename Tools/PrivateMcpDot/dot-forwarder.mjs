@@ -3,10 +3,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
-import { postSigned } from "./mcp-events.ts";
+import { eventName } from "./mcp-events.ts";
+import { deliverEvent } from "./dot-event-delivery.mjs";
 import { createChatDirectory } from "./dot-whatsapp-directory.mjs";
 
-const eventName = "demo.message.created";
 const state = process.env.STATE_DIRECTORY;
 const config = JSON.parse(readFileSync(join(process.env.RUNTIME_DIRECTORY, "subscription.json"), "utf8"));
 const sha256 = value => createHash("sha256").update(value).digest("hex");
@@ -88,21 +88,10 @@ const bufferedIds = new Set();
 function callback() {
     const subscription = config.subscription;
     if (!subscription || subscription.expires <= Date.now()) return null;
-    const url = new URL(subscription.url);
-    if (
-        url.protocol !== "https:" ||
-        url.hostname !== "connectors.api.openai.com" ||
-        url.port ||
-        url.username ||
-        url.password ||
-        url.hash ||
-        !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(config.topic) ||
-        !/^whsec_[A-Za-z0-9+/]+={0,2}$/.test(subscription.secret) ||
-        subscription.id !== sha256(JSON.stringify([config.owner, subscription.url, eventName, config.topic]))
-    ) {
-        throw new Error("Destino de Dot inválido");
+    if (!/^[a-f0-9]{64}$/.test(subscription.id) || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(config.topic)) {
+        throw new Error("Suscripción de Dot inválida");
     }
-    return { url, subscription };
+    return subscription.id;
 }
 
 function enqueue(id, timestamp, envelope, watchId = null) {
@@ -157,7 +146,7 @@ function queueChatEvent(event) {
     enqueue(id, event.timestamp, { source: "whatsapp", tipo: event.type, nombre: safeTitle, wa_message_id: id });
 }
 
-async function deliver(destination) {
+async function deliver(subscriptionId) {
     for (let i = 0; i < 8; i++) {
         const row = next.get(Date.now());
         if (!row) return;
@@ -167,12 +156,12 @@ async function deliver(destination) {
         }
         let code;
         try {
-            const body = decrypt(row.payload);
-            if (row.id.startsWith("pdf_") && JSON.parse(JSON.parse(body).data.text).expires_at <= Date.now()) {
+            const event = JSON.parse(decrypt(row.payload));
+            if (row.id.startsWith("pdf_") && JSON.parse(event.data.text).expires_at <= Date.now()) {
                 finish.run(row.id);
                 continue;
             }
-            ({ status: code } = await postSigned(destination.url, destination.subscription, row.id, body));
+            code = await deliverEvent(config.owner, subscriptionId, event);
         } catch {
             code = 503;
         }

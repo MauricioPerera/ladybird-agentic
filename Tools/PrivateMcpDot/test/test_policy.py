@@ -1,6 +1,8 @@
+import hashlib
 import importlib.util
 import os
 import tempfile
+import threading
 import unittest
 
 from importlib.machinery import SourceFileLoader
@@ -22,6 +24,7 @@ def load(name):
 
 policy = load("whatsapp_document_policy")
 pairing = load("whatsapp_pairing_view")
+gateway_module = load("whatsapp-read-mcp")
 
 
 class DeploymentPolicyTests(unittest.TestCase):
@@ -35,12 +38,12 @@ class DeploymentPolicyTests(unittest.TestCase):
 
     def test_pdf_approval_is_bound_to_one_file_and_consumed_once(self):
         approvals = policy.DocumentApprovals("https://ladybird.example.test")
-        target = ("personal", "fixture chat", "42@lid", "fixture.pdf")
+        target = ("personal", "fixture chat", "42@lid", "fixture.pdf", "read_pdf", {"message_id": "fixture-1"})
         with patch.object(policy.time, "monotonic", return_value=1000):
             first = approvals.request(target)["approval_id"]
             self.assertFalse(approvals.consume(first, target))
             approvals.portal(first, approve=True)
-            self.assertFalse(approvals.consume(first, (*target[:-1], "other.pdf")))
+            self.assertFalse(approvals.consume(first, (*target[:3], "other.pdf", *target[4:])))
             self.assertTrue(approvals.consume(first, target))
             self.assertFalse(approvals.consume(first, target))
             second = approvals.request(target)["approval_id"]
@@ -48,6 +51,55 @@ class DeploymentPolicyTests(unittest.TestCase):
         with patch.object(policy.time, "monotonic", return_value=1301):
             self.assertEqual(approvals.status(second)["status"], "expired")
             self.assertFalse(approvals.consume(second, target))
+
+    def test_gateway_authorizes_only_the_resolved_document_and_verified_bytes(self):
+        fixture = b"%PDF-1.7\\nfixture"
+        document = {
+            "chat_id": "42@lid",
+            "message_id": "false_42@lid_fixture",
+            "sha256": hashlib.sha256(fixture).hexdigest(),
+        }
+        gateway = gateway_module.Gateway.__new__(gateway_module.Gateway)
+        gateway.pdf_slot = threading.BoundedSemaphore()
+        gateway.document_policy = policy
+        gateway.document_approvals = policy.DocumentApprovals("https://ladybird.example.test")
+        requests = []
+        downloaded = fixture
+
+        def browser_result(method, args, **_):
+            requests.append(method)
+            if method == "resolve_pdf_identity":
+                return dict(document)
+            self.assertEqual(args["document"], document)
+            self.assertEqual(args["chat_identity"], document["chat_id"])
+            return downloaded
+
+        gateway.browser_result = browser_result
+        args = {"chat_name": "Fixture chat", "filename": "fixture.pdf"}
+        tool = gateway_module.PDF_TOOL
+
+        def approve():
+            identifier = gateway.use_tool(tool, args)["approval_id"]
+            gateway.document_approvals.portal(identifier, approve=True)
+            return identifier
+
+        with patch.object(gateway_module, "extract_pdf_in_unkernel", return_value={"pages": 1}) as extract:
+            approved = approve()
+            self.assertEqual(requests, ["resolve_pdf_identity"])
+            self.assertEqual(gateway.use_tool(tool, {**args, "approval_id": approved})["pages"], 1)
+            extract.assert_called_once_with(fixture)
+
+            approved = approve()
+            document["message_id"] = "false_42@lid_new"
+            with self.assertRaisesRegex(gateway_module.ToolError, "aprobación no está vigente"):
+                gateway.use_tool(tool, {**args, "approval_id": approved})
+            self.assertEqual(requests.count(tool), 1)
+
+            approved = approve()
+            downloaded = b"%PDF-1.7\\nother fixture"
+            with self.assertRaisesRegex(gateway_module.ToolError, "no corresponde"):
+                gateway.use_tool(tool, {**args, "approval_id": approved})
+            extract.assert_called_once_with(fixture)
 
     def test_pairing_persists_only_a_stable_receipt(self):
         now = 1000

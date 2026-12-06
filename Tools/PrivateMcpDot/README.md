@@ -13,7 +13,7 @@ Esta referencia despliega el navegador, el gateway privado y un conector HTTPS p
 | Leer un PDF en Personal  | `read_whatsapp_shared_pdf` exige una aprobación por Google Authenticator incluso al llamar directo. Después del formulario, Dot recibe `whatsapp_pdf_approved` y retoma la lectura exacta con `approvalId`.                                               |
 | Extraer el texto         | El PDF pasa por un socket Unix a Poppler dentro de un invitado de Unkernel aislado. La lectura acepta 8 MiB, procesa hasta 50 páginas y devuelve texto y estado de truncamiento. Un PDF escaneado necesita una etapa adicional de OCR.                    |
 
-El MCP nativo y el gateway escuchan en loopback. El gateway verifica la pertenencia de cada pestaña al perfil y la sesión exacta del chat antes de usar Documentos. La aprobación de un PDF queda asociada al archivo, chat y perfil, vence a los cinco minutos y se consume una vez. Un fallo posterior al consumo requiere una aprobación nueva. Un reinicio del gateway invalida las solicitudes de lectura que quedaron pendientes.
+El MCP nativo y el gateway escuchan en loopback. El gateway verifica la pertenencia de cada pestaña al perfil y la sesión exacta del chat antes de usar Documentos. La aprobación para leer o archivar un PDF de Personal vincula el perfil, el chat, el identificador del mensaje y el SHA-256 del archivo. El gateway exige metadatos que identifiquen un único PDF y comprueba el SHA-256 descargado antes de extraer el texto. La aprobación vence a los cinco minutos y se consume una vez. Un fallo posterior al consumo requiere una aprobación nueva. Un reinicio del gateway invalida las solicitudes de lectura que quedaron pendientes.
 
 OAuth conserva los hashes de tokens en SQLite. Los tokens de acceso duran una hora y los de renovación duran 24 horas desde su emisión. El reinicio del conector conserva autorizaciones vigentes. El segundo factor sigue siendo independiente para cada lectura de Personal.
 
@@ -69,7 +69,7 @@ Incluye `/etc/nginx/snippets/ladybird-private-mcp.nginx.conf` en el servidor TLS
 ```sh
 sudo nginx -t
 sudo systemctl daemon-reload
-sudo systemctl enable --now ladybird-private-mcp-gateway.service codex-webhook.service ladybird-unkernel-pdf.socket ladybird-whatsapp-tools.socket ladybird-dot-forwarder.service
+sudo systemctl enable --now ladybird-event-delivery.socket ladybird-private-mcp-gateway.service codex-webhook.service ladybird-unkernel-pdf.socket ladybird-whatsapp-tools.socket ladybird-dot-forwarder.service
 ```
 
 La transcripción de audio del gateway requiere FFmpeg y, de forma opcional, `whisper-cli` en `/usr/local/libexec/ladybird-private-ui/` y el modelo en `/usr/local/share/ladybird-private-mcp/ggml-base.bin`. Las herramientas procedentes de la sesión Web dependen de la interfaz que cargue WhatsApp.
@@ -94,7 +94,7 @@ with sqlite3.connect("/var/lib/codex-webhook/events.sqlite", timeout=5) as datab
 PY
 ```
 
-Vuelve al formulario, escanea el QR de alta y autoriza con el código de tu app. Para renovar el catálogo del plugin, usa **Refresh tools**. Suscribe a Dot a `demo.message.created` con el `topic` del forwarder. La entrega firma el cuerpo por HTTPS y deduplica cada evento por su identificador. Configura en Dot estas respuestas al JSON de `data.text`:
+Vuelve al formulario, escanea el QR de alta y autoriza con el código de tu app. Para renovar el catálogo del plugin, usa **Refresh tools**. Suscribe a Dot a `demo.message.created` con el `topic` del forwarder. La entrega firma el cuerpo por HTTPS y deduplica cada evento por su identificador. El forwarder pide cada envío al conector por un socket Unix privado. El conector comprueba la suscripción vigente antes de entregar y cancela los intentos en curso cuando procesa la baja. Configura en Dot estas respuestas al JSON de `data.text`:
 
 - `source: "ladybird", tipo: "whatsapp_linked"`. Avisa del perfil indicado por `containerId` y conserva `linkRequestId` para correlación.
 - `source: "ladybird", tipo: "whatsapp_pdf_approved"`. Si la aprobación sigue vigente, llama a `read_whatsapp_shared_pdf` con los campos `chatId`, `filename` y `approvalId` del evento. Informa del estado, las páginas y la extracción parcial.

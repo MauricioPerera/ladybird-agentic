@@ -9,7 +9,7 @@ import ipaddr from "ipaddr.js";
 import { Webhook } from "standardwebhooks";
 import { z } from "zod";
 
-const eventName = "demo.message.created";
+export const eventName = "demo.message.created";
 const filter = z.strictObject({ topic: z.string().min(1).max(64) });
 const payload = filter.extend({ text: z.string().min(1).max(1000) });
 const destination = z.object({ mode: z.literal("webhook"), url: z.url() });
@@ -43,11 +43,11 @@ export function initializeEventSubscriptions(db: DatabaseSync) {
 export function registerMcpEvents(
     mcp: McpServer,
     db: DatabaseSync,
-    accountIdFromAuth: (auth: AuthInfo) => string | undefined
+    accountIdFromAuth: (auth: AuthInfo) => string | undefined,
+    revoke: (id: string, owner: string) => void
 ) {
     const upsert = db.prepare(`INSERT INTO demo_subscriptions VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, expires_at = excluded.expires_at`);
-    const remove = db.prepare("DELETE FROM demo_subscriptions WHERE id = ? AND owner = ?");
 
     function requireAccount(auth: AuthInfo | undefined) {
         const owner = auth && accountIdFromAuth(auth);
@@ -121,7 +121,7 @@ export function registerMcpEvents(
         ({ params }, ctx) => {
             const owner = requireAccount(ctx.authInfo);
             const id = subscriptionId(owner, params);
-            remove.run(id, owner);
+            revoke(id, owner);
             console.info("subscription.stopped", { subscriptionId: id });
             return {};
         }
@@ -134,12 +134,20 @@ async function signedPost(subscription: Subscription, messageId: string, data: o
     return result;
 }
 
-export async function postSigned(url: URL, subscription: Subscription, messageId: string, body: string) {
+export async function postSigned(
+    url: URL,
+    subscription: Subscription,
+    messageId: string,
+    body: string,
+    cancellation?: AbortSignal
+) {
+    cancellation?.throwIfAborted();
     if (url.protocol !== "https:" || url.username || url.password || url.hash) {
         throw new Error("Se requiere un callback HTTPS sin credenciales ni fragmento");
     }
 
     const addresses = await lookup(url.hostname, { all: true });
+    cancellation?.throwIfAborted();
     if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
         throw new Error("El callback debe resolver a una IP pública");
     }
@@ -147,7 +155,8 @@ export async function postSigned(url: URL, subscription: Subscription, messageId
     const signedAt = new Date();
     const signature = new Webhook(subscription.secret).sign(messageId, signedAt, body);
     return new Promise<{ status: number; body: string }>((resolve, reject) => {
-        const signal = AbortSignal.timeout(10_000);
+        const timeout = AbortSignal.timeout(10_000);
+        const signal = cancellation ? AbortSignal.any([timeout, cancellation]) : timeout;
         const req = request(
             {
                 hostname: addresses[0].address,
