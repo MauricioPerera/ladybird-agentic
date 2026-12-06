@@ -1,0 +1,14 @@
+[Unit]
+Description=Private Unix socket for Ladybird Unkernel PDF extraction
+
+[Socket]
+ListenStream=/run/ladybird-unkernel-pdf.sock
+SocketUser=root
+SocketGroup=ladybird-ui
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

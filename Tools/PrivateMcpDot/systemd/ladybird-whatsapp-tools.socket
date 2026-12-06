@@ -1,0 +1,13 @@
+[Unit]
+Description=Canal local para las herramientas de WhatsApp de Dot
+
+[Socket]
+ListenStream=/run/ladybird-whatsapp-tools.sock
+SocketMode=0660
+SocketUser=ladybird-ui
+SocketGroup=codex-webhook
+Service=ladybird-dot-forwarder.service
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,10 @@
+[
+  {
+    "id": "documentos-whatsapp",
+    "name": "Documentos de WhatsApp",
+    "description": "Busca archivos compartidos y lee PDFs de un chat de WhatsApp en Work.",
+    "container_id": "work",
+    "origin": "https://web.whatsapp.com",
+    "page": "/"
+  }
+]

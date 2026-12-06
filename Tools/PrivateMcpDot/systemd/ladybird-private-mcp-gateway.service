@@ -1,0 +1,29 @@
+[Unit]
+Description=Private Ladybird MCP gateway for WhatsApp and Gmail
+Wants=ladybird-private-browser.service
+After=ladybird-private-browser.service
+
+[Service]
+Type=exec
+User=ladybird-ui
+Group=ladybird-ui
+EnvironmentFile=/etc/ladybird-private-ui/gateway.env
+LoadCredential=ladybird-document-approval:/etc/ladybird-private-ui/document-approval-token
+StateDirectory=ladybird-whatsapp-links
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/ladybird-ui/Downloads
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/ladybird-private-ui/whatsapp-read-mcp.py
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

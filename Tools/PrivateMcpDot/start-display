@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export DISPLAY=:89
+export XAUTHORITY=/run/ladybird-private-ui/Xauthority
+touch "$XAUTHORITY"
+xauth -f "$XAUTHORITY" add "$DISPLAY" . "$(openssl rand -hex 16)"
+exec /usr/bin/Xvfb "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp -screen 0 1440x900x24

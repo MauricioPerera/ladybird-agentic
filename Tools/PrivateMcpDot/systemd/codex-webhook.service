@@ -1,0 +1,27 @@
+[Unit]
+Description=Ladybird Private MCP OAuth and event connector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=codex-webhook
+Group=codex-webhook
+UMask=0077
+EnvironmentFile=/etc/ladybird-private-ui/gateway.env
+EnvironmentFile=/etc/ladybird-private-ui/connector.env
+LoadCredential=ladybird-document-approval:/etc/ladybird-private-ui/document-approval-token
+StateDirectory=codex-webhook
+StateDirectoryMode=0700
+ExecStart=/usr/bin/node /usr/local/libexec/ladybird-private-ui/server.ts
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,56 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export DISPLAY=:89
+export XAUTHORITY=/run/ladybird-private-ui/Xauthority
+export QT_QPA_PLATFORM=xcb
+export XDG_RUNTIME_DIR=/run/ladybird-private-mcp
+export XDG_DOWNLOAD_DIR=/var/lib/ladybird-ui/Downloads
+app=${LADYBIRD_EXECUTABLE:?Set LADYBIRD_EXECUTABLE to the packaged Ladybird executable}
+profile=/var/lib/ladybird-ui/profile
+install -d -m 0700 -- "$XDG_DOWNLOAD_DIR"
+test -x "$app"
+for attempt in {1..40}; do
+    if xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then break; fi
+    sleep .25
+done
+xdpyinfo -display "$DISPLAY" >/dev/null
+settings=$(/usr/bin/python3 -I -B - "$profile/config/Containers.json" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+try:
+    with Path(sys.argv[1]).open(encoding="utf-8") as registry:
+        containers = json.load(registry)["containers"]
+except FileNotFoundError:
+    containers = [{"id": name} for name in ("personal", "work", "banking", "shopping", "agent")]
+except (OSError, KeyError, TypeError, ValueError):
+    containers = [{"id": "personal"}]
+
+ids = list(dict.fromkeys(
+    entry["id"] for entry in containers if isinstance(entry, dict)
+    and isinstance(entry.get("id"), str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", entry["id"])
+    and entry["id"] != "ephemeral" and not entry["id"].startswith("agent-ephemeral-")
+)) if isinstance(containers, list) else []
+ids = sorted(ids or ["personal"], key=lambda name: name != "personal")
+print(",".join(ids))
+print(",".join(f"{name}=same_origin" for name in ids))
+print(2 * len(ids))
+PY
+)
+mapfile -t mcp_settings <<< "$settings"
+/usr/bin/dbus-run-session -- "$app" --profile-path "$profile" --mcp=7334 \
+  --mcp-allowed-containers "${mcp_settings[0]}" --mcp-container-policies "${mcp_settings[1]}" \
+  --mcp-allowed-domains web.whatsapp.com,mail.google.com --mcp-max-tabs "${mcp_settings[2]}" --mcp-allow-eval-js 2>&1 |
+while IFS= read -r line; do
+  if [[ $line =~ ^MCP\ server\ listening\ on\ http://127\.0\.0\.1:7334/mcp\ \(token:\ ([0-9a-f]{64})\)$ ]]; then
+    tmp=$(mktemp "$XDG_RUNTIME_DIR/token.XXXXXX")
+    printf '%s\n' "${BASH_REMATCH[1]}" >"$tmp"
+    mv -f -- "$tmp" "$XDG_RUNTIME_DIR/token"
+    printf '%s\n' 'MCP de la interfaz gráfica disponible en loopback.'
+  elif [[ $line != *'(token:'* ]]; then
+    printf '%s\n' "$line"
+  fi
+done

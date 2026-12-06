@@ -1,0 +1,17 @@
+[Unit]
+Description=Ladybird graphical browser with private read-only MCP
+Requires=ladybird-private-display.service
+After=ladybird-private-display.service
+
+[Service]
+Type=exec
+User=ladybird-ui
+Group=ladybird-ui
+RuntimeDirectory=ladybird-private-mcp
+RuntimeDirectoryMode=0700
+WorkingDirectory=/var/lib/ladybird-ui
+Environment=HOME=/var/lib/ladybird-ui
+EnvironmentFile=/etc/ladybird-private-ui/gateway.env
+ExecStart=/usr/local/libexec/ladybird-private-ui/start-browser
+UMask=0077
+Restart=no

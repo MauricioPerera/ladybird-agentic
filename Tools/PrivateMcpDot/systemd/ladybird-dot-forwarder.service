@@ -1,0 +1,31 @@
+[Unit]
+Description=Entrega continua a Dot desde el MCP privado de Ladybird
+Wants=ladybird-private-browser.service codex-webhook.service
+Requires=ladybird-whatsapp-tools.socket
+After=ladybird-private-browser.service ladybird-whatsapp-tools.socket codex-webhook.service
+
+[Service]
+Type=exec
+User=ladybird-ui
+Group=ladybird-ui
+UMask=0077
+StateDirectory=ladybird-dot-forwarder
+StateDirectoryMode=0700
+RuntimeDirectory=ladybird-dot-forwarder
+RuntimeDirectoryMode=0700
+Sockets=ladybird-whatsapp-tools.socket
+ExecStartPre=+/usr/bin/python3 -I -B /usr/local/libexec/ladybird-private-ui/prepare-dot-subscription.py
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning /usr/local/libexec/ladybird-private-ui/dot-forwarder.mjs
+Restart=always
+RestartSec=6
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

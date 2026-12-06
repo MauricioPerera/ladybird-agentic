@@ -1,0 +1,29 @@
+[Unit]
+Description=Isolated Ladybird Unkernel PDF extraction
+
+[Service]
+Type=exec
+DynamicUser=yes
+User=ladybird-pdf
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/ladybird-private-ui/unkernel-pdf/worker.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+InaccessiblePaths=/var/lib/ladybird-ui /var/lib/codex-webhook /run/ladybird-private-ui /run/ladybird-private-mcp
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RuntimeMaxSec=100s
+TimeoutStopSec=7s
+MemoryMax=1500M
+CPUQuota=150%
+TasksMax=64
+UMask=0077

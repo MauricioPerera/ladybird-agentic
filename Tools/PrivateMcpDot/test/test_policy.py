@@ -1,0 +1,90 @@
+import importlib.util
+import os
+import tempfile
+import unittest
+
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("LADYBIRD_PUBLIC_ORIGIN", "https://ladybird.example.test")
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / f"{name}.py")
+    if spec is None or not isinstance(spec.loader, SourceFileLoader):
+        raise ImportError(f"Could not load test subject {name}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+policy = load("whatsapp_document_policy")
+pairing = load("whatsapp_pairing_view")
+
+
+class DeploymentPolicyTests(unittest.TestCase):
+    def test_skill_requires_work_on_whatsapp(self):
+        skills = policy.ScopedSkills(ROOT / "skills")
+        tab = {"url": "https://web.whatsapp.com/", "mcp_access_mode": "same_origin"}
+        self.assertEqual([row["id"] for row in skills.matching("work", tab)], ["documentos-whatsapp"])
+        self.assertFalse(skills.matching("personal", tab))
+        self.assertFalse(skills.matching("work", {**tab, "url": "https://mail.google.com/"}))
+        self.assertFalse(skills.matching("work", {**tab, "mcp_access_mode": "blocked"}))
+
+    def test_pdf_approval_is_bound_to_one_file_and_consumed_once(self):
+        approvals = policy.DocumentApprovals("https://ladybird.example.test")
+        target = ("personal", "fixture chat", "42@lid", "fixture.pdf")
+        with patch.object(policy.time, "monotonic", return_value=1000):
+            first = approvals.request(target)["approval_id"]
+            self.assertFalse(approvals.consume(first, target))
+            approvals.portal(first, approve=True)
+            self.assertFalse(approvals.consume(first, (*target[:-1], "other.pdf")))
+            self.assertTrue(approvals.consume(first, target))
+            self.assertFalse(approvals.consume(first, target))
+            second = approvals.request(target)["approval_id"]
+            approvals.portal(second, approve=True)
+        with patch.object(policy.time, "monotonic", return_value=1301):
+            self.assertEqual(approvals.status(second)["status"], "expired")
+            self.assertFalse(approvals.consume(second, target))
+
+    def test_pairing_persists_only_a_stable_receipt(self):
+        now = 1000
+        state = "pairing"
+
+        def capture(tab_id, generation, *, include_frame=True):
+            self.assertEqual((tab_id, generation), (7, b"test"))
+            return state, b"frame" if state == "pairing" and include_frame else None
+
+        with tempfile.TemporaryDirectory() as temporary, patch.object(pairing.time, "monotonic", lambda: now):
+            path = Path(temporary) / "receipts.sqlite"
+            view = pairing.PairingView(capture, path)
+            try:
+                issued = view.issue(7, b"test")
+                self.assertNotIn(issued["link_request_id"], issued["url"])
+                self.assertEqual(view.completions(), [])
+                cookie = view.claim(issued["url"].partition("#")[2]).split(";")[0].split("=")[1]
+                self.assertEqual(view.frame(cookie), ("pairing", b"frame"))
+                now += 2
+                state = "linked"
+                self.assertEqual(view.frame(cookie), ("waiting", None))
+                self.assertEqual(view.completions(), [])
+                now += 1
+                state = "pairing"
+                self.assertEqual(view.completions(), [])
+                now += 1
+                state = "linked"
+                self.assertEqual(view.completions(), [])
+                now += pairing.STABLE_SECONDS
+                (receipt,) = view.completions()
+                self.assertEqual(receipt["container_id"], "work")
+                self.assertEqual(receipt["link_request_id"], issued["link_request_id"])
+                self.assertEqual(view.frame(cookie), ("linked", None))
+            finally:
+                view.receipts.close()
+            restarted = pairing.PairingView(capture, path)
+            try:
+                self.assertEqual(restarted.completions(), [receipt])
+            finally:
+                restarted.receipts.close()
