@@ -1,4 +1,4 @@
-"""Scope managed skills to real browser tabs and authorize individual Personal PDFs."""
+"""Scope managed skills and authorize individual Personal document operations."""
 
 import json
 import os
@@ -71,7 +71,7 @@ class DocumentApprovals:
                 "approval_id": request_id,
                 "approval_url": f"{self.origin}{APPROVAL_PATH}{request_id}",
                 "expires_in_seconds": int(expiry - now),
-                "message": "Ofrece al usuario el enlace para autorizar este PDF en Personal con Google Authenticator. "
+                "message": "Ofrece al usuario el enlace para autorizar esta operación en Personal con Google Authenticator. "
                 "Después de que confirme, repite la misma llamada con este approval_id.",
             }
 
@@ -83,10 +83,16 @@ class DocumentApprovals:
             if entry is None:
                 return None
             _, target, approved = entry
-            container_id, chat, _, filename = target
+            container_id, chat, _, filename, *operation = target
             if approve and not approved:
                 self.requests[request_id] = (now + TTL, target, True)
-            return {"container_id": container_id, "chat": chat, "filename": filename, "approved": approved or approve}
+            return {
+                "container_id": container_id,
+                "chat": chat,
+                "filename": filename,
+                "approved": approved or approve,
+                "operation": operation[0] if operation else "read_pdf",
+            }
 
     def status(self, request_id):
         with self.lock:

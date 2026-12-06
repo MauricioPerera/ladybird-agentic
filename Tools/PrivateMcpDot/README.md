@@ -4,18 +4,26 @@ Esta referencia despliega el navegador, el gateway privado y un conector HTTPS p
 
 ## Permisos y flujos
 
-| Operación | Comportamiento |
-| --- | --- |
-| Descubrir skills | `list_skills` y `read_skill` comprueban el perfil y la URL real de la pestaña. La skill `documentos-whatsapp` se publica en WhatsApp Web de Work. |
-| Vincular Work | `open_whatsapp_link_view` devuelve un enlace HTTPS de un solo canje, válido durante diez minutos, y un `link_request_id`. El usuario escanea el QR en la vista temporal. La vista cierra la captura al confirmarse la sesión. |
+| Operación                | Comportamiento                                                                                                                                                                                                                                            |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Descubrir skills         | `list_skills` y `read_skill` comprueban el perfil y la URL real de la pestaña. La skill `documentos-whatsapp` se publica en WhatsApp Web de Work.                                                                                                         |
+| Vincular Work            | `open_whatsapp_link_view` devuelve un enlace HTTPS de un solo canje, válido durante diez minutos, y un `link_request_id`. El usuario escanea el QR en la vista temporal. La vista cierra la captura al confirmarse la sesión.                             |
 | Confirmar la vinculación | Ladybird requiere una identidad autenticada y la lista de chats visible durante varios segundos. El registro persistente de confirmación alimenta el evento `whatsapp_linked`. La solicitud se puede correlacionar con el aviso mediante `linkRequestId`. |
-| Explorar Personal | `list_whatsapp_chats` y `find_whatsapp_shared_files` devuelven el catálogo y los nombres de archivo. `set_whatsapp_chat_subscription` habilita avisos de actividad por conversación. Abrir un chat para buscar archivos puede marcarlo como leído. |
-| Leer un PDF en Personal | `read_whatsapp_shared_pdf` exige una aprobación por Google Authenticator incluso al llamar directo. Después del formulario, Dot recibe `whatsapp_pdf_approved` y retoma la lectura exacta con `approvalId`. |
-| Extraer el texto | El PDF pasa por un socket Unix a Poppler dentro de un invitado de Unkernel aislado. La lectura acepta 8 MiB, procesa hasta 50 páginas y devuelve texto y estado de truncamiento. Un PDF escaneado necesita una etapa adicional de OCR. |
+| Explorar Personal        | `list_whatsapp_chats` y `find_whatsapp_shared_files` devuelven el catálogo y los nombres de archivo. `set_whatsapp_chat_subscription` habilita avisos de actividad por conversación. Abrir un chat para buscar archivos puede marcarlo como leído.        |
+| Leer un PDF en Personal  | `read_whatsapp_shared_pdf` exige una aprobación por Google Authenticator incluso al llamar directo. Después del formulario, Dot recibe `whatsapp_pdf_approved` y retoma la lectura exacta con `approvalId`.                                               |
+| Extraer el texto         | El PDF pasa por un socket Unix a Poppler dentro de un invitado de Unkernel aislado. La lectura acepta 8 MiB, procesa hasta 50 páginas y devuelve texto y estado de truncamiento. Un PDF escaneado necesita una etapa adicional de OCR.                    |
 
 El MCP nativo y el gateway escuchan en loopback. El gateway verifica la pertenencia de cada pestaña al perfil y la sesión exacta del chat antes de usar Documentos. La aprobación de un PDF queda asociada al archivo, chat y perfil, vence a los cinco minutos y se consume una vez. Un fallo posterior al consumo requiere una aprobación nueva. Un reinicio del gateway invalida las solicitudes de lectura que quedaron pendientes.
 
 OAuth conserva los hashes de tokens en SQLite. Los tokens de acceso duran una hora y los de renovación duran 24 horas desde su emisión. El reinicio del conector conserva autorizaciones vigentes. El segundo factor sigue siendo independiente para cada lectura de Personal.
+
+## Archivo privado de adjuntos
+
+`archive_whatsapp_attachment` guarda un adjunto elegido por el usuario. Admite un PDF por nombre exacto, una imagen, un GIF o un video según la posición del mensaje, y la última nota de voz disponible. El PDF se procesa con Unkernel y la nota de voz con Whisper local, si está configurado. El límite del original es de 8 MiB. Si falla la extracción, el adjunto queda disponible para descargar o volver a procesar.
+
+`list_archived_attachments` busca por nombre, chat y tipo sin consultar WhatsApp. `read_archived_attachment` recupera por identificador el texto o la transcripción guardados y genera, en modo descarga, un enlace HTTPS de un solo uso válido durante dos minutos. Las imágenes, GIF y videos se guardan en el formato entregado por WhatsApp. Su recuperación entrega el original.
+
+El gateway conserva originales y derivados por perfil en `/var/lib/ladybird-archives/archive.sqlite3`. El servicio crea el directorio privado y el sidecar de PDFs recibe únicamente los bytes del trabajo en curso. En Personal, cada operación de guardado, lectura de contenido o emisión de un enlace necesita aprobación de Google Authenticator. Para listar los metadatos del archivo de Personal basta la sesión OAuth vigente de Dot. El respaldo utiliza el mecanismo de copia en línea de SQLite. Cifra la copia antes de transferirla a un destino autorizado.
 
 ## Despliegue de referencia
 
@@ -46,17 +54,17 @@ Copia `Tools/UnkernelSandboxMCP` y `Tools/ArtifactBus` del mismo checkout a `$de
 
 Usa archivos de configuración administrados por root. Crea y conserva los secretos en cada VM.
 
-| Archivo | Valor |
-| --- | --- |
-| `/etc/ladybird-private-ui/gateway.env` | `LADYBIRD_PUBLIC_ORIGIN=https://ladybird.example.com`, con el host DNS real y sin barra final. `LADYBIRD_EXECUTABLE` con la ruta al ejecutable o a `AppRun`. |
-| `/etc/ladybird-private-ui/connector.env` | `MCP_DEMO_PASSWORD` con 32 bytes aleatorios codificados en base64url, sin relleno. Conserva ese valor para que siga disponible el alta de Authenticator. |
-| `/etc/ladybird-private-ui/document-approval-token` | 32 bytes aleatorios en hexadecimal. systemd entrega este secreto al conector y al gateway. |
-| `/var/lib/ladybird-ui/mcp-gateway-token` | Otro valor aleatorio de 32 bytes en hexadecimal, propiedad de `ladybird-ui` y con modo `0600`. |
-| `/etc/ladybird-private-ui/dot-forwarder.json` | Un objeto con `owner` igual a `demo-user`, un `topic` elegido por el operador y `notBefore` con la hora Unix en segundos desde la que corresponde notificar. |
+| Archivo                                            | Valor                                                                                                                                                        |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/etc/ladybird-private-ui/gateway.env`             | `LADYBIRD_PUBLIC_ORIGIN=https://ladybird.example.com`, con el host DNS real y sin barra final. `LADYBIRD_EXECUTABLE` con la ruta al ejecutable o a `AppRun`. |
+| `/etc/ladybird-private-ui/connector.env`           | `MCP_DEMO_PASSWORD` con 32 bytes aleatorios codificados en base64url, sin relleno. Conserva ese valor para que siga disponible el alta de Authenticator.     |
+| `/etc/ladybird-private-ui/document-approval-token` | 32 bytes aleatorios en hexadecimal. systemd entrega este secreto al conector y al gateway.                                                                   |
+| `/var/lib/ladybird-ui/mcp-gateway-token`           | Otro valor aleatorio de 32 bytes en hexadecimal, propiedad de `ladybird-ui` y con modo `0600`.                                                               |
+| `/etc/ladybird-private-ui/dot-forwarder.json`      | Un objeto con `owner` igual a `demo-user`, un `topic` elegido por el operador y `notBefore` con la hora Unix en segundos desde la que corresponde notificar. |
 
 Por ejemplo, el archivo del forwarder puede usar `{"owner":"demo-user","topic":"whatsapp-work","notBefore":0}` en una instalación nueva y vacía. Al migrar datos existentes, usa como `notBefore` el momento de activación.
 
-Incluye `/etc/nginx/snippets/ladybird-private-mcp.nginx.conf` en el servidor TLS del dominio configurado. Ese archivo publica el conector y las dos vistas acotadas; el MCP nativo y el gateway siguen en loopback. Valida Nginx y arranca los servicios:
+Incluye `/etc/nginx/snippets/ladybird-private-mcp.nginx.conf` en el servidor TLS del dominio configurado. Ese archivo publica el conector, las vistas acotadas y la descarga por enlace privado; el MCP nativo y el gateway siguen en loopback. Valida Nginx y arranca los servicios:
 
 ```sh
 sudo nginx -t
@@ -90,6 +98,7 @@ Vuelve al formulario, escanea el QR de alta y autoriza con el código de tu app.
 
 - `source: "ladybird", tipo: "whatsapp_linked"`. Avisa del perfil indicado por `containerId` y conserva `linkRequestId` para correlación.
 - `source: "ladybird", tipo: "whatsapp_pdf_approved"`. Si la aprobación sigue vigente, llama a `read_whatsapp_shared_pdf` con los campos `chatId`, `filename` y `approvalId` del evento. Informa del estado, las páginas y la extracción parcial.
+- `source: "ladybird", tipo: "whatsapp_archive_approved"`. Si la aprobación sigue vigente, llama a la herramienta indicada por `tool` únicamente cuando sea `archive_whatsapp_attachment` o `read_archived_attachment`. Envía `tool_args` más `approvalId` y responde en el chat con el resultado de esa operación.
 - `source: "whatsapp"`. Los eventos `group_joined`, `new_conversation` y `subscribed_activity` llevan metadatos de actividad. El catálogo y estos avisos se limitan a Personal en este despliegue.
 
 La herramienta que emite el enlace de Work pertenece al gateway privado. El ID de solicitud permite que una futura integración de Dot vincule el evento al enlace que emita. La extensión del catálogo público de Dot para generar enlaces queda como paso siguiente.

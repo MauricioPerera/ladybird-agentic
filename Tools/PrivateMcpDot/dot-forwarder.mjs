@@ -67,7 +67,7 @@ if (
 ) {
     db.exec("ALTER TABLE events ADD COLUMN watch_id TEXT");
 }
-const directory = createChatDirectory(db, key, config.owner, findSharedFiles, readSharedPdf);
+const directory = createChatDirectory(db, key, config.owner, findSharedFiles, readSharedPdf, archiveRequest);
 const schedule = db.prepare(
     "INSERT OR IGNORE INTO events(id, received, payload, due, watch_id) VALUES (?, ?, ?, ?, ?)"
 );
@@ -318,6 +318,48 @@ async function readSharedPdf(chat, filename, approvalId) {
     };
 }
 
+async function archiveRequest(request, chat) {
+    const profile = { container_id: "personal" };
+    if (request.action === "archive_list") {
+        return callPrivateGateway(
+            "list_archived_attachments",
+            { ...profile, query: request.query, kind: request.kind, offset: request.offset, limit: request.limit },
+            7000
+        );
+    }
+    const saving = request.action === "archive_save";
+    const mode = request.mode ?? "text";
+    const args = saving
+        ? {
+              ...profile,
+              chat_name: chat.name,
+              chat_identity: chat.remote,
+              kind: request.kind,
+              filename: request.filename,
+              position: request.position,
+          }
+        : { ...profile, archive_id: request.archiveId, mode };
+    const tool = saving ? "archive_whatsapp_attachment" : "read_archived_attachment";
+    const result = await callPrivateGateway(
+        tool,
+        { ...args, approval_id: request.approvalId },
+        saving ? 401_000 : 305_000
+    );
+    if (result.status !== "approval_required" || !/^[A-Za-z0-9_-]{43}$/.test(result.approval_id)) return result;
+
+    const tool_args = saving
+        ? { chatId: chat.id, kind: request.kind, filename: request.filename, position: request.position }
+        : { archiveId: request.archiveId, mode };
+    rememberPdf.run(result.approval_id, encrypt(JSON.stringify({ tool, tool_args })), Date.now() + 600_000);
+    return {
+        status: result.status,
+        approvalId: result.approval_id,
+        approval_url: result.approval_url,
+        expires_in_seconds: result.expires_in_seconds,
+        message: "Ofrece el enlace de aprobación al usuario. La solicitud se retoma con el evento de Dot.",
+    };
+}
+
 async function queueApprovedPdfs() {
     prunePdfs.run(Date.now());
     for (const row of pendingPdfs.all()) {
@@ -337,7 +379,7 @@ async function queueApprovedPdfs() {
         const id = "pdf_" + sha256(row.id);
         enqueue(id, Math.floor(now / 1000), {
             source: "ladybird",
-            tipo: "whatsapp_pdf_approved",
+            tipo: target.tool ? "whatsapp_archive_approved" : "whatsapp_pdf_approved",
             approvalId: row.id,
             ...target,
             expires_at: now + details.expires_in_seconds * 1000,

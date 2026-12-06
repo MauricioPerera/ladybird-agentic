@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Router, urlencoded } from "express";
@@ -5,7 +6,18 @@ import type { Response } from "express";
 
 const route = "/ladybird/document-approval/:id";
 const idPattern = /^[A-Za-z0-9_-]{43}$/;
-type Approval = { chat: string; filename: string; approved: boolean };
+const downloadPath = "/ladybird/archive-download/";
+const prepareDownload =
+    "const t=location.hash.slice(1);if(/^[A-Za-z0-9_-]{43}$/.test(t)){document.querySelector('input').value=t;document.querySelector('button').disabled=false;}history.replaceState(null,'',location.pathname);";
+const downloadScriptHash = createHash("sha256").update(prepareDownload).digest("base64");
+const operationLabels = {
+    read_pdf: "Leer PDF de WhatsApp",
+    save_archive: "Guardar adjunto en el archivo privado",
+    read_archive: "Leer contenido guardado",
+    download_archive: "Descargar el original archivado",
+} as const;
+type Operation = keyof typeof operationLabels;
+type Approval = { chat: string; filename: string; approved: boolean; operation: Operation };
 
 const escape = (value: string) =>
     value.replace(
@@ -23,12 +35,16 @@ const escape = (value: string) =>
 export function documentApprovalRouter(origin: string, verify: (code: unknown) => string) {
     const router = Router();
 
-    async function gateway(id: string, action: "lookup" | "approve"): Promise<Approval | undefined> {
-        const token = readFileSync(
-            join(process.env.CREDENTIALS_DIRECTORY ?? "", "ladybird-document-approval"),
-            "ascii"
-        ).trim();
+    function gatewayCredential() {
+        const credentials = process.env.CREDENTIALS_DIRECTORY;
+        if (!credentials) throw new Error("Missing credential directory");
+        const token = readFileSync(join(credentials, "ladybird-document-approval"), "ascii").trim();
         if (!/^[a-f0-9]{64}$/.test(token)) throw new Error("Invalid approval credential");
+        return token;
+    }
+
+    async function gateway(id: string, action: "lookup" | "approve"): Promise<Approval | undefined> {
+        const token = gatewayCredential();
         const response = await fetch("http://127.0.0.1:7331/internal/document-approval", {
             method: "POST",
             headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
@@ -42,7 +58,9 @@ export function documentApprovalRouter(origin: string, verify: (code: unknown) =
             row.container_id !== "personal" ||
             typeof row.chat !== "string" ||
             typeof row.filename !== "string" ||
-            typeof row.approved !== "boolean"
+            typeof row.approved !== "boolean" ||
+            typeof row.operation !== "string" ||
+            !Object.hasOwn(operationLabels, row.operation)
         ) {
             throw new Error("Invalid approval response");
         }
@@ -54,19 +72,24 @@ export function documentApprovalRouter(origin: string, verify: (code: unknown) =
             ? "<p>Chat <strong><bdi>" +
               escape(row.chat) +
               "</bdi></strong></p>" +
-              "<p>PDF <strong><bdi>" +
+              "<p>Adjunto <strong><bdi>" +
               escape(row.filename) +
-              "</bdi></strong></p>"
+              "</bdi></strong></p><p>Operación <strong>" +
+              operationLabels[row.operation] +
+              "</strong></p>"
             : "";
         const form =
             row && !row.approved
-                ? "<p>Esta aprobación permite una sola lectura. Abrir el chat puede marcarlo como leído.</p>" +
+                ? "<p>Esta aprobación se puede usar una sola vez.</p>" +
+                  (row.operation === "read_pdf" || row.operation === "save_archive"
+                      ? "<p>Abrir el chat puede marcarlo como leído.</p>"
+                      : "") +
                   '<form method="post" action="/ladybird/document-approval/' +
                   id +
                   '">' +
                   '<label>Código de Google Authenticator <input name="otp" type="text" inputmode="numeric" ' +
                   'autocomplete="one-time-code" maxlength="12" required></label> ' +
-                  '<button type="submit">Autorizar lectura</button></form>'
+                  '<button type="submit">Autorizar</button></form>'
                 : "";
         res.set({
             "Cache-Control": "no-store",
@@ -80,11 +103,11 @@ export function documentApprovalRouter(origin: string, verify: (code: unknown) =
             .send(
                 '<!doctype html><html lang="es"><meta charset="utf-8">' +
                     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-                    "<title>Autorizar lectura en Personal</title><h1>Autorizar lectura en Personal</h1>" +
+                    "<title>Autorizar operación en Personal</title><h1>Autorizar operación en Personal</h1>" +
                     description +
                     (notice ? '<p role="status">' + notice + "</p>" : "") +
                     (row?.approved
-                        ? "<p>Lectura autorizada. Si la solicitaste desde Dot, recibirá un evento para retomar la lectura. Para otras solicitudes, vuelve al chat del agente.</p>"
+                        ? "<p>Operación autorizada. Si la solicitaste desde Dot, recibirá un evento para continuar. Para otras solicitudes, vuelve al chat del agente.</p>"
                         : "") +
                     form +
                     "</html>"
@@ -131,6 +154,63 @@ export function documentApprovalRouter(origin: string, verify: (code: unknown) =
             return page(res, id, approved);
         } catch {
             return page(res, "", undefined, 503, "La aprobación no está disponible en este momento.");
+        }
+    });
+    router.get(downloadPath, (req, res) => {
+        if (!req.secure) {
+            res.sendStatus(404);
+            return;
+        }
+        res.set({
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "same-origin",
+            "Content-Security-Policy":
+                "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; script-src 'sha256-" +
+                downloadScriptHash +
+                "'",
+        })
+            .type("html")
+            .send(
+                '<!doctype html><html lang="es"><meta charset="utf-8">' +
+                    "<title>Descargar adjunto privado</title><h1>Descargar adjunto privado</h1>" +
+                    '<form method="post"><input name="ticket" type="hidden"><button disabled>Descargar</button></form>' +
+                    "<script>" +
+                    prepareDownload +
+                    "</script></html>"
+            );
+    });
+
+    router.post(downloadPath, urlencoded({ extended: false, limit: "1kb" }), async (req, res) => {
+        res.set({ "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        const ticket = req.body?.ticket;
+        if (!req.secure || req.get("Origin") !== origin || typeof ticket !== "string" || !idPattern.test(ticket)) {
+            res.status(403).type("text").send("El enlace de descarga no es válido.");
+            return;
+        }
+        try {
+            const response = await fetch("http://127.0.0.1:7331/internal/archive-download", {
+                method: "POST",
+                headers: { Authorization: "Bearer " + gatewayCredential(), "Content-Type": "application/json" },
+                body: JSON.stringify({ ticket }),
+                redirect: "error",
+                signal: AbortSignal.timeout(15_000),
+            });
+            if (response.status === 410) {
+                res.status(410).type("text").send("El enlace venció o ya se usó.");
+                return;
+            }
+            const encoded = response.headers.get("X-Ladybird-Archive-Filename");
+            const length = Number(response.headers.get("Content-Length"));
+            if (!response.ok || !encoded || !Number.isInteger(length) || length < 1 || length > 8 * 1024 * 1024) {
+                throw new Error("Archive download unavailable");
+            }
+            const bytes = Buffer.from(await response.arrayBuffer());
+            if (bytes.length !== length) throw new Error("Incomplete archived attachment");
+            res.attachment(Buffer.from(encoded, "base64").toString("utf8"))
+                .type("application/octet-stream")
+                .send(bytes);
+        } catch {
+            res.status(503).type("text").send("No se pudo recuperar el adjunto privado.");
         }
     });
     return router;

@@ -11,7 +11,10 @@ function requestDirectory(request: Record<string, unknown>): Promise<Record<stri
         const client = createConnection(socketPath);
         let response = "";
         client.setEncoding("utf8");
-        const timeout = request.action === "read_pdf" ? 177_000 : request.action === "files" ? 48_000 : 9000;
+        const timeout =
+            { archive_save: 408_000, archive_read: 313_000, read_pdf: 177_000, files: 48_000 }[
+                String(request.action) as "archive_save" | "archive_read" | "read_pdf" | "files"
+            ] ?? 9000;
         client.setTimeout(timeout);
         client.on("timeout", () => client.destroy(new Error("Tiempo de espera agotado.")));
         client.once("error", reject);
@@ -90,6 +93,61 @@ export function registerLadybirdChatTools(mcp: McpServer, accountIdFromAuth: (au
             annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
         },
         async (args, ctx) => call(ctx.authInfo, { ...args, action: "files" })
+    );
+
+    const consentId = z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{43}$/)
+        .optional();
+    const archiveId = z.string().regex(/^[a-f0-9]{32}$/);
+
+    mcp.registerTool(
+        "archive_whatsapp_attachment",
+        {
+            description:
+                "Guarda el original pedido en el archivo privado de Personal. Usa nombre exacto para PDF, " +
+                "posición al ejecutar para imagen, GIF o video, o la última nota cargada para voz. " +
+                "Pide al usuario confirmar el enlace con Authenticator cuando se devuelva approval_required. " +
+                "Devuelve el ID del archivo y el estado de procesamiento. Abrir el chat puede marcarlo como leído.",
+            inputSchema: {
+                chatId: z.string().regex(/^chat_[0-9a-f]{36}$/),
+                kind: z.enum(["pdf", "media", "voice"]),
+                filename: z.string().trim().min(1).max(240).optional(),
+                position: z.number().int().min(1).max(10).optional(),
+                approvalId: consentId,
+            },
+            annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+        },
+        async (args, ctx) => call(ctx.authInfo, { ...args, action: "archive_save" })
+    );
+
+    mcp.registerTool(
+        "list_archived_attachments",
+        {
+            description:
+                "Busca archivos guardados de Personal por nombre o chat sin depender de WhatsApp. Devuelve IDs y metadatos.",
+            inputSchema: {
+                query: z.string().trim().max(160).optional(),
+                kind: z.enum(["pdf", "image", "video", "voice"]).optional(),
+                offset: z.number().int().nonnegative().optional(),
+                limit: z.number().int().min(1).max(50).optional(),
+            },
+            annotations: { readOnlyHint: true, openWorldHint: false },
+        },
+        async (args, ctx) => call(ctx.authInfo, { ...args, action: "archive_list" })
+    );
+
+    mcp.registerTool(
+        "read_archived_attachment",
+        {
+            description:
+                "Recupera la extracción guardada o el enlace privado al original de Personal sin abrir WhatsApp. " +
+                "Pide al usuario confirmar el enlace con Authenticator cuando se devuelva approval_required. " +
+                "Usa el ID de list_archived_attachments; nunca publiques el binario como adjunto.",
+            inputSchema: { archiveId, mode: z.enum(["text", "download"]).optional(), approvalId: consentId },
+            annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+        },
+        async (args, ctx) => call(ctx.authInfo, { ...args, action: "archive_read" })
     );
 
     mcp.registerTool(

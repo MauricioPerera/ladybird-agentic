@@ -48,6 +48,10 @@ WHISPER = Path("/usr/local/libexec/ladybird-private-ui/whisper-cli")
 WHISPER_MODEL = Path("/usr/local/share/ladybird-private-mcp/ggml-base.bin")
 PDF_SOCKET = "/run/ladybird-unkernel-pdf.sock"
 PDF_TOOL = "read_whatsapp_pdf"
+ARCHIVE_ADD = "archive_whatsapp_attachment"
+ARCHIVE_LIST = "list_archived_attachments"
+ARCHIVE_READ = "read_archived_attachment"
+ARCHIVE_TOOLS = {ARCHIVE_ADD, ARCHIVE_LIST, ARCHIVE_READ}
 PDF_STATUS_TOOL = "get_whatsapp_pdf_approval_status"
 FILES_TOOL = "find_whatsapp_shared_files"
 SKILL_TOOLS = {"list_skills", "read_skill"}
@@ -179,6 +183,7 @@ READS = frozenset(
 ALLOWED = (
     READS
     | {"open_tab", "read_whatsapp_messages", "read_whatsapp_attachment", VOICE_TOOL, PDF_TOOL, FILES_TOOL, PAIRING_TOOL}
+    | ARCHIVE_TOOLS
     | SKILL_TOOLS
 )
 TAB_ID = {"type": "integer", "minimum": 1}
@@ -212,6 +217,52 @@ def tool(name, description, inputs, *, readonly=True):
 
 
 TOOLS = [
+    tool(
+        ARCHIVE_ADD,
+        "Guarda el original que el usuario indique. Para PDF, usa su nombre exacto; para media, la posición del mensaje; "
+        "para voz, la última nota cargada. Conserva la extracción de PDF o la transcripción cuando terminan.",
+        schema(
+            {
+                "container_id": CONTAINER_ID,
+                "kind": {"enum": ["pdf", "media", "voice"]},
+                "chat_name": {"type": "string", "minLength": 1, "maxLength": 160},
+                "chat_identity": {"type": "string", "maxLength": 160},
+                "filename": {"type": "string", "maxLength": 240},
+                "position": {"type": "integer", "minimum": 1, "maximum": 10},
+                "approval_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"},
+            },
+            ("kind", "chat_name"),
+        ),
+        readonly=False,
+    ),
+    tool(
+        ARCHIVE_LIST,
+        "Busca archivos del perfil ya guardados por nombre o chat, sin consultar WhatsApp.",
+        schema(
+            {
+                "container_id": CONTAINER_ID,
+                "query": {"type": "string", "maxLength": 160},
+                "kind": {"enum": ["pdf", "image", "video", "voice"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "offset": {"type": "integer", "minimum": 0},
+            }
+        ),
+    ),
+    tool(
+        ARCHIVE_READ,
+        "Lee la extracción guardada o genera un enlace seguro de dos minutos al original. "
+        "Consulta el archivo local sin abrir WhatsApp. En Personal requiere una nueva aprobación de un solo uso.",
+        schema(
+            {
+                "container_id": CONTAINER_ID,
+                "archive_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+                "mode": {"enum": ["text", "download"]},
+                "approval_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"},
+            },
+            ("archive_id",),
+        ),
+        readonly=False,
+    ),
     tool("list_containers", "Lista los perfiles persistentes que este MCP puede usar y sus identificadores.", schema()),
     tool(
         PAIRING_TOOL,
@@ -1112,12 +1163,14 @@ class Browser:
         bounds = item["bounds"]
         self.call("click", tab_id=tab, x=bounds["x"] + bounds["width"] // 2, y=bounds["y"] + bounds["height"] // 2)
 
-    def read_latest_voice(self, name):
+    def read_latest_voice(self, name, identity=None):
         tab = self.whatsapp_tab()
         if self.elements(tab, MEDIA_CLOSE) or self.elements(tab, MESSAGE_MENU):
             raise ToolError("Cierra el visor o el menú abierto de WhatsApp antes de buscar otra nota.")
         if not self.header_matches(tab, name):
             self.select_chat(tab, name)
+        if identity is not None:
+            self.check_shared_chat_identity(tab, name, identity)
         if self.elements(tab, PLAYING_VOICE):
             raise ToolError("Hay una nota de voz en reproducción en ese chat.")
 
@@ -1176,19 +1229,22 @@ class Browser:
             if not self.header_matches(tab, name):
                 raise ViewChanged("El chat activo cambió antes de la descarga de la nota.")
             self.click_snapshot_item(tab, download[0])
-            return self.downloaded_payload(tab, previous_ids, previous_files)
+            return self.downloaded_file(tab, previous_ids, previous_files)
         finally:
             if (self.deadline is None or self.deadline > time.monotonic()) and self.header_matches(tab, name):
                 if menu_opened and len(self.elements(tab, MESSAGE_MENU)) == 1:
                     self.call("press_key", tab_id=tab, key="Escape")
                 self.go_to_latest(tab)
 
-    def read_attachment(self, name, position):
+    def read_attachment(self, name, position, identity=None):
         tab = self.whatsapp_tab()
         if self.elements(tab, MEDIA_CLOSE):
             raise ToolError("Cierra el visor de WhatsApp antes de elegir otro adjunto.")
         if not self.header_matches(tab, name):
             self.select_chat(tab, name)
+
+        if identity is not None:
+            self.check_shared_chat_identity(tab, name, identity)
 
         rows = self.elements(tab, f"#main {MESSAGE_ROWS}")
         if len(rows) < position or not (target := handle(rows[-position])):
@@ -1222,8 +1278,8 @@ class Browser:
             if not self.header_matches(tab, name):
                 raise ViewChanged("El chat activo cambió durante la consulta del adjunto.")
             self.call("click", tab_id=tab, element_id=handle(controls[0]))
-            data = self.downloaded_payload(tab, previous_ids, previous_files)
-            return data, attachment_mime(data)
+            data, filename = self.downloaded_file(tab, previous_ids, previous_files)
+            return data, attachment_mime(data), filename
         finally:
             close = self.elements(tab, MEDIA_CLOSE)
             if len(close) == 1 and handle(close[0]):
@@ -1462,6 +1518,9 @@ class Browser:
                 pass
 
     def downloaded_payload(self, tab, previous_ids, previous_files, *, expected_filename=None):
+        return self.downloaded_file(tab, previous_ids, previous_files, expected_filename=expected_filename)[0]
+
+    def downloaded_file(self, tab, previous_ids, previous_files, *, expected_filename=None):
         download = self.wait_for_attachment(previous_ids)
         filename = download.get("filename")
         if (
@@ -1475,7 +1534,7 @@ class Browser:
             raise ToolError("La descarga de WhatsApp no coincide con el nombre exacto del PDF.")
         source = DOWNLOAD_DIR / filename
         try:
-            return self.attachment_bytes(tab, download)
+            return self.attachment_bytes(tab, download), filename
         finally:
             if (
                 source.is_file()
@@ -1552,6 +1611,10 @@ class Gateway:
         self.document_approval_token = read_credential(self.document_policy.credential_path())
         self.document_approvals = self.document_policy.DocumentApprovals(self.pairing_module.ORIGIN)
         self.skills = self.document_policy.ScopedSkills(Path(__file__).with_name("skills"))
+        self.archive_module = load_local_module("attachment_archive")
+        self.archive = self.archive_module.AttachmentArchive(
+            Path("/var/lib/ladybird-archives/archive.sqlite3"), self.pairing_module.ORIGIN
+        )
 
     def expire_attachment(self, uri):
         with self.lock:
@@ -1625,6 +1688,8 @@ class Gateway:
             raise ToolError("Indica el ID exacto de un perfil persistente de list_containers.")
         if method == PAIRING_TOOL and (container_id != PAIRING_CONTAINER or args):
             raise ToolError("La vista de vinculación está disponible solo para WhatsApp en Work.")
+        if method in ARCHIVE_TOOLS:
+            return self.archive_tool(method, args, container_id)
         if method == FILES_TOOL:
             return self.browser_result(method, args, container_id=container_id, timeout=38, wait=False)
         if method == PDF_TOOL:
@@ -1685,6 +1750,124 @@ class Gateway:
         finally:
             self.transcription_slot.release()
 
+    def archive_approval(self, profile, target, approval_id):
+        if approval_id is not None and (
+            not isinstance(approval_id, str) or not re.fullmatch(self.document_policy.ID_PATTERN, approval_id)
+        ):
+            raise ToolError("El identificador de aprobación no es válido.")
+        if profile != DEFAULT_CONTAINER or self.document_approvals.consume(approval_id, target):
+            return None
+        challenge = self.document_approvals.request(target)
+        if challenge is None:
+            raise ToolError("Hay demasiadas solicitudes de aprobación pendientes. Espera a que venzan.")
+        return challenge
+
+    def archive_tool(self, method, args, profile):
+        if method == ARCHIVE_LIST:
+            query, kind = args.get("query", ""), args.get("kind", "")
+            limit, offset = args.get("limit", 20), args.get("offset", 0)
+            if (
+                set(args) - {"query", "kind", "limit", "offset"}
+                or not isinstance(query, str)
+                or len(query) > 160
+                or kind not in ("", "pdf", "image", "video", "voice")
+                or type(limit) is not int
+                or not 1 <= limit <= 50
+                or type(offset) is not int
+                or offset < 0
+            ):
+                raise ToolError("Los filtros del archivo no son válidos.")
+            return self.archive.list(profile, query, kind, limit, offset)
+        if method == ARCHIVE_READ:
+            archive_id, mode = args.get("archive_id"), args.get("mode", "text")
+            if (
+                set(args) - {"archive_id", "mode", "approval_id"}
+                or not isinstance(archive_id, str)
+                or not re.fullmatch(r"[a-f0-9]{32}", archive_id)
+                or mode not in ("text", "download")
+            ):
+                raise ToolError("Indica el identificador del archivo y el modo de recuperación.")
+            entry = self.archive.get(profile, archive_id)
+            if entry is None:
+                raise ToolError("Ese adjunto no está en el archivo de este perfil.")
+            target = (
+                profile,
+                entry["chat"],
+                archive_id,
+                entry["filename"],
+                "download_archive" if mode == "download" else "read_archive",
+            )
+            challenge = self.archive_approval(profile, target, args.get("approval_id"))
+            if challenge is not None:
+                return challenge
+            if mode == "download":
+                return {**entry, **self.archive.link(profile, archive_id)}
+            if entry["processing_status"] in {"pending", "failed"}:
+                original = self.archive.original(profile, archive_id)
+                if original is None:
+                    raise ToolError("El original archivado no está disponible o cambió.")
+                self.process_archive_entry(profile, entry, original[2])
+            return self.archive.get(profile, archive_id, derived=True)
+        return self.archive_chat_attachment(args, profile)
+
+    def archive_chat_attachment(self, args, profile):
+        kind = args.get("kind")
+        if kind not in ("pdf", "voice", "media"):
+            raise ToolError("Indica si quieres guardar un PDF, una nota de voz o una imagen o video.")
+        allowed = {"kind", "chat_name", "chat_identity", "approval_id"}
+        allowed.update({"pdf": {"filename"}, "media": {"position"}, "voice": set()}[kind])
+        identity = args.get("chat_identity")
+        if set(args) - allowed or (
+            "chat_identity" in args
+            and (
+                not isinstance(identity, str)
+                or not re.fullmatch(r"[0-9-]{1,100}@(g\.us|c\.us|lid|s\.whatsapp\.net)", identity)
+            )
+        ):
+            raise ToolError("Los argumentos para guardar el adjunto no son válidos.")
+        name = chat_name(args.get("chat_name"))
+        selection = {"kind": kind, "chat_name": name, "chat_identity": identity}
+        if kind == "pdf":
+            label = selection["filename"] = pdf_filename(args.get("filename"))
+        elif kind == "media":
+            position = args.get("position")
+            if type(position) is not int or not 1 <= position <= 10:
+                raise ToolError("Indica una posición de mensaje entre 1 y 10.")
+            selection["position"] = position
+            label = f"Imagen, GIF o video en el mensaje {position}, contado desde el más reciente al ejecutar"
+        else:
+            label = "Última nota de voz disponible al ejecutar"
+        target = (profile, name, identity, label, "save_archive")
+        challenge = self.archive_approval(profile, target, args.get("approval_id"))
+        if challenge is not None:
+            return challenge
+        data, mime, filename, saved_kind = self.browser_result(
+            ARCHIVE_ADD, selection, container_id=profile, timeout=100
+        )
+        if not isinstance(data, bytes) or (saved_kind == "pdf" and not data.startswith(b"%PDF-")):
+            raise ToolError("El contenido seleccionado no es un PDF válido.")
+        entry = self.archive.save(profile, name, identity, filename, mime, saved_kind, data)
+        self.process_archive_entry(profile, entry, data)
+        return self.archive.get(profile, entry["archive_id"])
+
+    def process_archive_entry(self, profile, entry, data):
+        kind = entry["kind"]
+        if kind not in {"pdf", "voice"} or entry["processing_status"] == "complete":
+            return
+        slot = self.pdf_slot if kind == "pdf" else self.transcription_slot
+        if not slot.acquire(blocking=False):
+            return
+        try:
+            if kind == "pdf":
+                derived = extract_pdf_in_unkernel(data)
+            else:
+                derived = {"transcription": transcribe_voice(data), "processing": "whisper"}
+            self.archive.finish(profile, entry["archive_id"], derived)
+        except ToolError:
+            self.archive.finish(profile, entry["archive_id"], None)
+        finally:
+            slot.release()
+
     def browser_result(self, method, args, *, container_id, timeout, wait=True):
         if not self.lock.acquire(blocking=wait):
             raise ToolError("Ladybird está atendiendo otra consulta de WhatsApp.")
@@ -1720,8 +1903,26 @@ class Gateway:
                     return {"state": "linked", "container_id": PAIRING_CONTAINER}
             generation = hashlib.sha256(browser.token.encode("ascii")).digest()
             return self.pairing.issue(tab["id"], generation)
+        if method == ARCHIVE_ADD:
+            name, identity, kind = args["chat_name"], args.get("chat_identity"), args["kind"]
+            if kind == "pdf":
+                filename = args["filename"]
+                return browser.read_pdf(name, filename, identity), "application/pdf", filename, "pdf"
+            if kind == "voice":
+                data, filename = browser.read_latest_voice(name, identity)
+                mime = {
+                    ".ogg": "audio/ogg",
+                    ".opus": "audio/ogg",
+                    ".mp3": "audio/mpeg",
+                    ".m4a": "audio/mp4",
+                    ".wav": "audio/wav",
+                    ".webm": "audio/webm",
+                }.get(Path(filename).suffix.casefold(), "application/octet-stream")
+                return data, mime, filename, "voice"
+            data, mime, filename = browser.read_attachment(name, args["position"], identity)
+            return data, mime, filename, mime.split("/", 1)[0]
         if method == VOICE_TOOL:
-            return browser.read_latest_voice(args["chat_name"])
+            return browser.read_latest_voice(args["chat_name"])[0]
         if method == PDF_TOOL:
             return browser.read_pdf(args["chat_name"], args["filename"], args.get("chat_identity"))
         if method == FILES_TOOL:
@@ -1752,7 +1953,7 @@ class Gateway:
                 raise ToolError("Indica el nombre visible exacto y un número de mensaje entre 1 y 10.")
             if method == "read_whatsapp_messages":
                 return {**browser.read_chat(name, count), "container_id": browser.container_id}
-            data, mime = browser.read_attachment(name, count)
+            data, mime, _ = browser.read_attachment(name, count)
             return {**self.publish_attachment(data, mime), "container_id": browser.container_id}
 
         if method == "open_tab":
@@ -1901,6 +2102,9 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(405)
 
     def do_POST(self):
+        if self.path == self.gateway.archive_module.INTERNAL_DOWNLOAD:
+            self.archive_download()
+            return
         if self.path == self.gateway.document_policy.INTERNAL_PATH:
             self.document_approval()
             return
@@ -1977,6 +2181,40 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         self.respond(200, {"jsonrpc": "2.0", "id": request_id, "result": result})
+
+    def archive_download(self):
+        self.close_connection = True
+        gateway = self.gateway
+        if self.headers.get("Host") != "127.0.0.1:7331" or "Origin" in self.headers:
+            self.respond(403)
+            return
+        expected = f"Bearer {gateway.document_approval_token}"
+        if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), expected.encode()):
+            self.respond(401)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 160:
+                raise ValueError("archive ticket length")
+            body = json.loads(self.rfile.read(length))
+            ticket = body.get("ticket") if isinstance(body, dict) else None
+            if not isinstance(ticket, str) or not re.fullmatch(gateway.document_policy.ID_PATTERN, ticket):
+                raise ValueError("archive ticket")
+            output = gateway.archive.download(ticket)
+        except (OSError, ValueError):
+            self.respond(400)
+            return
+        if output is None:
+            self.respond(410)
+            return
+        filename, mime, data = output
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Ladybird-Archive-Filename", base64.b64encode(filename.encode()).decode("ascii"))
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def document_approval(self):
         self.close_connection = True
