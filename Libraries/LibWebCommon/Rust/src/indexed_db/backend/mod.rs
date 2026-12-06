@@ -28,7 +28,7 @@ use crate::indexed_db::backend::persistence::Persistence;
 use crate::indexed_db::backend::store::{
     ENTRY_OVERHEAD, Index, IndexKeys, KeyPath, NamedIndexKeys, ObjectStore, Undo, key_bytes, key_path_bytes, name_bytes,
 };
-use crate::indexed_db::key::Key;
+use crate::indexed_db::key::{Key, KeyValue};
 use crate::indexed_db::key_range::{KeyRange, OrderedKey};
 
 pub type ClientId = u64;
@@ -61,6 +61,10 @@ const QUOTA_OF_A_STORAGE_KEY: u64 = 10 * 1024 * MIB - 5 * MIB;
 
 // NB: The largest value a row of the browsing database can hold, which is SQLite's default limit for a BLOB.
 const LARGEST_STORABLE_VALUE: u64 = 1_000_000_000;
+
+// An operation has allocations besides the variable-sized data counted below. Counting a fixed amount also keeps a
+// queue of operations with empty inputs bounded by the session memory limit.
+const QUEUED_OPERATION_OVERHEAD: u64 = 64;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -274,6 +278,117 @@ impl Operation {
             | Operation::RenameObjectStore { .. } => None,
         }
     }
+
+    /// A conservative measure of the memory this operation owns while it waits for its transaction to run.
+    fn queued_bytes(&self) -> u64 {
+        let bytes = match self {
+            Operation::Put {
+                store,
+                value,
+                key,
+                index_keys,
+                ..
+            } => queued_name_bytes(store)
+                .saturating_add(value.len() as u64)
+                .saturating_add(key.as_ref().map_or(0, queued_key_bytes))
+                .saturating_add(sum_bytes(index_keys.iter().map(|entry| {
+                    QUEUED_OPERATION_OVERHEAD
+                        .saturating_add(queued_name_bytes(&entry.index))
+                        .saturating_add(match &entry.keys {
+                            IndexKeys::Keys(keys) => sum_bytes(keys.iter().map(queued_key_bytes)),
+                        })
+                }))),
+            Operation::Get { source, range }
+            | Operation::GetKey { source, range }
+            | Operation::Count { source, range } => queued_source_bytes(source).saturating_add(queued_range_bytes(range)),
+            Operation::GetAll { source, range, .. } | Operation::OpenCursor { source, range, .. } => {
+                queued_source_bytes(source).saturating_add(queued_range_bytes(range))
+            }
+            Operation::Delete { store, range } => {
+                queued_name_bytes(store).saturating_add(queued_range_bytes(range))
+            }
+            Operation::Clear { store } => queued_name_bytes(store),
+            Operation::IterateCursor { key, primary_key, .. } => key
+                .as_ref()
+                .map_or(0, queued_key_bytes)
+                .saturating_add(primary_key.as_ref().map_or(0, queued_key_bytes)),
+            Operation::CreateObjectStore { name, key_path, .. } => queued_name_bytes(name)
+                .saturating_add(key_path.as_ref().map_or(0, queued_key_path_bytes)),
+            Operation::DeleteObjectStore { name } => queued_name_bytes(name),
+            Operation::RenameObjectStore { name, new_name } => {
+                queued_name_bytes(name).saturating_add(queued_name_bytes(new_name))
+            }
+            Operation::CreateIndex {
+                store,
+                name,
+                key_path,
+                ..
+            } => queued_name_bytes(store)
+                .saturating_add(queued_name_bytes(name))
+                .saturating_add(queued_key_path_bytes(key_path)),
+            Operation::DeleteIndex { store, name } => {
+                queued_name_bytes(store).saturating_add(queued_name_bytes(name))
+            }
+            Operation::PopulateIndex { store, index } => {
+                queued_name_bytes(store).saturating_add(queued_name_bytes(index))
+            }
+            Operation::RenameIndex {
+                store,
+                name,
+                new_name,
+            } => queued_name_bytes(store)
+                .saturating_add(queued_name_bytes(name))
+                .saturating_add(queued_name_bytes(new_name)),
+            Operation::AddIndexKeys { store, index, entries } => queued_name_bytes(store)
+                .saturating_add(queued_name_bytes(index))
+                .saturating_add(sum_bytes(entries.iter().map(|entry| {
+                    QUEUED_OPERATION_OVERHEAD
+                        .saturating_add(queued_key_bytes(&entry.primary_key))
+                        .saturating_add(sum_bytes(entry.keys.iter().map(queued_key_bytes)))
+                }))),
+        };
+        QUEUED_OPERATION_OVERHEAD.saturating_add(bytes)
+    }
+}
+
+fn sum_bytes(bytes: impl Iterator<Item = u64>) -> u64 {
+    bytes.fold(0, u64::saturating_add)
+}
+
+fn queued_name_bytes(name: &Name) -> u64 {
+    QUEUED_OPERATION_OVERHEAD.saturating_add(name_bytes(name))
+}
+
+fn queued_key_bytes(key: &Key) -> u64 {
+    QUEUED_OPERATION_OVERHEAD.saturating_add(match key.value() {
+        KeyValue::Double(_) => 0,
+        KeyValue::String(string) => 2 * string.length_in_code_units() as u64,
+        KeyValue::Bytes(bytes) => bytes.len() as u64,
+        KeyValue::Keys(keys) => sum_bytes(
+            keys.iter()
+                .map(|key| QUEUED_OPERATION_OVERHEAD.saturating_add(queued_key_bytes(key))),
+        ),
+    })
+}
+
+fn queued_key_path_bytes(key_path: &KeyPath) -> u64 {
+    QUEUED_OPERATION_OVERHEAD.saturating_add(match key_path {
+        KeyPath::String(path) => queued_name_bytes(path),
+        KeyPath::Sequence(paths) => sum_bytes(paths.iter().map(queued_name_bytes)),
+    })
+}
+
+fn queued_source_bytes(source: &Source) -> u64 {
+    QUEUED_OPERATION_OVERHEAD.saturating_add(match source {
+        Source::ObjectStore(store) => queued_name_bytes(store),
+        Source::Index { store, index } => queued_name_bytes(store).saturating_add(queued_name_bytes(index)),
+    })
+}
+
+fn queued_range_bytes(range: &KeyRange) -> u64 {
+    QUEUED_OPERATION_OVERHEAD
+        .saturating_add(range.lower.as_ref().map_or(0, queued_key_bytes))
+        .saturating_add(range.upper.as_ref().map_or(0, queued_key_bytes))
 }
 
 #[derive(Clone, Encode, Decode)]
@@ -538,7 +653,8 @@ struct Transaction {
     mode: Mode,
     strict: bool,
     state: TransactionState,
-    operations: VecDeque<(RequestId, Operation)>,
+    operations: VecDeque<(RequestId, QueuedOperation)>,
+    queued_bytes: u64,
     commit_requested: bool,
     undo: Vec<Undo>,
     // The records that the undo log holds an entry for, and the bytes of the values those entries keep: Only a record's
@@ -547,6 +663,22 @@ struct Transaction {
     retained: u64,
     snapshot: Option<UpgradeSnapshot>,
     cursors: HashMap<CursorId, Cursor>,
+}
+
+enum QueuedOperation {
+    Run(Operation),
+    Fail(Error),
+}
+
+impl QueuedOperation {
+    fn bytes(&self) -> u64 {
+        match self {
+            QueuedOperation::Run(operation) => operation.queued_bytes(),
+            QueuedOperation::Fail(error) => {
+                QUEUED_OPERATION_OVERHEAD.saturating_add(error.message.len() as u64)
+            }
+        }
+    }
 }
 
 enum Pending {
@@ -944,10 +1076,56 @@ impl Backend {
                 request,
                 operation,
             } => {
-                if let Some(entry) = self.transactions.get_mut(&(client, transaction)) {
-                    entry.operations.push_back((request, operation));
-                    self.run_transaction(client, transaction);
+                if !self.transactions.contains_key(&(client, transaction)) {
+                    return;
                 }
+                let waiting = self
+                    .transactions
+                    .get(&(client, transaction))
+                    .is_some_and(|entry| entry.state == TransactionState::Waiting);
+                let queued = if waiting {
+                    let oversized_value = matches!(
+                        &operation,
+                        Operation::Put { value, .. } if value.len() as u64 > LARGEST_STORABLE_VALUE
+                    );
+                    if oversized_value {
+                        drop(operation);
+                        QueuedOperation::Fail(Error::new(ErrorKind::Unknown, "The value is too large to store"))
+                    } else if self
+                        .session_bytes()
+                        .saturating_add(operation.queued_bytes())
+                        > self.limits.session
+                    {
+                        drop(operation);
+                        QueuedOperation::Fail(Error::new(
+                            ErrorKind::QuotaExceeded,
+                            "The databases of this browsing session are at their memory limit",
+                        ))
+                    } else {
+                        QueuedOperation::Run(operation)
+                    }
+                } else {
+                    QueuedOperation::Run(operation)
+                };
+                let queued_bytes = queued.bytes();
+                if waiting && self.session_bytes().saturating_add(queued_bytes) > self.limits.session {
+                    self.abort_transaction(
+                        client,
+                        transaction,
+                        Error::new(
+                            ErrorKind::QuotaExceeded,
+                            "The databases of this browsing session are at their memory limit",
+                        ),
+                    );
+                    return;
+                }
+                let entry = self
+                    .transactions
+                    .get_mut(&(client, transaction))
+                    .expect("the transaction still exists");
+                entry.queued_bytes = entry.queued_bytes.saturating_add(queued_bytes);
+                entry.operations.push_back((request, queued));
+                self.run_transaction(client, transaction);
             }
             Request::Commit { transaction } => {
                 if let Some(entry) = self.transactions.get_mut(&(client, transaction)) {
@@ -1451,6 +1629,7 @@ impl Backend {
                 strict: false,
                 state: TransactionState::Running,
                 operations: VecDeque::new(),
+                queued_bytes: 0,
                 commit_requested: false,
                 undone: BTreeSet::new(),
                 retained: 0,
@@ -1638,6 +1817,7 @@ impl Backend {
                 strict,
                 state: TransactionState::Waiting,
                 operations: VecDeque::new(),
+                queued_bytes: 0,
                 commit_requested: false,
                 undone: BTreeSet::new(),
                 retained: 0,
@@ -1735,11 +1915,16 @@ impl Backend {
                 }
                 return;
             };
+            transaction.queued_bytes = transaction.queued_bytes.saturating_sub(operation.bytes());
             // https://w3c.github.io/IndexedDB/#asynchronously-execute-a-request
             // 5.1. Wait until request is the first item in transaction’s request list that is not processed.
             // 5.2. Let result be the result of performing operation.
             // NB: The agent creates requests in steps 1 to 4 and processes their results in steps 5.3 to 6.
-            let event = match self.perform(client, id, operation) {
+            let result = match operation {
+                QueuedOperation::Run(operation) => self.perform(client, id, operation),
+                QueuedOperation::Fail(error) => Err(error),
+            };
+            let event = match result {
                 Ok(result) => Event::OperationSucceeded {
                     transaction: id,
                     request,
@@ -2062,13 +2247,7 @@ impl Backend {
             .get(storage_key)
             .map_or(0, |databases| bytes_of(databases))
             + restorable;
-        let retained: u64 = self.transactions.values().map(|transaction| transaction.retained).sum();
-        let of_session = self
-            .databases
-            .values()
-            .map(|databases| bytes_of(databases))
-            .sum::<u64>()
-            + retained;
+        let of_session = self.session_bytes();
 
         // NB: A put that doesn't grow what's stored always goes through, even when what was loaded is already over a
         //     limit.
@@ -2088,6 +2267,15 @@ impl Backend {
             ));
         }
         Ok(())
+    }
+
+    fn session_bytes(&self) -> u64 {
+        let databases = sum_bytes(self.databases.values().map(|databases| bytes_of(databases)));
+        self.transactions.values().fold(databases, |bytes, transaction| {
+            bytes
+                .saturating_add(transaction.retained)
+                .saturating_add(transaction.queued_bytes)
+        })
     }
 
     fn perform_on(
