@@ -36,6 +36,23 @@ See [build instructions](Documentation/BuildInstructionsLadybird.md) for informa
 
 Ladybird runs on Linux, macOS, Windows (native builds without renderer sandbox yet, or WSL2), and many other \*Nixes.
 
+### Ladybird Agentic for Ubuntu 24.04 x64
+
+- [Download the AppImage for `cf475bc95834`](https://github.com/MauricioPerera/ladybird-agentic/releases/download/linux-ubuntu-2404-v0.1.0-agentic.cf475bc95834-cf475bc9583437782208d5b212552203b21f0f14-appimage-and-deb/ladybird-0.1.0-agentic.cf475bc95834-Linux-x86_64.AppImage)
+
+  SHA-256 `b6a0236c3d5bf7cb071901491a90becd56884829139c4cf549f1a6b229a515eb`
+- [Download the DEB for `cf475bc95834`](https://github.com/MauricioPerera/ladybird-agentic/releases/download/linux-ubuntu-2404-v0.1.0-agentic.cf475bc95834-cf475bc9583437782208d5b212552203b21f0f14-appimage-and-deb/ladybird_0.1.0-agentic.cf475bc95834-1.ubuntu24.04_amd64.deb)
+
+  SHA-256 `adbd33aced5c6e89a45ad5e6fb26654b988836cecd6db44e50fd15c3db34df2f`
+
+Both packages passed headless loopback tests with synthetic data on Ubuntu 24.04.5 LTS. The AppImage used extract-and-run mode, and the DEB was installed with `apt`.
+
+- **Helpers.** Compositor, ImageDecoder, RequestServer, and WebContent started.
+- **IPC.** MCP initialized, opened the loopback page, and returned a page snapshot confirming that the HTML rendered and the test PNG decoded.
+- **Vault.** The Vault stayed locked without a passphrase. With the test passphrase, MCP returned only the synthetic credential metadata.
+
+[Ubuntu release notes](https://github.com/MauricioPerera/ladybird-agentic/releases/tag/linux-ubuntu-2404-v0.1.0-agentic.cf475bc95834-cf475bc9583437782208d5b212552203b21f0f14-appimage-and-deb) · [SHA-256 manifest](https://github.com/MauricioPerera/ladybird-agentic/releases/download/linux-ubuntu-2404-v0.1.0-agentic.cf475bc95834-cf475bc9583437782208d5b212552203b21f0f14-appimage-and-deb/SHA256SUMS-linux-ubuntu-2404.txt)
+
 ### Ladybird Agentic for Windows x64
 
 - [Download the Windows x64 portable ZIP for `a5ce1def6aa5`](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-a5ce1de-Windows-x86_64-portable.zip) · [ZIP SHA-256](https://github.com/MauricioPerera/ladybird-agentic/releases/download/windows-x86_64-latest/ladybird-0.1.0-agentic-a5ce1de-Windows-x86_64-portable.zip.sha256)
