@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Unkernel</title>
+    <link rel="stylesheet" href="workspace.css">
+    <script type="module" src="workspace.mjs"></script>
+</head>
+<body>
+    <main>
+        <header>
+            <div>
+                <h1>Unkernel</h1>
+                <p>Offline Linux workspace</p>
+            </div>
+            <button id="open">Open Mosaic</button>
+        </header>
+        <section aria-label="Guest display">
+            <canvas width="480" height="300" tabindex="0" aria-label="Mosaic display" aria-describedby="controls"></canvas>
+            <output id="status" role="status">Ready to launch Mosaic</output>
+        </section>
+        <p id="controls">Use the arrow keys to select a tile, Space to paint it, R to clear, and Esc to close Mosaic.</p>
+    </main>
+</body>
+</html>

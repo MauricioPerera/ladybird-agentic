@@ -77,6 +77,7 @@
 #include <LibWebView/ExternalURLHandler.h>
 #include <LibWebView/Forward.h>
 #include <LibWebView/HistoryVisitTransition.h>
+#include <LibWebView/MCPUploadAuthorization.h>
 #include <LibWebView/MicrophoneAuthorizer.h>
 #include <LibWebView/PageBackingStores.h>
 #include <LibWebView/PermissionManager.h>
@@ -638,7 +639,7 @@ public:
     String ui_process_session_history_for_testing(Badge<WebContentPage>) const;
     JsonValue webdriver_session_history() const;
     void wait_for_webdriver_navigation_completion(Optional<u64> page_load_timeout, Function<void(Web::WebDriver::Response)>);
-    void run_webdriver_content_command(u64 command_id, Web::WebDriver::SessionBrowsingContext, String const& name, JsonValue payload, Vector<String> arguments, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files = {});
+    void run_webdriver_content_command(u64 command_id, Web::WebDriver::SessionBrowsingContext, String const& name, JsonValue payload, Vector<String> arguments, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files = {}, Optional<MCPUploadAuthorization> upload_authorization = {});
     void cancel_webdriver_content_command(u64 command_id);
     // https://w3c.github.io/webdriver-bidi/#commands
     void run_webdriver_bidi_content_command(u64 command_id, Web::HTML::CrossProcessId navigable_id, String const& method, JsonValue params);
@@ -733,7 +734,7 @@ public:
     Function<void(Utf16String const& message)> on_request_set_prompt_text;
     Function<void()> on_before_browser_initiated_navigation;
     Function<void(URL::URL const&, URL::Origin const&, ExternalURLHandler const&, Function<void(bool)>)> on_request_external_url_confirmation;
-    Function<void(String const& action_kind, String const& summary, String const& details, Function<void(bool)>)> on_request_mcp_action_approval;
+    Function<Function<void()>(String const& action_kind, String const& summary, String const& details, Function<void(bool)>)> on_request_mcp_action_approval;
     Function<void()> on_request_accept_dialog;
     Function<void()> on_request_website_issue_report;
     Function<void()> on_request_screenshot;
@@ -1234,6 +1235,9 @@ protected:
         bool only_waits_for_navigation { false };
         // The URL of the document a cookie command is for, whose cookies alone the renderer may reach.
         Optional<URL::URL> cookie_document_url {};
+        // The document whose authorization permits this command to use browser-held resources.
+        Optional<Web::HTML::CrossProcessId> expected_document_id {};
+        Optional<MCPUploadAuthorization> upload_authorization {};
     };
     HashMap<u64, PendingWebDriverCommand> m_pending_webdriver_commands;
     HashMap<u64, PendingWebDriverCommand> m_pending_webdriver_crash_commands;
@@ -1244,9 +1248,10 @@ protected:
         Vector<String> arguments;
         WebDriverProtocol protocol { WebDriverProtocol::Classic };
         Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files {};
+        Optional<MCPUploadAuthorization> upload_authorization {};
     };
     HashMap<u64, WebDriverCommandWaitingForADocument> m_webdriver_commands_waiting_for_a_document;
-    void run_webdriver_content_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, WebDriverProtocol = WebDriverProtocol::Classic, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files = {});
+    void run_webdriver_content_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, WebDriverProtocol = WebDriverProtocol::Classic, Optional<Vector<NonnullRefPtr<MCPUploadFile>>> approved_files = {}, Optional<MCPUploadAuthorization> upload_authorization = {});
     struct QueuedWebDriverInputCommand {
         u64 command_id;
         WebDriverCommandWaitingForADocument command;
@@ -1257,7 +1262,7 @@ protected:
     Optional<u64> m_running_webdriver_input_command_id;
     bool m_webdriver_input_state_was_lost { false };
     void discard_webdriver_input_commands(bool process_crashed = false);
-    void dispatch_webdriver_content_command(u64, Optional<Web::HTML::CrossProcessId>, String const&, JsonValue, Vector<String>, WebDriverProtocol, Optional<Vector<NonnullRefPtr<MCPUploadFile>>>);
+    void dispatch_webdriver_content_command(u64, Optional<Web::HTML::CrossProcessId>, String const&, JsonValue, Vector<String>, WebDriverProtocol, Optional<Vector<NonnullRefPtr<MCPUploadFile>>>, Optional<MCPUploadAuthorization>);
     void complete_webdriver_input_command(u64, Web::WebDriver::Response);
     void dispatch_next_webdriver_input_command();
     static bool webdriver_content_command_outlives_its_page(StringView name);

@@ -17,6 +17,7 @@
 #include <LibCore/EventLoop.h>
 #include <LibURL/InternalURLs.h>
 #include <LibURL/URL.h>
+#include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/URL.h>
@@ -51,15 +52,19 @@
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QCursor>
+#include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPlatformSurfaceEvent>
+#include <QProcess>
 #include <QPropertyAnimation>
 #include <QPushButton>
 #include <QScreen>
@@ -495,11 +500,11 @@ BrowserWindow::BrowserWindow(Vector<URL::URL> const& initial_urls, IsPopupWindow
     connect(m_mcp_banner, &MCPBanner::open_vault_requested, this, [open_about_page_for_current_site] {
         open_about_page_for_current_site(URL::about_vault());
     });
-    connect(m_mcp_banner, &MCPBanner::copy_config_requested, this, [this] {
+    auto copy_mcp_connection = [] {
         auto port = Application::the().mcp_port();
         auto const& token = Application::the().mcp_token();
         if (!port.has_value() || !token.has_value())
-            return;
+            return false;
 
         JsonObject headers;
         headers.set("Authorization"sv, MUST(String::formatted("Bearer {}", *token)));
@@ -509,13 +514,25 @@ BrowserWindow::BrowserWindow(Vector<URL::URL> const& initial_urls, IsPopupWindow
         config.set("headers"sv, AK::move(headers));
 
         QGuiApplication::clipboard()->setText(qstring_from_ak_string(config.serialized()));
-        m_mcp_banner->show_copied_feedback();
+        return true;
+    };
+    connect(m_mcp_banner, &MCPBanner::copy_config_requested, this, [this, copy_mcp_connection] {
+        if (copy_mcp_connection())
+            m_mcp_banner->show_copied_feedback();
     });
     connect(m_mcp_banner, &MCPBanner::disable_requested, this, [] {
         HubConnection::the().async_toggle_mcp_enabled();
     });
     m_mcp_banner->hide();
     main_layout->addWidget(m_mcp_banner);
+    auto const& browser_options = Application::browser_options();
+    if (browser_options.app_mode.has_value() && browser_options.app_mode->app_id == "ladybird-unkernel"sv && browser_options.mcp_webmcp_only) {
+        auto* copy_connection = new QPushButton("Copy MCP connection", main_widget);
+        main_layout->addWidget(copy_connection, 0, Qt::AlignRight);
+        connect(copy_connection, &QPushButton::clicked, this, [copy_connection, copy_mcp_connection] {
+            copy_connection->setText(copy_mcp_connection() ? "MCP connection copied" : "MCP connection unavailable");
+        });
+    }
 
     setCentralWidget(main_widget);
     setContextMenuPolicy(Qt::PreventContextMenu);
@@ -683,6 +700,23 @@ void BrowserWindow::initialize_ladybird_menu()
     QObject::connect(downloads_action, &QAction::triggered, this, [this] {
         toolbar().show_downloads_popover();
     });
+    if (!is_app_mode()) {
+        QDir unkernel_directory(qstring_from_ak_string(WebView::s_ladybird_resource_root.view()));
+        if (unkernel_directory.cd("ladybird/unkernel") && QFileInfo(unkernel_directory.filePath("ladybird-app.json")).isFile()) {
+            auto* open_unkernel = m_ladybird_menu->addAction("Open Unkernel…");
+            QObject::connect(open_unkernel, &QAction::triggered, this, [this, path = unkernel_directory.absolutePath()] {
+                QProcess app;
+                app.setProgram(QCoreApplication::applicationFilePath());
+                app.setArguments({ "--app-dir", path, "--temporary-profile", "--disable-http-disk-cache", "--disable-sql-database" });
+                // Keep experimental JSPI confined to the isolated App Mode process.
+                auto environment = QProcessEnvironment::systemEnvironment();
+                environment.insert("LADYBIRD_EXPERIMENTAL_JSPI", "1");
+                app.setProcessEnvironment(environment);
+                if (!app.startDetached())
+                    QMessageBox::warning(this, "Unkernel", "Could not start the local Unkernel workspace.");
+            });
+        }
+    }
     m_ladybird_menu->addSeparator();
 
     m_ladybird_menu_zoom_row = new MenuZoomRow(*m_ladybird_menu, *application.zoom_out_action(), *application.reset_zoom_action(), *application.zoom_in_action(), toolbar().zoom_level_action());

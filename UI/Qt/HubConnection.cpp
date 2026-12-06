@@ -250,10 +250,16 @@ void HubConnection::view_request_mcp_action_approval(u64 view_id, u64 answer_id,
         async_view_answer(view_id, answer_id, false);
         return;
     }
-    view->on_request_mcp_action_approval(action_kind, summary, details, [view_id, answer_id](bool answer) {
+    view->on_request_mcp_action_approval(answer_id, action_kind, summary, details, [view_id, answer_id](bool answer) {
         if (auto* hub = HubConnection::the_if_connected())
             hub->async_view_answer(view_id, answer_id, answer);
     });
+}
+
+void HubConnection::view_cancel_mcp_action_approval(u64 view_id, u64 answer_id)
+{
+    if (auto* view = RemoteView::find(view_id); view && view->on_cancel_mcp_action_approval)
+        view->on_cancel_mcp_action_approval(answer_id);
 }
 
 void HubConnection::view_request_permission(u64 view_id, u64 answer_id, WebView::PermissionPromptRequest request)

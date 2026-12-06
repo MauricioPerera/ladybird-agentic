@@ -1004,6 +1004,42 @@ private:
         return true;
     }
 
+    void send_file_range(Core::File& file, StringView content_type, StringView range_header, u64 total_size, bool send_body)
+    {
+        auto range = parse_byte_range(range_header, total_size);
+        if (!range.has_value()) {
+            auto extra = ByteString::formatted("Accept-Ranges: bytes\r\nContent-Range: bytes */{}\r\n", total_size);
+            send_raw_http_response(416, "text/plain; charset=utf-8"sv, "Range Not Satisfiable"sv.bytes(), send_body, extra);
+            return;
+        }
+
+        auto length = range->end - range->start + 1;
+        if (length > MAX_APP_BINARY_FILE_BYTES) {
+            send_ipc_error(413, "File range exceeds 128 MiB limit"sv);
+            return;
+        }
+        auto slice_len = static_cast<size_t>(length);
+        ByteBuffer slice;
+        if (send_body) {
+            auto buffer = ByteBuffer::create_uninitialized(slice_len);
+            if (buffer.is_error()) {
+                send_ipc_error(500, "Out of memory reading range"sv);
+                return;
+            }
+            slice = buffer.release_value();
+            if (auto result = file.seek(static_cast<i64>(range->start), SeekMode::SetPosition); result.is_error()) {
+                send_ipc_error(500, "Failed seeking file"sv);
+                return;
+            }
+            if (auto result = file.read_until_filled(slice.bytes()); result.is_error()) {
+                send_ipc_error(500, "Failed reading file range"sv);
+                return;
+            }
+        }
+        auto extra = ByteString::formatted("Accept-Ranges: bytes\r\nContent-Range: bytes {}-{}/{}\r\n", range->start, range->end, total_size);
+        send_raw_http_response(206, content_type, slice.bytes(), send_body, extra, slice_len);
+    }
+
     void handle_binary_fs_get(HTTP::HttpRequest const& request, StringView path_only, bool send_body)
     {
         auto header_token = find_header(request, "X-Ladybird-App-Token"sv);
@@ -1057,34 +1093,8 @@ private:
         }
 
         auto content_type = mime_type_for_path(resolved_path);
-        auto range_hdr = find_header(request, "Range"sv);
-        if (range_hdr.has_value()) {
-            auto range = parse_byte_range(*range_hdr, total_size);
-            if (!range.has_value()) {
-                auto extra = ByteString::formatted("Accept-Ranges: bytes\r\nContent-Range: bytes */{}\r\n", total_size);
-                send_raw_http_response(416, "text/plain; charset=utf-8"sv, "Range Not Satisfiable"sv.bytes(), send_body, extra);
-                return;
-            }
-            size_t slice_len = static_cast<size_t>(range->end - range->start + 1);
-            ByteBuffer slice;
-            if (send_body) {
-                auto buf = ByteBuffer::create_uninitialized(slice_len);
-                if (buf.is_error()) {
-                    send_ipc_error(500, "Out of memory reading range"sv);
-                    return;
-                }
-                slice = buf.release_value();
-                if (auto seek_res = file.seek(static_cast<i64>(range->start), SeekMode::SetPosition); seek_res.is_error()) {
-                    send_ipc_error(500, "Failed seeking file"sv);
-                    return;
-                }
-                if (auto read_res = file.read_until_filled(slice.bytes()); read_res.is_error()) {
-                    send_ipc_error(500, "Failed reading file range"sv);
-                    return;
-                }
-            }
-            auto extra = ByteString::formatted("Accept-Ranges: bytes\r\nContent-Range: bytes {}-{}/{}\r\n", range->start, range->end, total_size);
-            send_raw_http_response(206, content_type, slice.bytes(), send_body, extra, slice_len);
+        if (auto range_header = find_header(request, "Range"sv); range_header.has_value()) {
+            send_file_range(file, content_type, *range_header, total_size, send_body);
             return;
         }
 
@@ -1249,18 +1259,18 @@ private:
         if (auto sec_fetch_site = find_header(request, "Sec-Fetch-Site"sv); sec_fetch_site.has_value()) {
             auto trimmed = sec_fetch_site->trim_whitespace();
             if (!trimmed.equals_ignoring_ascii_case("same-origin"sv) && !trimmed.equals_ignoring_ascii_case("none"sv)) {
-                send_ipc_error(403, "Forbidden: Cross-site access to app asset denied"sv);
+                send_ipc_error(403, "Forbidden: Cross-site access to app asset denied"sv, send_body);
                 return;
             }
         }
         auto expected_origin = m_server->origin();
         if (auto origin = find_header(request, "Origin"sv); origin.has_value() && !constant_time_equals(origin->trim_whitespace().bytes(), expected_origin.bytes())) {
-            send_ipc_error(403, "Forbidden: Origin mismatch on app asset"sv);
+            send_ipc_error(403, "Forbidden: Origin mismatch on app asset"sv, send_body);
             return;
         }
         if (auto referer = find_header(request, "Referer"sv); referer.has_value()) {
             if (auto parsed_ref = URL::Parser::basic_parse(*referer); !parsed_ref.has_value() || parsed_ref->origin().is_opaque() || parsed_ref->origin().serialize() != expected_origin) {
-                send_ipc_error(403, "Forbidden: Cross-origin Referer on app asset"sv);
+                send_ipc_error(403, "Forbidden: Cross-origin Referer on app asset"sv, send_body);
                 return;
             }
         }
@@ -1275,65 +1285,68 @@ private:
         auto resolved = AppManifest::resolve_confined_subpath(m_server->manifest().root_directory, rel, false);
         if (resolved.is_error()) {
             if (resolved.error().is_errno() && resolved.error().code() == ENOENT)
-                send_ipc_error(404, "Asset not found"sv);
+                send_ipc_error(404, "Asset not found"sv, send_body);
             else
-                send_ipc_error(403, "Forbidden asset path"sv);
+                send_ipc_error(403, "Forbidden asset path"sv, send_body);
             return;
         }
 
         auto resolved_path = resolved.release_value();
         if (!FileSystem::is_regular_file(resolved_path)) {
-            send_ipc_error(404, "Asset is not a regular file"sv);
+            send_ipc_error(404, "Asset is not a regular file"sv, send_body);
             return;
         }
 
         auto file_or_error = Core::File::open(resolved_path, Core::File::OpenMode::Read);
         if (file_or_error.is_error()) {
-            send_ipc_error(404, "Unable to open asset"sv);
+            send_ipc_error(404, "Unable to open asset"sv, send_body);
             return;
         }
         auto& file = *file_or_error.value();
         auto stat_or_error = file.stat();
         if (stat_or_error.is_error()) {
-            send_ipc_error(500, "Unable to stat asset"sv);
+            send_ipc_error(500, "Unable to stat asset"sv, send_body);
             return;
         }
         auto const& stat = stat_or_error.value();
         if (!S_ISREG(stat.st_mode) || stat.st_size < 0) {
-            send_ipc_error(404, "Asset is not a regular file"sv);
+            send_ipc_error(404, "Asset is not a regular file"sv, send_body);
             return;
         }
         auto asset_size = static_cast<u64>(stat.st_size);
         if (asset_size > MAX_APP_STATIC_ASSET_BYTES) {
-            send_ipc_error(413, "Asset exceeds 128 MiB limit"sv);
-            return;
-        }
-
-        auto content_type = mime_type_for_path(resolved_path);
-        if (!send_body) {
-            send_raw_http_response(200, content_type, {}, false, {}, static_cast<size_t>(asset_size));
+            send_ipc_error(413, "Asset exceeds 128 MiB limit"sv, send_body);
             return;
         }
 
         auto response_size = static_cast<size_t>(asset_size);
-        if (m_server->m_static_asset_bytes_in_flight > MAX_APP_STATIC_ASSET_BYTES_IN_FLIGHT - response_size) {
+        // The file size bounds the allocation for both full and partial responses.
+        auto reserved_bytes = send_body ? response_size : 0;
+        if (reserved_bytes > MAX_APP_STATIC_ASSET_BYTES_IN_FLIGHT - m_server->m_static_asset_bytes_in_flight) {
             send_ipc_error(503, "Static asset response capacity exceeded"sv);
             return;
         }
-        m_server->m_static_asset_bytes_in_flight += response_size;
+        m_server->m_static_asset_bytes_in_flight += reserved_bytes;
         ScopeGuard release_response_bytes = [&] {
-            m_server->m_static_asset_bytes_in_flight -= response_size;
+            m_server->m_static_asset_bytes_in_flight -= reserved_bytes;
         };
 
-        ByteBuffer body;
-        if (response_size > 0) {
-            auto body_or_error = ByteBuffer::create_uninitialized(response_size);
-            if (body_or_error.is_error()) {
-                send_ipc_error(500, "Unable to allocate asset response"sv);
-                return;
-            }
-            body = body_or_error.release_value();
+        auto content_type = mime_type_for_path(resolved_path);
+        if (auto range_header = find_header(request, "Range"sv); range_header.has_value()) {
+            send_file_range(file, content_type, *range_header, asset_size, send_body);
+            return;
         }
+        if (!send_body) {
+            send_raw_http_response(200, content_type, {}, false, {}, response_size);
+            return;
+        }
+
+        auto body_or_error = ByteBuffer::create_uninitialized(response_size);
+        if (body_or_error.is_error()) {
+            send_ipc_error(500, "Unable to allocate asset response"sv);
+            return;
+        }
+        auto body = body_or_error.release_value();
         if (auto read_result = file.read_until_filled(body.bytes()); read_result.is_error()) {
             send_ipc_error(500, "Unable to read asset"sv);
             return;
@@ -1754,6 +1767,10 @@ private:
                 send_ipc_error(400, "Account 'id' must start with [a-z0-9] and contain only [a-z0-9_-] (1..64 chars)"sv);
                 return;
             }
+            if (!m_server->account_launch_enabled()) {
+                send_ipc_error(403, "Account launching is disabled for this profile or security configuration"sv);
+                return;
+            }
             bool create_if_missing = args.get_bool("createIfMissing"sv).value_or(false);
             if (m_server->accounts_registry_path().has_value()) {
                 auto found = AppAccountRegistry::find(*m_server->accounts_registry_path(), *account_id);
@@ -2038,8 +2055,8 @@ private:
         }
 
         if (manifest.permissions.network == AppNetworkPolicy::Offline
-            && command->is_one_of("tabs.registerService"sv, "tabs.open"sv, "tabs.focus"sv, "tabs.navigate"sv, "tabs.eval"sv, "tabs.readMarkdown"sv, "tabs.listTools"sv, "tabs.callTool"sv, "tabs.runFlow"sv, "triggers.save"sv)) {
-            send_ipc_error(403, "Forbidden: Service tab operations and triggers are disabled in offline App Mode"sv);
+            && command->is_one_of("tabs.registerService"sv, "tabs.open"sv, "tabs.focus"sv, "tabs.navigate"sv, "tabs.eval"sv, "tabs.readMarkdown"sv, "tabs.listTools"sv, "tabs.callTool"sv, "tabs.runFlow"sv, "flows.save"sv, "triggers.save"sv, "triggers.setEnabled"sv)) {
+            send_ipc_error(403, "Forbidden: Service tab operations, flow mutation, and triggers are disabled in offline App Mode"sv);
             return;
         }
 
@@ -2949,13 +2966,13 @@ private:
         send_raw_http_response(200, "application/json; charset=utf-8"sv, serialized.bytes());
     }
 
-    void send_ipc_error(u32 status_code, StringView message)
+    void send_ipc_error(u32 status_code, StringView message, bool send_body = true)
     {
         JsonObject response;
         response.set("ok"sv, false);
         response.set("error"sv, message);
         auto serialized = response.serialized();
-        send_raw_http_response(status_code, "application/json; charset=utf-8"sv, serialized.bytes());
+        send_raw_http_response(status_code, "application/json; charset=utf-8"sv, serialized.bytes(), send_body);
     }
 
     void send_raw_http_response(u32 status_code, StringView content_type, ReadonlyBytes body, bool send_body = true, StringView extra_headers = {}, Optional<size_t> content_length_override = {})
@@ -3131,6 +3148,7 @@ AppModeServer::AppModeServer(
     , m_kv_store(move(kv_store))
     , m_server(move(server))
     , m_using_stable_port(using_stable_port)
+    , m_enable_account_launch(config.enable_account_launch)
     , m_enable_webmcp_shim(config.enable_webmcp_shim)
     , m_session_token(move(session_token))
     , m_mcp_port_provider(move(config.mcp_port_provider))
@@ -3223,6 +3241,8 @@ void AppModeServer::request_quit()
 
 ErrorOr<void> AppModeServer::launch_account(StringView account_id)
 {
+    if (!m_enable_account_launch)
+        return Error::from_string_literal("Account launcher is disabled for this security context");
     if (!m_on_launch_account)
         return Error::from_string_literal("Account launcher is unavailable");
     return m_on_launch_account(account_id);
@@ -3395,6 +3415,9 @@ Optional<AppTriggerConfig const&> AppModeServer::find_trigger(StringView id) con
 
 ErrorOr<AppTriggerConfig> AppModeServer::save_trigger(AppTriggerConfig cfg)
 {
+    if (m_manifest.permissions.network == AppNetworkPolicy::Offline)
+        return Error::from_string_literal("Triggers are disabled in offline App Mode");
+
     for (size_t i = 0; i < m_triggers.size(); ++i) {
         if (m_triggers[i].id == cfg.id) {
             cfg.last_fired_at_ms = m_triggers[i].last_fired_at_ms;
@@ -3428,6 +3451,9 @@ ErrorOr<AppTriggerConfig> AppModeServer::save_trigger(AppTriggerConfig cfg)
 
 AppModeServer::WebhookDispatchResult AppModeServer::receive_webhook(StringView trigger_id, StringView provided_token, StringView raw_body)
 {
+    if (m_manifest.permissions.network == AppNetworkPolicy::Offline)
+        return { 403, "Inbound webhooks are disabled in offline App Mode"_string, 0, {} };
+
     AppTriggerConfig* target = nullptr;
     for (auto& t : m_triggers) {
         if (t.id == trigger_id && t.type == "webhook"sv && t.enabled) {
@@ -3498,6 +3524,9 @@ bool AppModeServer::delete_trigger(StringView id)
 
 ErrorOr<AppTriggerConfig> AppModeServer::set_trigger_enabled(StringView id, bool enabled)
 {
+    if (m_manifest.permissions.network == AppNetworkPolicy::Offline)
+        return Error::from_string_literal("Triggers are disabled in offline App Mode");
+
     for (auto& t : m_triggers) {
         if (t.id == id) {
             t.enabled = enabled;
@@ -3534,7 +3563,7 @@ void AppModeServer::evaluate_event_triggers(StringView event_type, StringView se
 
 void AppModeServer::fire_trigger(String const& trigger_id, HashMap<String, String> trigger_vars, HashTable<String> tainted_keys)
 {
-    if (m_is_shutting_down || !m_on_service_run_flow)
+    if (m_is_shutting_down || m_manifest.permissions.network == AppNetworkPolicy::Offline || !m_on_service_run_flow)
         return;
     AppTriggerConfig* target = nullptr;
     for (auto& t : m_triggers) {
@@ -3615,7 +3644,7 @@ bool AppModeServer::cron_matches_local_time(StringView expr, int minute, int hou
 
 void AppModeServer::evaluate_cron_at(int year, int month, int day, int hour, int minute, int dow, i64 now_ms)
 {
-    if (m_is_shutting_down)
+    if (m_is_shutting_down || m_manifest.permissions.network == AppNetworkPolicy::Offline)
         return;
 
     auto slot = MUST(String::formatted("{:04d}-{:02d}-{:02d} {:02d}:{:02d}", year, month, day, hour, minute));
@@ -3656,7 +3685,7 @@ void AppModeServer::evaluate_cron_at(int year, int month, int day, int hour, int
 
 void AppModeServer::tick_cron_triggers()
 {
-    if (m_is_shutting_down)
+    if (m_is_shutting_down || m_manifest.permissions.network == AppNetworkPolicy::Offline)
         return;
     auto now_ts = UnixDateTime::now();
     auto now_ms = now_ts.milliseconds_since_epoch();
@@ -3691,7 +3720,7 @@ void AppModeServer::sync_interval_timers()
         m_cron_timer.clear();
     }
 
-    if (m_is_shutting_down)
+    if (m_is_shutting_down || m_manifest.permissions.network == AppNetworkPolicy::Offline)
         return;
 
     bool has_cron = false;
@@ -3739,7 +3768,7 @@ void AppModeServer::request_service_register_consent(AppServiceConfig const& ser
 void AppModeServer::load_triggers_from_disk()
 {
     m_triggers.clear();
-    if (m_data_directory.is_empty())
+    if (m_manifest.permissions.network == AppNetworkPolicy::Offline || m_data_directory.is_empty())
         return;
     auto triggers_path = LexicalPath::join(m_data_directory, "triggers.json"sv).string();
     if (!FileSystem::is_regular_file(triggers_path))

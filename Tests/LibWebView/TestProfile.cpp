@@ -7,6 +7,7 @@
 #include <AK/LexicalPath.h>
 #include <AK/Time.h>
 #include <LibCore/Directory.h>
+#include <LibCore/SocketAddress.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/System.h>
 #include <LibDatabase/Database.h>
@@ -24,6 +25,7 @@
 #include <LibWebView/FaviconStore.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HistoryStore.h>
+#include <LibWebView/Process.h>
 #include <LibWebView/Profile.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/StorageJar.h>
@@ -73,6 +75,28 @@ TEST_CASE(routing_identity)
     EXPECT_NE(WebView::Profile::routing_identifier("/profiles/default"sv), WebView::Profile::routing_identifier("/profiles/work"sv));
     EXPECT_EQ(WebView::Profile::routing_identifier("/profiles/default"sv).length(), 32u);
 }
+
+#if defined(AK_OS_WINDOWS)
+TEST_CASE(long_named_profiles_have_distinct_short_ipc_sockets)
+{
+    auto runtime_root = TRY_OR_FAIL(Core::StandardPaths::runtime_directory());
+    auto profiles_directory = LexicalPath::join(runtime_root, "Ladybird"sv, "Profiles"sv);
+    auto first_directory = profiles_directory.append("app-synthetic-long-profile-0123456789abcdef0123456789abcdef0123456789abcdef--first-account"sv).string();
+    auto second_directory = profiles_directory.append("app-synthetic-long-profile-0123456789abcdef0123456789abcdef0123456789abcdef--second-account"sv).string();
+
+    EXPECT(!Core::SocketAddress::local(ByteString::formatted("{}/Ladybird.socket", first_directory)).to_sockaddr_un().has_value());
+    auto first = TRY_OR_FAIL(WebView::Process::paths_for_process("Ladybird"sv, first_directory));
+    auto second = TRY_OR_FAIL(WebView::Process::paths_for_process("Ladybird"sv, second_directory));
+    auto reopened = TRY_OR_FAIL(WebView::Process::paths_for_process("Ladybird"sv, first_directory));
+    EXPECT_EQ(LexicalPath { first.socket_path }.parent().string(), profiles_directory.string());
+    EXPECT_EQ(first.socket_path, reopened.socket_path);
+    EXPECT_NE(first.socket_path, second.socket_path);
+    EXPECT_EQ(first.pid_path, ByteString::formatted("{}/Ladybird.pid", first_directory));
+
+    auto standard_socket = LexicalPath::join("C:/Users/Local Browser User/AppData/Local/Temp/Ladybird/Profiles"sv, LexicalPath::basename(first.socket_path)).string();
+    EXPECT(Core::SocketAddress::local(standard_socket).to_sockaddr_un().has_value());
+}
+#endif
 
 TEST_CASE(named_and_default_layouts)
 {
@@ -154,6 +178,11 @@ TEST_CASE(temporary_profiles_are_unique_and_removed)
         EXPECT_NE(first_root, second_root);
         EXPECT(FileSystem::is_directory(first.paths().config));
         EXPECT(FileSystem::is_directory(second.paths().data));
+#if defined(AK_OS_WINDOWS)
+        auto profile_root = LexicalPath::join("C:/Users/Local Browser User/AppData/Local/Temp"sv, LexicalPath::basename(first_root));
+        auto socket_path = profile_root.append("runtime"sv).append("Ladybird.socket"sv).string();
+        EXPECT(Core::SocketAddress::local(socket_path).to_sockaddr_un().has_value());
+#endif
     }
     EXPECT(!FileSystem::exists(first_root));
     EXPECT(!FileSystem::exists(second_root));

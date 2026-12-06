@@ -86,6 +86,8 @@
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/HelperProcess.h>
 #include <LibWebView/ImageDecoderManager.h>
+#include <LibWebView/IndexedDBRegistry.h>
+#include <LibWebView/IndexedDBStore.h>
 #include <LibWebView/NoOpDefaultBrowser.h>
 #include <LibWebView/NoOpMicrophoneAuthorizer.h>
 #include <LibWebView/NoOpNotificationBackend.h>
@@ -917,6 +919,13 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
             m_browser_options.mcp_disable_webmcp = true;
         if (app_manifest->mcp.access == AppMCPAccess::WebMCPOnly)
             m_browser_options.mcp_webmcp_only = true;
+        if (temporary_profile && !app_manifest->is_remote() && app_manifest->id == "ladybird-unkernel"sv
+            && app_manifest->permissions.network == AppNetworkPolicy::Offline && app_manifest->mcp.enabled
+            && app_manifest->mcp.access == AppMCPAccess::WebMCPOnly) {
+            auto bundled_path = FileSystem::real_path(LexicalPath::join(s_ladybird_resource_root, "ladybird/unkernel"sv).string());
+            m_is_bundled_unkernel_desktop = !bundled_path.is_error() && bundled_path.value() == app_manifest->root_directory;
+            m_unkernel_desktop_control_enabled = m_is_bundled_unkernel_desktop && !mcp_disable_screenshots && !mcp_redact_screenshot_media;
+        }
         if (!app_manifest->is_remote() && m_browser_options.mcp_allowed_domains.is_empty()) {
             m_browser_options.mcp_allowed_domains.append("127.0.0.1"_string);
             for (auto const& domain : app_manifest->mcp.allowed_domains)
@@ -973,6 +982,34 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     };
 
     create_platform_options(m_browser_options, m_request_server_options, m_web_content_options);
+
+    // Account children currently reconstruct their security context from command-line arguments. Only the implicit
+    // App Mode profile and manifest-derived MCP policy can be reconstructed by the child without broadening the
+    // parent's profile or capability boundaries.
+    bool has_explicit_mcp_configuration = mcp_port.has_value()
+        || mcp_token.has_value()
+        || mcp_upload_dir.has_value()
+        || mcp_allow_extension_install
+        || mcp_allow_skill_write
+        || mcp_vault_passphrase.has_value()
+        || mcp_allowed_containers_arg.has_value()
+        || mcp_container_policies_arg.has_value()
+        || mcp_allowed_domains_arg.has_value()
+        || mcp_blocked_domains_arg.has_value()
+        || mcp_allow_private_network
+        || mcp_disable_eval_js
+        || mcp_allow_eval_js
+        || mcp_disable_webmcp
+        || mcp_webmcp_only
+        || mcp_disable_screenshots
+        || mcp_redact_screenshot_media
+        || mcp_auto_approve
+        || mcp_max_tabs.has_value();
+    bool account_launch_security_context_is_reconstructible = !profile_name.has_value()
+        && !profile_path.has_value()
+        && !temporary_profile
+        && !disable_sql_database
+        && !has_explicit_mcp_configuration;
 
     String app_profile_name;
     if (app_manifest.has_value() && !profile_name.has_value() && !profile_path.has_value() && !temporary_profile) {
@@ -1106,6 +1143,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
         } else {
             auto app_data_dir = LexicalPath::join(profile().paths().data, "AppData"sv, app_manifest->storage_id).string();
             auto resolved_profile_name = String::from_utf8_with_replacement_character(profile().identifier());
+            bool enable_account_launch = account_launch_security_context_is_reconstructible && accounts_registry_path.has_value();
             auto effective_manifest = *app_manifest;
             if (m_browser_options.mcp_webmcp_only)
                 effective_manifest.mcp.access = AppMCPAccess::WebMCPOnly;
@@ -1117,6 +1155,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                 .profile_name = move(resolved_profile_name),
                 .accounts_registry_path = move(accounts_registry_path),
                 .disable_sql_database = m_browser_options.disable_sql_database == DisableSQLDatabase::Yes,
+                .enable_account_launch = enable_account_launch,
                 .enable_webmcp_shim = app_manifest->mcp.enabled && app_manifest->mcp.allow_webmcp && !m_browser_options.mcp_disable_webmcp,
                 .mcp_port_provider = [this]() -> Optional<u16> { return this->mcp_port(); },
                 .on_quit_requested = [this]() { quit_for_signal(); },
@@ -1467,6 +1506,10 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                     return app_flow_runner().cancel_run(run_id);
                 },
                 .on_service_run_flow = [this](StringView service_id, Optional<String> flow_id, Optional<FlowDefinition> inline_flow, HashMap<String, String> variables, HashTable<String> tainted_variables, Vector<String> redacted_values, Optional<String> tainted_variables_origin, bool open_if_closed, bool activate, bool close_on_finish, bool wait_for_completion, Function<void(Optional<FlowRunRecord>, Optional<String>)> on_done) {
+                    if (!m_app_mode_server || m_app_mode_server->manifest().permissions.network == AppNetworkPolicy::Offline) {
+                        on_done({}, "Service flows are disabled in offline App Mode"_string);
+                        return;
+                    }
                     auto svc = m_app_mode_server->find_effective_service(service_id);
                     if (!svc.has_value() || !svc->allow_flows) {
                         on_done({}, "Service 'flows' permission is disabled or service undeclared"_string);
@@ -2174,8 +2217,15 @@ NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_pr
             auto cookies_outcome = TRY(CookieJar::migrate_schema(database, Database::MigrationMode::CheckOnly));
             auto hsts_outcome = TRY(HSTSStore::migrate_schema(database, Database::MigrationMode::CheckOnly));
             auto storage_outcome = TRY(StorageJar::migrate_schema(database, Database::MigrationMode::CheckOnly));
+            auto persist_indexed_db = the().m_persists_sessions;
+            auto indexed_db_outcome = persist_indexed_db
+                ? TRY(IndexedDBStore::migrate_schema(database, Database::MigrationMode::CheckOnly))
+                : Database::MigrationOutcome::Success;
 
-            if (cookies_outcome == Database::MigrationOutcome::Success) {
+            if (cookies_outcome == Database::MigrationOutcome::Success
+                && hsts_outcome == Database::MigrationOutcome::Success
+                && storage_outcome == Database::MigrationOutcome::Success
+                && indexed_db_outcome == Database::MigrationOutcome::Success) {
                 cookies_outcome = TRY(CookieJar::migrate_schema(database));
                 hsts_outcome = cookies_outcome == Database::MigrationOutcome::Success
                     ? TRY(HSTSStore::migrate_schema(database))
@@ -2183,14 +2233,19 @@ NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_pr
                 storage_outcome = hsts_outcome == Database::MigrationOutcome::Success
                     ? TRY(StorageJar::migrate_schema(database))
                     : Database::MigrationOutcome::DatabaseTooNew;
+                if (persist_indexed_db && storage_outcome == Database::MigrationOutcome::Success)
+                    indexed_db_outcome = TRY(IndexedDBStore::migrate_schema(database));
             }
 
             if (cookies_outcome == Database::MigrationOutcome::Success
                 && hsts_outcome == Database::MigrationOutcome::Success
-                && storage_outcome == Database::MigrationOutcome::Success) {
+                && storage_outcome == Database::MigrationOutcome::Success
+                && indexed_db_outcome == Database::MigrationOutcome::Success) {
                 session->cookie_jar = TRY(CookieJar::create(database));
                 session->hsts_store = TRY(HSTSStore::create(database));
                 session->storage_jar = TRY(StorageJar::create(database));
+                if (persist_indexed_db)
+                    session->indexed_db_store = TRY(IndexedDBStore::create(database));
                 return {};
             }
             return Error::from_string_literal("Container database schema version mismatch");
@@ -2229,6 +2284,7 @@ ErrorOr<void> Application::delete_container(StringView container_id)
             taken.value()->storage_jar->remove_items_accessed_since(earliest);
         if (taken.value()->hsts_store)
             taken.value()->hsts_store->remove_policies_observed_since(earliest);
+        IndexedDBRegistry::the().clear_site_data_since(*taken.value(), earliest);
     }
 
     auto data_dir = LexicalPath::join(profile().paths().data, "Containers"sv, container_id).string();
@@ -2892,8 +2948,9 @@ ErrorOr<void> Application::launch_services()
         auto hsts_outcome = TRY(HSTSStore::migrate_schema(database, Database::MigrationMode::CheckOnly));
         auto storage_outcome = TRY(StorageJar::migrate_schema(database, Database::MigrationMode::CheckOnly));
         auto downloads_outcome = TRY(DownloadStore::migrate_schema(database, Database::MigrationMode::CheckOnly));
+        auto indexed_db_outcome = TRY(IndexedDBStore::migrate_schema(database, Database::MigrationMode::CheckOnly));
 
-        if (cookies_outcome == Database::MigrationOutcome::Success && hsts_outcome == Database::MigrationOutcome::Success && storage_outcome == Database::MigrationOutcome::Success && downloads_outcome == Database::MigrationOutcome::Success) {
+        if (cookies_outcome == Database::MigrationOutcome::Success && hsts_outcome == Database::MigrationOutcome::Success && storage_outcome == Database::MigrationOutcome::Success && downloads_outcome == Database::MigrationOutcome::Success && indexed_db_outcome == Database::MigrationOutcome::Success) {
             // Apply in order, stopping at the first store that finds the database too new
             // (a concurrent process may have migrated it since the preflight).
             cookies_outcome = TRY(CookieJar::migrate_schema(database));
@@ -2906,17 +2963,21 @@ ErrorOr<void> Application::launch_services()
             downloads_outcome = storage_outcome == Database::MigrationOutcome::Success
                 ? TRY(DownloadStore::migrate_schema(database))
                 : Database::MigrationOutcome::DatabaseTooNew;
+            indexed_db_outcome = downloads_outcome == Database::MigrationOutcome::Success
+                ? TRY(IndexedDBStore::migrate_schema(database))
+                : Database::MigrationOutcome::DatabaseTooNew;
         }
 
         // If any store finds the shared file too new, including a concurrent process migrating it
         // between the preflight and an apply above, none of them may persist this session, even if
         // an earlier store already migrated. Otherwise, we would keep writing to a vetoed database.
-        if (cookies_outcome != Database::MigrationOutcome::Success || hsts_outcome != Database::MigrationOutcome::Success || storage_outcome != Database::MigrationOutcome::Success || downloads_outcome != Database::MigrationOutcome::Success) {
-            warnln("Browsing database was created by a newer Ladybird version; cookies, web storage, HSTS policies and unfinished downloads will not be persisted this session");
+        if (cookies_outcome != Database::MigrationOutcome::Success || hsts_outcome != Database::MigrationOutcome::Success || storage_outcome != Database::MigrationOutcome::Success || downloads_outcome != Database::MigrationOutcome::Success || indexed_db_outcome != Database::MigrationOutcome::Success) {
+            warnln("Browsing database was created by a newer Ladybird version; cookies, web storage, IndexedDB databases, HSTS policies and unfinished downloads will not be persisted this session");
             cookies_outcome = Database::MigrationOutcome::DatabaseTooNew;
             hsts_outcome = Database::MigrationOutcome::DatabaseTooNew;
             storage_outcome = Database::MigrationOutcome::DatabaseTooNew;
             downloads_outcome = Database::MigrationOutcome::DatabaseTooNew;
+            indexed_db_outcome = Database::MigrationOutcome::DatabaseTooNew;
         }
 
         if (cookies_outcome == Database::MigrationOutcome::Success)
@@ -2934,16 +2995,21 @@ ErrorOr<void> Application::launch_services()
         else
             m_default_session->storage_jar = StorageJar::create();
 
+        // A headless run, a browser that WebDriver drives, and one that logs process statistics never join a browser
+        // already running on their profile.
+        auto might_share_profile = m_browser_options.headless_mode.has_value() || m_browser_options.webdriver_browser_endpoint.has_value() || m_stats_log;
+
+        // Backends sharing a profile would overwrite each other's records; potentially shared profiles use memory only.
+        if (indexed_db_outcome == Database::MigrationOutcome::Success && !might_share_profile)
+            m_default_session->indexed_db_store = TRY(IndexedDBStore::create(database));
+
         if (downloads_outcome == Database::MigrationOutcome::Success)
             m_download_store = TRY(DownloadStore::create(database));
         else
             m_download_store = DownloadStore::create_disabled();
 
-        // A headless run, a browser that WebDriver drives, and one that logs process statistics never join a browser
-        // already running on their profile. Yet startup recovery would still rewrite the saved session, reset the
-        // unclean-exit count, and demote the open windows of a browser running on this profile. So none of them keeps
-        // its session, leaving the Sessions database as the last run left it.
-        m_persists_sessions = !m_browser_options.headless_mode.has_value() && !m_browser_options.webdriver_browser_endpoint.has_value() && !m_stats_log && !m_browser_options.app_mode.has_value();
+        // Recovery rewrites session state, so it must not run on a profile another browser may be using.
+        m_persists_sessions = !might_share_profile && !m_browser_options.app_mode.has_value();
     } else {
         m_default_session->cookie_jar = CookieJar::create();
         m_default_session->hsts_store = HSTSStore::create();
@@ -3445,61 +3511,111 @@ void Application::configure_request_server_control_client(Requests::RequestContr
 {
     control_client.on_authorize_network_access = [](int client_id, u64 page_id, URL::URL const& url, ReadonlySpan<ByteString> resolved_addresses, bool proxy_resolves_hostnames) {
         Requests::RequestControlClient::NetworkAccessDecision decision;
+        auto deny = [] {
+            Requests::RequestControlClient::NetworkAccessDecision denied;
+            denied.is_restricted = true;
+            denied.is_allowed = false;
+            return denied;
+        };
         auto session = the().session_for_request_server_client(client_id);
         if (!session)
+            return deny();
+
+        // The UI process's own clients are trusted and do not represent a renderer page.
+        if (the().m_unrestricted_request_server_clients.contains(client_id))
             return decision;
 
         auto policy = the().mcp_security_policy();
-        Optional<ViewImplementation&> originating_view;
-        auto use_page = [&](WebContentClient& client, Web::PageId candidate_page_id) {
-            auto* page = client.page(candidate_page_id);
-            if (!page || &client.session() != session.ptr())
-                return IterationDecision::Continue;
-            auto& view = page->view();
+        auto apply_view_policy = [&](ViewImplementation& view) {
+            bool is_restricted = false;
+            bool is_allowed = true;
             if (view.mcp_artifact_preview_url().has_value()) {
-                originating_view = view;
-                return IterationDecision::Break;
+                is_restricted = true;
+                is_allowed = view.mcp_artifact_preview_allows(url);
+            } else if (view.is_mcp_access_allowed() && mcp_container_is_allowed_by_policy(view.container_id(), policy) && !mcp_url_may_access_private_network(url, policy)) {
+                is_restricted = true;
+                is_allowed = mcp_resolved_network_access_is_allowed(resolved_addresses, proxy_resolves_hostnames);
             }
-            if (!view.is_mcp_access_allowed() || !mcp_container_is_allowed_by_policy(view.container_id(), policy))
-                return IterationDecision::Continue;
-            originating_view = view;
-            return IterationDecision::Break;
+            decision.is_restricted |= is_restricted;
+            decision.is_allowed &= is_allowed;
         };
 
-        if (page_id != 0) {
-            WebContentClient::for_each_client([&](WebContentClient& client) {
-                return use_page(client, Web::PageId { page_id });
-            });
-        } else {
-            WorkerAgentManager::the().for_each_page_owner_of_request_server_client(client_id, [&](WebContentClient& client, Web::PageId candidate_page_id) {
-                return use_page(client, candidate_page_id);
-            });
-            if (!originating_view.has_value()) {
-                WebContentClient::for_each_client([&](WebContentClient& client) {
-                    if (&client.session() != session.ptr() || !client.request_server_site_bindings().has_client(client_id))
-                        return IterationDecision::Continue;
-                    client.for_each_page([&](WebContentPage& page) {
-                        return use_page(client, page.routed_page_id());
-                    });
-                    return originating_view.has_value() ? IterationDecision::Break : IterationDecision::Continue;
-                });
+        bool ownership_is_valid = true;
+        auto use_page = [&](WebContentClient& client, Web::PageId candidate_page_id) {
+            if (&client.session() != session.ptr()) {
+                ownership_is_valid = false;
+                return false;
             }
+            auto* page = client.page(candidate_page_id);
+            if (!page)
+                return false;
+            apply_view_policy(page->view());
+            return true;
+        };
+        auto use_process = [&](WebContentClient& client) {
+            if (&client.session() != session.ptr()) {
+                ownership_is_valid = false;
+                return false;
+            }
+
+            bool has_live_context = false;
+            client.for_each_page([&](WebContentPage& page) {
+                has_live_context |= use_page(client, page.routed_page_id());
+                return IterationDecision::Continue;
+            });
+            WorkerAgentManager::the().for_each_page_owner_of_host(client, [&](WebContentClient& owner, Web::PageId owner_page_id) {
+                has_live_context |= use_page(owner, owner_page_id);
+                return IterationDecision::Continue;
+            });
+            return has_live_context;
+        };
+
+        WebContentClient* renderer = nullptr;
+        // RequestServerManager rejects client-ID collisions, so a connected ID has at most one renderer owner.
+        WebContentClient::for_each_client([&](WebContentClient& client) {
+            if (!client.request_server_site_bindings().has_connected_client(client_id))
+                return IterationDecision::Continue;
+            renderer = &client;
+            return IterationDecision::Break;
+        });
+        auto* worker_host = WorkerAgentManager::the().host_of_request_server_client(client_id);
+
+        if (page_id != 0) {
+            auto claimed_page_id = Web::PageId { page_id };
+            if (!renderer) {
+                if (worker_host)
+                    worker_host->did_misbehave("authorize_network_access"sv, "worker RequestServer client claimed a page ID"sv);
+                return deny();
+            }
+            if (&renderer->session() != session.ptr())
+                return deny();
+            if (!renderer->may_act_for_page(claimed_page_id)) {
+                renderer->did_misbehave("authorize_network_access"sv, "RequestServer client claimed a page it does not own"sv);
+                return deny();
+            }
+            // A known but closed page can still have an authorization reply in flight, but it no longer authorizes
+            // network access. The claim only identifies the sending renderer; every live context supplies policy.
+            if (!renderer->page(claimed_page_id) || !use_process(*renderer) || !ownership_is_valid)
+                return deny();
+            return decision;
         }
 
-        if (!originating_view.has_value())
-            return decision;
-
-        if (originating_view->mcp_artifact_preview_url().has_value()) {
-            decision.is_restricted = true;
-            decision.is_allowed = originating_view->mcp_artifact_preview_allows(url);
+        if (renderer) {
+            if (!use_process(*renderer) || !ownership_is_valid)
+                return deny();
             return decision;
         }
 
-        if (mcp_url_may_access_private_network(url, policy))
-            return decision;
+        if (!worker_host || &worker_host->session() != session.ptr())
+            return deny();
 
-        decision.is_restricted = true;
-        decision.is_allowed = mcp_resolved_network_access_is_allowed(resolved_addresses, proxy_resolves_hostnames);
+        bool has_live_worker_owner = false;
+        WorkerAgentManager::the().for_each_page_owner_of_request_server_client(client_id, [&](WebContentClient& owner, Web::PageId owner_page_id) {
+            has_live_worker_owner |= use_page(owner, owner_page_id);
+            return IterationDecision::Continue;
+        });
+        if (!has_live_worker_owner || !use_process(*worker_host) || !ownership_is_valid)
+            return deny();
         return decision;
     };
 
@@ -4017,6 +4133,9 @@ NonnullRefPtr<Core::Promise<Application::BrowsingDataSizes>> Application::estima
         ->when_resolved([this, promise, since](Requests::CacheSizes cache_sizes) {
             auto cookie_sizes = m_default_session->cookie_jar->estimate_storage_size_accessed_since(since);
             auto storage_sizes = m_default_session->storage_jar->estimate_storage_size_accessed_since(since);
+            auto indexed_db_sizes = m_default_session->indexed_db_store
+                ? m_default_session->indexed_db_store->estimate_size_written_since(since)
+                : Requests::CacheSizes {};
             for (auto const& [_, container_session] : m_container_sessions) {
                 auto c_sizes = container_session->cookie_jar->estimate_storage_size_accessed_since(since);
                 auto s_sizes = container_session->storage_jar->estimate_storage_size_accessed_since(since);
@@ -4024,6 +4143,11 @@ NonnullRefPtr<Core::Promise<Application::BrowsingDataSizes>> Application::estima
                 cookie_sizes.since_requested_time += c_sizes.since_requested_time;
                 storage_sizes.total += s_sizes.total;
                 storage_sizes.since_requested_time += s_sizes.since_requested_time;
+                if (auto const& indexed_db_store = container_session->indexed_db_store) {
+                    auto container_sizes = indexed_db_store->estimate_size_written_since(since);
+                    indexed_db_sizes.total += container_sizes.total;
+                    indexed_db_sizes.since_requested_time += container_sizes.since_requested_time;
+                }
             }
 
             BrowsingDataSizes sizes;
@@ -4031,8 +4155,8 @@ NonnullRefPtr<Core::Promise<Application::BrowsingDataSizes>> Application::estima
             sizes.cache_size_since_requested_time = cache_sizes.since_requested_time;
             sizes.total_cache_size = cache_sizes.total;
 
-            sizes.site_data_size_since_requested_time = cookie_sizes.since_requested_time + storage_sizes.since_requested_time;
-            sizes.total_site_data_size = cookie_sizes.total + storage_sizes.total;
+            sizes.site_data_size_since_requested_time = cookie_sizes.since_requested_time + storage_sizes.since_requested_time + indexed_db_sizes.since_requested_time;
+            sizes.total_site_data_size = cookie_sizes.total + storage_sizes.total + indexed_db_sizes.total;
 
             promise->resolve(sizes);
         })
@@ -4074,17 +4198,20 @@ NonnullRefPtr<Core::Promise<Empty>> Application::clear_browsing_data(ClearBrowsi
         m_default_session->cookie_jar->expire_cookies_accessed_since(options.since);
         m_default_session->storage_jar->remove_items_accessed_since(options.since);
         m_default_session->hsts_store->remove_policies_observed_since(options.since);
+        IndexedDBRegistry::the().clear_site_data_since(*m_default_session, options.since);
 
         if (auto private_session = m_private_session.strong_ref()) {
             private_session->cookie_jar->expire_cookies_accessed_since(options.since);
             private_session->storage_jar->remove_items_accessed_since(options.since);
             private_session->hsts_store->remove_policies_observed_since(options.since);
+            IndexedDBRegistry::the().clear_site_data_since(*private_session, options.since);
         }
 
         for (auto const& [_, container_session] : m_container_sessions) {
             container_session->cookie_jar->expire_cookies_accessed_since(options.since);
             container_session->storage_jar->remove_items_accessed_since(options.since);
             container_session->hsts_store->remove_policies_observed_since(options.since);
+            IndexedDBRegistry::the().clear_site_data_since(*container_session, options.since);
         }
     }
 
@@ -6326,15 +6453,16 @@ void Application::approve_mcp_egress_origin(URL::URL const& origin_url)
 struct Application::PendingMCPApproval final
     : public RefCounted<Application::PendingMCPApproval>
     , public Weakable<Application::PendingMCPApproval> {
-    PendingMCPApproval(Application* app_ptr, Optional<u64> v_id, String kind, String sum, Function<void(bool)> cb)
+    PendingMCPApproval(Application* app_ptr, Optional<u64> v_id, Optional<Web::HTML::CrossProcessId> document_id, String kind, String sum, Function<void(bool)> cb)
         : app(app_ptr)
         , view_id(v_id)
+        , document_id(document_id)
         , action_kind(move(kind))
         , summary(move(sum))
         , callback(move(cb))
     {
     }
-    void finish(bool approved)
+    void finish(bool approved, bool dismiss_prompt = false)
     {
         if (completed)
             return;
@@ -6343,6 +6471,9 @@ struct Application::PendingMCPApproval final
             timer->stop();
             timer.clear();
         }
+        auto dismiss = move(dismiss_dialog);
+        if (dismiss_prompt && dismiss)
+            dismiss();
         if (app && Application::is_initialized() && &Application::the() == app) {
             app->m_pending_mcp_approvals.remove_all_matching([this](auto const& weak) {
                 auto strong = weak.strong_ref();
@@ -6355,20 +6486,30 @@ struct Application::PendingMCPApproval final
     }
     Application* app { nullptr };
     Optional<u64> view_id;
+    Optional<Web::HTML::CrossProcessId> document_id;
     String action_kind;
     String summary;
     Function<void(bool)> callback;
+    Function<void()> dismiss_dialog;
     RefPtr<Core::Timer> timer;
     bool completed { false };
 };
 
-void Application::cancel_mcp_approvals_for_view(u64 view_id)
+void Application::cancel_mcp_approvals_for_view(u64 view_id, Optional<Web::HTML::CrossProcessId> active_document_id)
 {
     auto snapshot = m_pending_mcp_approvals;
     for (auto const& weak : snapshot) {
-        if (auto strong = weak.strong_ref(); strong && strong->view_id == view_id)
-            strong->finish(false);
+        auto strong = weak.strong_ref();
+        if (!strong || strong->view_id != view_id)
+            continue;
+        if (!active_document_id.has_value() || (strong->document_id.has_value() && strong->document_id != active_document_id))
+            strong->finish(false, true);
     }
+}
+
+void Application::did_change_mcp_document(u64 view_id, Web::HTML::CrossProcessId active_document_id)
+{
+    cancel_mcp_approvals_for_view(view_id, active_document_id);
 }
 
 void Application::cancel_all_mcp_approvals()
@@ -6377,11 +6518,11 @@ void Application::cancel_all_mcp_approvals()
     m_pending_mcp_approvals.clear();
     for (auto const& weak : snapshot) {
         if (auto strong = weak.strong_ref())
-            strong->finish(false);
+            strong->finish(false, true);
     }
 }
 
-void Application::request_mcp_approval_on_view(Optional<ViewImplementation&> view, Optional<u64> tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback)
+void Application::request_mcp_approval_on_view(Optional<ViewImplementation&> view, Optional<u64> tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback, Optional<Web::HTML::CrossProcessId> document_id)
 {
     ++m_mcp_audit_stats.approvals_requested;
     notify_mcp_audit_observers();
@@ -6393,16 +6534,18 @@ void Application::request_mcp_approval_on_view(Optional<ViewImplementation&> vie
     }
 
     auto resolved_view_id = tab_id.value_or(view->view_id());
-    auto pending = adopt_ref(*new PendingMCPApproval(this, resolved_view_id, action_kind, summary, move(callback)));
+    auto pending = adopt_ref(*new PendingMCPApproval(this, resolved_view_id, document_id, action_kind, summary, move(callback)));
     m_pending_mcp_approvals.remove_all_matching([](auto const& weak) { return weak.is_null(); });
     m_pending_mcp_approvals.append(pending->make_weak_ptr<PendingMCPApproval>());
     pending->timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(60), [pending] {
-        pending->finish(false);
+        pending->finish(false, true);
     });
     pending->timer->start();
-    view->on_request_mcp_action_approval(move(action_kind), move(summary), move(details), [pending](bool approved) {
+    auto dismiss_dialog = view->on_request_mcp_action_approval(move(action_kind), move(summary), move(details), [pending](bool approved) {
         pending->finish(approved);
     });
+    if (!pending->completed)
+        pending->dismiss_dialog = move(dismiss_dialog);
 }
 
 Optional<MCPAccessMode> Application::effective_container_mcp_policy(StringView container_id) const
@@ -6626,7 +6769,7 @@ void Application::traverse_mcp_history(u64 tab_id, int delta, String action_desc
     });
 }
 
-void Application::request_mcp_user_approval(u64 tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback)
+void Application::request_mcp_user_approval(u64 tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback, Optional<Web::HTML::CrossProcessId> document_id)
 {
     if (m_mcp_paused) {
         callback(false);
@@ -6637,7 +6780,7 @@ void Application::request_mcp_user_approval(u64 tab_id, String action_kind, Stri
         callback(true);
         return;
     }
-    request_mcp_approval_on_view(find_allowed_mcp_view(tab_id), tab_id, move(action_kind), move(summary), move(details), move(callback));
+    request_mcp_approval_on_view(find_allowed_mcp_view(tab_id), tab_id, move(action_kind), move(summary), move(details), move(callback), document_id);
 }
 
 void Application::request_mcp_user_approval_any_view(String action_kind, String summary, String details, Function<void(bool approved)> callback)
@@ -6823,15 +6966,32 @@ void Application::fail_all_mcp_requests(StringView message)
     stop_mcp_artifact_preview_server();
 }
 
-void Application::enqueue_mcp_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files)
+void Application::enqueue_mcp_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files, Optional<MCPUploadAuthorization> upload_authorization)
 {
-    enqueue_automation_webdriver_command(view_id, move(name), move(payload), move(arguments), true, move(on_complete), move(approved_files));
+    enqueue_automation_webdriver_command(view_id, move(name), move(payload), move(arguments), true, move(on_complete), move(approved_files), {}, {}, {}, {}, {}, move(upload_authorization));
+}
+
+Optional<String> Application::mcp_upload_authorization_error(u64 view_id, MCPUploadAuthorization const& authorization) const
+{
+    auto view = find_allowed_mcp_view(view_id);
+    if (!view.has_value())
+        return String::from_utf8_without_validation(mcp_denied_message.bytes());
+    if (view->container_id() != authorization.container)
+        return "Tab container changed after file upload approval"_string;
+
+    if (!view->has_traversable() || view->traversable().active_document().id() != authorization.document_id)
+        return "Tab document changed after file upload approval"_string;
+    if (!authorization.origin.is_same_origin(view->traversable().active_document().origin()))
+        return "Tab origin changed after file upload approval"_string;
+    return {};
 }
 
 Optional<String> Application::app_service_automation_authorization_error(StringView service_id, AppServiceAutomationCapability capability, u64 view_id, Optional<Web::HTML::CrossProcessId> expected_document_id, StringView expected_origin, StringView expected_container, Optional<URL::URL> const& target_url)
 {
     if (!m_app_mode_server)
         return "App Mode service authorization is unavailable"_string;
+    if (m_app_mode_server->manifest().permissions.network == AppNetworkPolicy::Offline)
+        return "App Mode service automation is disabled in offline App Mode"_string;
 
     auto service = m_app_mode_server->find_effective_service(service_id);
     if (!service.has_value())
@@ -6876,14 +7036,19 @@ Optional<String> Application::app_service_automation_authorization_error(StringV
     return {};
 }
 
-void Application::enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files, Optional<String> app_service_id, Optional<Web::HTML::CrossProcessId> expected_document_id, Optional<String> expected_origin, Optional<String> expected_container, Optional<AppServiceAutomationCapability> app_service_capability)
+void Application::enqueue_automation_webdriver_command(u64 view_id, String name, JsonValue payload, Vector<String> arguments, bool require_mcp_permission, Function<void(Web::WebDriver::Response)> on_complete, Vector<NonnullRefPtr<MCPUploadFile>> approved_files, Optional<String> app_service_id, Optional<Web::HTML::CrossProcessId> expected_document_id, Optional<String> expected_origin, Optional<String> expected_container, Optional<AppServiceAutomationCapability> app_service_capability, Optional<MCPUploadAuthorization> upload_authorization)
 {
     if (!find_automation_view(view_id, require_mcp_permission).has_value()) {
         on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, String::from_utf8_without_validation(mcp_denied_message.bytes())));
         return;
     }
 
+    Optional<Web::HTML::CrossProcessId> payload_expected_document_id;
     if (app_service_id.has_value()) {
+        if (upload_authorization.has_value()) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Conflicting automation document authorizations"sv));
+            return;
+        }
         if (!expected_document_id.has_value() || !expected_origin.has_value() || !expected_container.has_value() || !app_service_capability.has_value()) {
             on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Incomplete App Mode service authorization"sv));
             return;
@@ -6892,18 +7057,30 @@ void Application::enqueue_automation_webdriver_command(u64 view_id, String name,
             on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error));
             return;
         }
-
-        JsonObject document_id;
-        document_id.set("namespace_id"sv, expected_document_id->namespace_id);
-        document_id.set("local_id"sv, expected_document_id->local_id);
-        if (!payload.is_object())
-            payload = JsonObject {};
-        payload.as_object().set("expected_document_id"sv, move(document_id));
+        payload_expected_document_id = expected_document_id;
     } else if (expected_document_id.has_value() || expected_origin.has_value() || expected_container.has_value() || app_service_capability.has_value()) {
         on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "App Mode service authorization is missing a service ID"sv));
         return;
     }
-
+    if (upload_authorization.has_value()) {
+        if (!require_mcp_permission) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "File upload authorization requires MCP permission"sv));
+            return;
+        }
+        if (auto error = mcp_upload_authorization_error(view_id, *upload_authorization); error.has_value()) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error));
+            return;
+        }
+        payload_expected_document_id = upload_authorization->document_id;
+    }
+    if (payload_expected_document_id.has_value()) {
+        JsonObject document_id;
+        document_id.set("namespace_id"sv, payload_expected_document_id->namespace_id);
+        document_id.set("local_id"sv, payload_expected_document_id->local_id);
+        if (!payload.is_object())
+            payload = JsonObject {};
+        payload.as_object().set("expected_document_id"sv, move(document_id));
+    }
     auto& queue = m_mcp_content_queues.ensure(view_id, [] { return make<MCPViewQueue>(); });
     queue->queued.append({
         .name = move(name),
@@ -6917,6 +7094,7 @@ void Application::enqueue_automation_webdriver_command(u64 view_id, String name,
         .expected_origin = move(expected_origin),
         .expected_container = move(expected_container),
         .app_service_capability = app_service_capability,
+        .upload_authorization = move(upload_authorization),
     });
     if (!queue->in_flight_command_id.has_value())
         dispatch_next_mcp_content_command(view_id);
@@ -6943,6 +7121,13 @@ void Application::dispatch_next_mcp_content_command(u64 view_id)
             VERIFY(command.expected_container.has_value());
             VERIFY(command.app_service_capability.has_value());
             if (auto error = app_service_automation_authorization_error(*command.app_service_id, *command.app_service_capability, view_id, *command.expected_document_id, *command.expected_origin, *command.expected_container); error.has_value()) {
+                if (command.on_complete)
+                    command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error));
+                continue;
+            }
+        }
+        if (command.upload_authorization.has_value()) {
+            if (auto error = mcp_upload_authorization_error(view_id, *command.upload_authorization); error.has_value()) {
                 if (command.on_complete)
                     command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *error));
                 continue;
@@ -6977,7 +7162,7 @@ void Application::dispatch_next_mcp_content_command(u64 view_id)
         });
         queue.in_flight_timer->start();
 
-        view->run_webdriver_content_command(command_id, Web::WebDriver::SessionBrowsingContext::CurrentTopLevel, command.name, move(command.payload), move(command.arguments), Optional<Vector<NonnullRefPtr<MCPUploadFile>>> { move(command.approved_files) });
+        view->run_webdriver_content_command(command_id, Web::WebDriver::SessionBrowsingContext::CurrentTopLevel, command.name, move(command.payload), move(command.arguments), Optional<Vector<NonnullRefPtr<MCPUploadFile>>> { move(command.approved_files) }, move(command.upload_authorization));
     }
 }
 
@@ -9747,6 +9932,130 @@ static Optional<String> validate_mcp_view_visible(Application const& app, u64 ta
     return {};
 }
 
+void Application::control_unkernel_desktop(StringView tool, JsonObject const& arguments, MCP::OnToolCallComplete complete)
+{
+    auto view = active_web_view();
+    if (!m_unkernel_desktop_control_enabled || !m_app_mode_server || !view.has_value()
+        || !view->has_traversable() || view->url().to_string() != m_app_mode_server->entry_url().to_string()) {
+        complete(mcp_error_result("Open the bundled Unkernel desktop before using its controls"sv));
+        return;
+    }
+    auto view_id = view->view_id();
+    if (auto error = validate_mcp_view_visible(*this, view_id, "control the Unkernel desktop"sv); error.has_value()) {
+        complete(mcp_error_result(*error));
+        return;
+    }
+    auto document_id = view->traversable().active_document().id();
+    auto viewport = view->viewport_size();
+    auto scale = view->device_pixel_ratio();
+    bool capture = tool == "get_guest_screen"sv;
+    JsonObject payload;
+    if (capture) {
+        if (!arguments.is_empty()) {
+            complete(mcp_error_result("get_guest_screen takes no arguments"sv));
+            return;
+        }
+    } else if (tool == "click_guest_screen"sv) {
+        auto x = arguments.get_i64("x"sv);
+        auto y = arguments.get_i64("y"sv);
+        if (arguments.size() != 2 || !x.has_value() || !y.has_value()
+            || *x < 0 || *y < 0 || *x >= viewport.width().value() || *y >= viewport.height().value()) {
+            complete(mcp_error_result("Click coordinates must be inside the guest screenshot"sv));
+            return;
+        }
+        JsonObject pointer_move;
+        pointer_move.set("type"sv, "pointerMove"sv);
+        pointer_move.set("origin"sv, "viewport"sv);
+        pointer_move.set("x"sv, static_cast<i64>(static_cast<double>(*x) / scale));
+        pointer_move.set("y"sv, static_cast<i64>(static_cast<double>(*y) / scale));
+        JsonArray actions;
+        actions.must_append(move(pointer_move));
+        for (auto type : { "pointerDown"sv, "pointerUp"sv }) {
+            JsonObject action;
+            action.set("type"sv, type);
+            action.set("button"sv, 0);
+            actions.must_append(move(action));
+        }
+        JsonObject pointer;
+        pointer.set("pointerType"sv, "mouse"sv);
+        payload = build_synchronized_actions_payload("pointer"sv, "unkernel-mouse"sv, move(pointer), move(actions), {});
+    } else {
+        JsonArray actions;
+        auto append_key = [&](String const& key) {
+            actions.must_append(make_key_action("keyDown"sv, key));
+            actions.must_append(make_key_action("keyUp"sv, key));
+        };
+        if (tool == "type_guest_text"sv) {
+            auto text = arguments.get_string("text"sv);
+            if (arguments.size() != 1 || !text.has_value() || text->is_empty() || text->bytes().size() > 256) {
+                complete(mcp_error_result("Provide 1 to 256 UTF-8 bytes of text"sv));
+                return;
+            }
+            for (auto cp : text->code_points()) {
+                // WebDriver reserves private-use code points for special keys, including modifiers.
+                if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || (cp >= 0xe000 && cp <= 0xf8ff)) {
+                    complete(mcp_error_result("Type plain text and send editing keys separately"sv));
+                    return;
+                }
+                append_key(encode_utf8_code_point(cp));
+            }
+        } else {
+            auto key = arguments.get_string("key"sv);
+            if (tool != "press_guest_key"sv || arguments.size() != 1 || !key.has_value()
+                || !key->is_one_of("Enter"sv, "Backspace"sv, "Delete"sv, "Tab"sv, "Escape"sv, "ArrowUp"sv, "ArrowDown"sv, "ArrowLeft"sv, "ArrowRight"sv, "Home"sv, "End"sv)) {
+                complete(mcp_error_result("Choose a single editing or navigation key"sv));
+                return;
+            }
+            auto parsed = parse_key_and_modifiers(*key, {});
+            if (parsed.is_error()) {
+                complete(mcp_error_result(parsed.release_error()));
+                return;
+            }
+            append_key(parsed.value().key);
+        }
+        payload = build_synchronized_actions_payload("key"sv, "unkernel-keys"sv, {}, move(actions), {});
+    }
+
+    JsonObject expected_document;
+    expected_document.set("namespace_id"sv, document_id.namespace_id);
+    expected_document.set("local_id"sv, document_id.local_id);
+    payload.set("expected_document_id"sv, move(expected_document));
+
+    if (!capture)
+        ensure_mcp_view_system_focus(*view);
+    enqueue_mcp_webdriver_command(view_id, capture ? "take_screenshot"_string : "perform_actions"_string, move(payload), {},
+        [this, view_id, document_id, viewport, scale, capture, complete = move(complete)](Web::WebDriver::Response response) {
+            auto current = active_web_view();
+            if (!current.has_value() || current->view_id() != view_id || !current->has_traversable()
+                || current->traversable().active_document().id() != document_id || current->url().to_string() != m_app_mode_server->entry_url().to_string()) {
+                complete(mcp_error_result("The Unkernel desktop changed during the request"sv));
+                return;
+            }
+            if (response.is_error()) {
+                complete(format_mcp_webdriver_error(response.error()));
+                return;
+            }
+            JsonObject result;
+            if (!capture) {
+                result.set("delivered"sv, true);
+                complete(mcp_ok_json(JsonValue { move(result) }));
+                return;
+            }
+            if (!response.value().is_string() || response.value().as_string().bytes().size() > 8 * MiB) {
+                complete(mcp_error_result("Could not return the guest screenshot as a PNG"sv));
+                return;
+            }
+            if (current->viewport_size() != viewport || current->device_pixel_ratio() != scale) {
+                complete(mcp_error_result("The guest desktop resized during capture. Capture it again."sv));
+                return;
+            }
+            result.set("width"sv, viewport.width().value());
+            result.set("height"sv, viewport.height().value());
+            result.set("untrusted_visual_content"sv, true);
+            complete({ .text = JsonValue { move(result) }.serialized(), .image_base64_png = response.value().as_string() });
+        });
+}
+
 static void perform_mcp_keyboard_text(Application& app, u64 tab_id, String text, bool clear_first, MCP::OnToolCallComplete on_complete)
 {
     auto view = find_allowed_mcp_view(tab_id);
@@ -11571,31 +11880,37 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
 
     auto joined_paths = MUST(joined.to_string());
     auto file_count = file_paths.size();
-    auto expected_origin = view->url().origin().is_opaque() ? String {} : view->url().origin().serialize();
-    auto summary = MUST(String::formatted("Upload {} file(s) to {}", file_count, expected_origin));
+    if (!view->has_traversable()) {
+        on_complete(mcp_error_result("Tab document is unavailable for file upload"sv));
+        return;
+    }
+    auto const& document = view->traversable().active_document();
+    auto document_id = document.id();
+    MCPUploadAuthorization upload_authorization {
+        .document_id = document_id,
+        .origin = document.origin(),
+        .container = view->container_id(),
+    };
+    auto visible_origin = upload_authorization.origin.is_opaque() ? "a document with an opaque origin"_string : upload_authorization.origin.serialize();
+    auto summary = MUST(String::formatted("Upload {} file(s) to {}", file_count, visible_origin));
     auto details = joined_paths;
 
-    request_mcp_user_approval(tab_id, "upload_file"_string, move(summary), move(details), [this, tab_id, expected_origin = move(expected_origin), ref = move(ref), selector = move(selector), element_id = move(element_id), joined_paths = move(joined_paths), file_count, paths_array = move(paths_array), approved_files = move(approved_files), on_complete = move(on_complete)](bool approved) mutable {
+    auto on_approval = [this, tab_id, upload_authorization = move(upload_authorization), ref = move(ref), selector = move(selector), element_id = move(element_id), joined_paths = move(joined_paths), file_count, paths_array = move(paths_array), approved_files = move(approved_files), on_complete = move(on_complete)](bool approved) mutable {
         if (!approved) {
-            on_complete(mcp_error_result("File upload rejected by user (or no interactive approval UI available)"sv));
+            approved_files.clear();
+            on_complete(mcp_error_result("File upload approval was denied, canceled, or unavailable"sv));
             return;
         }
         if (auto err = check_mcp_mutation_allowed(tab_id, "upload file"sv); err.has_value()) {
             on_complete(mcp_error_result(*err));
             return;
         }
-        auto cur_view = find_allowed_mcp_view(tab_id);
-        if (!cur_view.has_value()) {
-            on_complete(mcp_error_result(mcp_denied_message));
-            return;
-        }
-        auto cur_origin = cur_view->url().origin().is_opaque() ? String {} : cur_view->url().origin().serialize();
-        if (cur_origin != expected_origin) {
-            on_complete(mcp_error_result("Tab origin changed during file upload approval prompt (aborting for safety)"sv));
+        if (auto error = mcp_upload_authorization_error(tab_id, upload_authorization); error.has_value()) {
+            on_complete(mcp_error_result(*error));
             return;
         }
 
-        auto send_files = [this, tab_id, joined_paths = move(joined_paths), file_count, paths_array = move(paths_array), approved_files = move(approved_files)](String resolved_element_id, MCP::OnToolCallComplete cb) mutable {
+        auto send_files = [this, tab_id, upload_authorization, joined_paths = move(joined_paths), file_count, paths_array = move(paths_array), approved_files = move(approved_files)](String resolved_element_id, MCP::OnToolCallComplete cb) mutable {
             JsonObject payload;
             payload.set("text"sv, move(joined_paths));
             Vector<String> args;
@@ -11612,12 +11927,12 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
                 result.set("file_count"sv, static_cast<u64>(file_count));
                 result.set("paths"sv, move(paths_array));
                 cb(mcp_ok_json(JsonValue { move(result) }));
-            }, move(approved_files));
+            }, move(approved_files), upload_authorization);
         };
 
         if (element_id.has_value() && !element_id->is_empty()) {
             auto eid = *element_id;
-            enqueue_mcp_webdriver_command(tab_id, "get_element_tag_name"_string, JsonValue {}, { eid }, [this, tab_id, eid, send_files = move(send_files), on_complete = move(on_complete)](Web::WebDriver::Response tag_resp) mutable {
+            enqueue_mcp_webdriver_command(tab_id, "get_element_tag_name"_string, JsonValue {}, { eid }, [this, tab_id, eid, upload_authorization, send_files = move(send_files), on_complete = move(on_complete)](Web::WebDriver::Response tag_resp) mutable {
                 if (tag_resp.is_error()) {
                     on_complete(format_mcp_webdriver_error(tag_resp.error()));
                     return;
@@ -11638,8 +11953,8 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
                         return;
                     }
                     send_files(move(eid), move(on_complete));
-                });
-            });
+                }, {}, upload_authorization);
+            }, {}, upload_authorization);
             return;
         }
 
@@ -11717,8 +12032,9 @@ return el;
                 return;
             }
             send_files(*uuid, move(on_complete));
-        });
-    });
+        }, {}, upload_authorization);
+    };
+    request_mcp_user_approval(tab_id, "upload_file"_string, move(summary), move(details), move(on_approval), document_id);
 }
 
 void Application::list_upload_files(MCP::OnToolCallComplete on_complete)

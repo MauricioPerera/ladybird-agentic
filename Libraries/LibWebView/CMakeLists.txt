@@ -91,6 +91,8 @@ set(SOURCES
     SiteCompatibility.cpp
     Skills/SkillStore.cpp
     Skills/SkillTypes.cpp
+    IndexedDBRegistry.cpp
+    IndexedDBStore.cpp
     StorageAreaRegistry.cpp
     StorageJar.cpp
     SystemProbeClient.cpp

@@ -232,9 +232,12 @@ TEST_CASE(app_mode_server_assets_auth_and_fs_jail)
     MUST(index_file->write_until_depleted("<!doctype html><html><body>OK</body></html>"sv.bytes()));
     index_file->close();
 
-    auto oversized_asset = MUST(Core::File::open(LexicalPath::join(app_dir, "oversized.bin"sv).string(), Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
-    MUST(oversized_asset->truncate(128 * 1024 * 1024 + 1));
-    oversized_asset->close();
+    constexpr size_t static_asset_limit = 128 * 1024 * 1024;
+    auto asset_path = LexicalPath::join(app_dir, "limit.bin"sv).string();
+    auto asset_file = MUST(Core::File::open(asset_path, Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+    MUST(asset_file->write_until_depleted("fixture"sv.bytes()));
+    MUST(asset_file->truncate(static_asset_limit));
+    asset_file->close();
 
     auto outside_file = MUST(Core::File::open(LexicalPath::join(root, "secret.txt"sv).string(), Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
     MUST(outside_file->write_until_depleted("top-secret"sv.bytes()));
@@ -278,14 +281,48 @@ TEST_CASE(app_mode_server_assets_auth_and_fs_jail)
     auto cross_site_asset_resp = send_app_http(port, "GET"sv, "/"sv, {}, {}, {}, "Sec-Fetch-Site: cross-site\r\n"sv);
     EXPECT_EQ(cross_site_asset_resp.status_code, 403);
 
-    auto cross_origin_asset_resp = send_app_http(port, "GET"sv, "/"sv, {}, "https://evil.example"sv);
+    auto cross_origin_asset_resp = send_app_http(port, "GET"sv, "/"sv, {}, "http://127.0.0.1:1"sv);
     EXPECT_EQ(cross_origin_asset_resp.status_code, 403);
 
-    auto oversized_asset_resp = send_app_http(port, "GET"sv, "/oversized.bin"sv);
+    auto cross_origin_referer_resp = send_app_http(port, "GET"sv, "/"sv, {}, {}, {}, "Referer: http://127.0.0.1:1/\r\n"sv);
+    EXPECT_EQ(cross_origin_referer_resp.status_code, 403);
+
+    auto boundary_head_resp = send_app_http(port, "HEAD"sv, "/limit.bin"sv);
+    EXPECT_EQ(boundary_head_resp.status_code, 200);
+    EXPECT(boundary_head_resp.headers.contains("Content-Length: 134217728"sv));
+    EXPECT(boundary_head_resp.raw_body.is_empty());
+
+    auto boundary_range_resp = send_app_http(port, "GET"sv, "/limit.bin"sv, {}, {}, {}, "Range: bytes=0-6\r\n"sv);
+    EXPECT_EQ(boundary_range_resp.status_code, 206);
+    EXPECT_EQ(boundary_range_resp.body, "fixture"sv);
+    EXPECT(boundary_range_resp.headers.contains("Content-Range: bytes 0-6/134217728"sv));
+
+    auto boundary_range_head_resp = send_app_http(port, "HEAD"sv, "/limit.bin"sv, {}, {}, {}, "Range: bytes=0-6\r\n"sv);
+    EXPECT_EQ(boundary_range_head_resp.status_code, 206);
+    EXPECT(boundary_range_head_resp.headers.contains("Content-Length: 7"sv));
+    EXPECT(boundary_range_head_resp.raw_body.is_empty());
+
+    asset_file = MUST(Core::File::open(asset_path, Core::File::OpenMode::ReadWrite));
+    MUST(asset_file->truncate(static_asset_limit + 1));
+    asset_file->close();
+
+    auto oversized_asset_resp = send_app_http(port, "GET"sv, "/limit.bin"sv);
     EXPECT_EQ(oversized_asset_resp.status_code, 413);
 
-    auto oversized_asset_head_resp = send_app_http(port, "HEAD"sv, "/oversized.bin"sv);
+    auto oversized_asset_head_resp = send_app_http(port, "HEAD"sv, "/limit.bin"sv);
     EXPECT_EQ(oversized_asset_head_resp.status_code, 413);
+    EXPECT(oversized_asset_head_resp.raw_body.is_empty());
+
+    auto oversized_asset_range_resp = send_app_http(port, "GET"sv, "/limit.bin"sv, {}, {}, {}, "Range: bytes=0-6\r\n"sv);
+    EXPECT_EQ(oversized_asset_range_resp.status_code, 413);
+
+    auto asset_range = send_app_http(port, "GET"sv, "/index.html"sv, {}, {}, {}, "Range: bytes=0-8\r\n"sv);
+    EXPECT_EQ(asset_range.status_code, 206);
+    EXPECT(asset_range.headers.contains("Content-Range: bytes 0-8/"sv));
+    EXPECT_EQ(asset_range.body, "<!doctype"sv);
+
+    auto invalid_asset_range = send_app_http(port, "GET"sv, "/index.html"sv, {}, {}, {}, "Range: bytes=999-\r\n"sv);
+    EXPECT_EQ(invalid_asset_range.status_code, 416);
 
     auto bridge_resp = send_app_http(port, "GET"sv, "/__ladybird_bridge.js"sv);
     EXPECT_EQ(bridge_resp.status_code, 200);
@@ -476,6 +513,7 @@ TEST_CASE(app_mode_accounts_registry_and_ipc)
         .account_label = "Default"_string,
         .profile_name = "app-acct-test"_string,
         .accounts_registry_path = registry_path,
+        .enable_account_launch = true,
         .on_launch_account = [&](StringView account_id) -> ErrorOr<void> {
             launched_account = TRY(String::from_utf8(account_id));
             return {};
@@ -515,6 +553,26 @@ TEST_CASE(app_mode_accounts_registry_and_ipc)
     EXPECT(account_overflow.is_error());
     auto existing_account_update = TRY_OR_FAIL(WebView::AppAccountRegistry::upsert(registry_path, "acct-test"sv, "trabajo"sv, "Trabajo Updated"sv, false));
     EXPECT_EQ(existing_account_update.label, "Trabajo Updated"_string);
+
+    bool disabled_launcher_called = false;
+    auto disabled_manifest = TRY_OR_FAIL(WebView::AppManifest::load_from_file(manifest_path));
+    auto disabled_server = TRY_OR_FAIL(WebView::AppModeServer::create({
+        .manifest = move(disabled_manifest),
+        .data_directory = LexicalPath::join(root, "disabled-data"sv).string(),
+        .account_id = "disabled"_string,
+        .account_label = "Disabled"_string,
+        .profile_name = "custom-profile"_string,
+        .accounts_registry_path = registry_path,
+        .on_launch_account = [&](StringView) -> ErrorOr<void> {
+            disabled_launcher_called = true;
+            return {};
+        },
+    }));
+    auto disabled_origin = disabled_server->origin();
+    auto disabled_launch_resp = send_app_http(disabled_server->local_port(), "POST"sv, "/__ladybird_ipc"sv, R"({"command":"accounts.launch","args":{"id":"trabajo"}})"sv,
+        disabled_origin.bytes_as_string_view(), disabled_server->session_token().bytes_as_string_view());
+    EXPECT_EQ(disabled_launch_resp.status_code, 403);
+    EXPECT(!disabled_launcher_called);
 }
 
 TEST_CASE(app_mode_bridge_defers_webmcp_invocation_to_native_injection)
@@ -1653,22 +1711,69 @@ TEST_CASE(app_mode_offline_airgap_and_cross_origin_isolation)
         "permissions": {
             "network": "offline",
             "crossOriginIsolated": true
+        },
+        "services": {
+            "mail": {
+                "label": "Mail",
+                "defaultUrl": "https://mail.example.com/",
+                "origins": ["https://mail.example.com"],
+                "permissions": ["open", "flows"]
+            }
         }
     })JSON"sv);
     auto offline_manifest = MUST(WebView::AppManifest::load_from_file(offline_path));
     EXPECT_EQ(offline_manifest.permissions.network, WebView::AppNetworkPolicy::Offline);
     EXPECT(offline_manifest.permissions.cross_origin_isolated);
 
+    auto unrestricted_manifest = offline_manifest;
+    unrestricted_manifest.permissions.network = WebView::AppNetworkPolicy::Unrestricted;
+    {
+        auto unrestricted_server = MUST(WebView::AppModeServer::create({
+            .manifest = unrestricted_manifest,
+            .data_directory = data_dir,
+            .disable_sql_database = true,
+            .enable_webmcp_shim = false,
+        }));
+        auto persisted_trigger = unrestricted_server->save_trigger({
+            .id = "persisted-cron"_string,
+            .name = "Persisted cron"_string,
+            .type = "cron"_string,
+            .service_id = "mail"_string,
+            .flow_id = "stale-flow"_string,
+            .open_if_closed = true,
+            .cron_expr = "15 10 * * *"_string,
+        });
+        EXPECT(!persisted_trigger.is_error());
+        EXPECT(unrestricted_server->find_trigger("persisted-cron"sv).has_value());
+    }
+
+    u32 offline_flow_invocations = 0;
     {
         auto server = MUST(WebView::AppModeServer::create({
             .manifest = offline_manifest,
             .data_directory = data_dir,
             .disable_sql_database = true,
             .enable_webmcp_shim = false,
+            .on_service_run_flow = [&](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, Vector<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)>) {
+                offline_flow_invocations++;
+            },
         }));
         auto port = server->local_port();
         auto origin = server->origin();
         auto token = server->session_token();
+
+        EXPECT(!server->find_trigger("persisted-cron"sv).has_value());
+        server->evaluate_cron_at(2026, 11, 28, 10, 15, 6, 1795860900000LL);
+        EXPECT_EQ(offline_flow_invocations, 0u);
+        EXPECT(server->save_trigger({
+            .id = "offline-trigger"_string,
+            .name = "Offline trigger"_string,
+            .type = "cron"_string,
+            .service_id = "mail"_string,
+            .flow_id = "offline-flow"_string,
+            .cron_expr = "15 10 * * *"_string,
+        }).is_error());
+        EXPECT(server->set_trigger_enabled("persisted-cron"sv, true).is_error());
 
         auto page = send_app_http(port, "GET"sv, "/"sv);
         EXPECT_EQ(page.status_code, 200);
@@ -1699,6 +1804,10 @@ TEST_CASE(app_mode_offline_airgap_and_cross_origin_isolation)
         EXPECT_EQ(blocked_reg.status_code, 403);
         auto blocked_call = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"tabs.callTool","args":{"serviceId":"mail","toolName":"t"}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
         EXPECT_EQ(blocked_call.status_code, 403);
+        auto blocked_flow_save = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"JSON({"command":"flows.save","args":{"flow":{"id":"stale-flow","name":"Stale Flow","steps":[]}}})JSON"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
+        EXPECT_EQ(blocked_flow_save.status_code, 403);
+        auto blocked_trigger_enable = send_app_http(port, "POST"sv, "/__ladybird_ipc"sv, R"({"command":"triggers.setEnabled","args":{"id":"persisted-cron","enabled":true}})"sv, origin.bytes_as_string_view(), token.bytes_as_string_view());
+        EXPECT_EQ(blocked_trigger_enable.status_code, 403);
         auto blocked_hook = send_app_http(port, "POST"sv, "/__ladybird_webhook/hook1"sv, R"({"x":1})"sv);
         EXPECT_EQ(blocked_hook.status_code, 403);
 

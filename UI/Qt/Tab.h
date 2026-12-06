@@ -287,6 +287,7 @@ private:
     QPointer<QFileDialog> m_file_picker_dialog;
     QPointer<QMessageBox> m_external_url_confirmation_dialog;
     QPointer<QMessageBox> m_mcp_approval_dialog;
+    Optional<u64> m_mcp_approval_answer_id;
     PermissionPromptQueue m_permission_prompts;
 
     bool m_suppress_javascript_dialogs_until_navigation { false };

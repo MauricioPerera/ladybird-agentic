@@ -6,6 +6,7 @@
 
 #include <AK/AnyOf.h>
 #include <AK/Array.h>
+#include <AK/LexicalPath.h>
 #include <AK/ScopeGuard.h>
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
@@ -30,6 +31,7 @@
 #if defined(AK_OS_WINDOWS)
 #    include <AK/Windows.h>
 #    include <LibIPC/HandleBrokerServer.h>
+#    include <LibWebView/Profile.h>
 #endif
 
 namespace WebView {
@@ -432,6 +434,19 @@ ErrorOr<Process::ProcessPaths> Process::paths_for_process(StringView process_nam
 {
     auto socket_path = ByteString::formatted("{}/{}.socket", runtime_directory, process_name);
     auto pid_path = ByteString::formatted("{}/{}.pid", runtime_directory, process_name);
+
+#if defined(AK_OS_WINDOWS)
+    if (!Core::SocketAddress::local(socket_path).to_sockaddr_un().has_value()) {
+        auto profiles_directory = LexicalPath::join(TRY(Core::StandardPaths::runtime_directory()), "Ladybird"sv, "Profiles"sv);
+        LexicalPath profile_runtime { runtime_directory };
+        if (profile_runtime.dirname().equals_ignoring_ascii_case(profiles_directory.string()) && Profile::is_valid_name(profile_runtime.basename())) {
+            // Keep the startup lock and PID beside the profile. Move the socket to the named-profile
+            // parent and derive its short filename from the full profile name.
+            auto socket_identity = ByteString::formatted("{}:{}", process_name, profile_runtime.basename());
+            socket_path = profiles_directory.append(ByteString::formatted("{}.socket", Profile::routing_identifier(socket_identity))).string();
+        }
+    }
+#endif
 
     return ProcessPaths { move(socket_path), move(pid_path) };
 }
