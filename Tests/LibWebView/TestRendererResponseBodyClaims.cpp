@@ -170,7 +170,7 @@ private:
 MCP::ToolCallResult capture_network_response(TestApplication& application, WebView::HeadlessWebView const& view, StringView url_contains)
 {
     Optional<MCP::ToolCallResult> result;
-    application.capture_network_response(view.view_id(), {}, String::from_utf8_without_validation(url_contains.bytes()), "GET"_string, {}, true, [&](MCP::ToolCallResult completed) {
+    static_cast<MCP::MCPDelegate&>(application).capture_network_response(view.view_id(), {}, String::from_utf8_without_validation(url_contains.bytes()), "GET"_string, {}, true, [&](MCP::ToolCallResult completed) {
         result = move(completed);
     });
     VERIFY(result.has_value());
@@ -180,7 +180,7 @@ MCP::ToolCallResult capture_network_response(TestApplication& application, WebVi
 bool buffered_network_response_has_body(TestApplication& application, WebView::HeadlessWebView const& view, StringView url_contains)
 {
     Optional<MCP::ToolCallResult> result;
-    application.get_network_requests(view.view_id(), 128, false, false, [&](MCP::ToolCallResult completed) {
+    static_cast<MCP::MCPDelegate&>(application).get_network_requests(view.view_id(), 128, false, false, [&](MCP::ToolCallResult completed) {
         result = move(completed);
     });
     VERIFY(result.has_value());
@@ -189,8 +189,8 @@ bool buffered_network_response_has_body(TestApplication& application, WebView::H
 
     auto payload = MUST(JsonValue::from_string(result->text)).as_object();
     auto requests = payload.get_array("requests"sv);
-    VERIFY(requests);
-    for (auto const& request : *requests) {
+    VERIFY(requests.has_value());
+    for (auto const& request : requests->values()) {
         auto const& request_object = request.as_object();
         if (request_object.get_string("url"sv).value_or({}).contains(url_contains)
             && request_object.get_bool("has_body"sv).value_or(false))
@@ -1015,7 +1015,7 @@ TEST_CASE(mcp_network_capture_requires_final_active_document_fetch_response)
     auto allowed_metadata = MUST(JsonValue::from_string(allowed.text)).as_object();
     auto allowed_artifact_id = allowed_metadata.get_string("artifact_id"sv);
     VERIFY(allowed_artifact_id.has_value());
-    auto allowed_artifact = fixture.application().read_tab_artifact(*allowed_artifact_id);
+    auto allowed_artifact = static_cast<MCP::MCPDelegate&>(fixture.application()).read_tab_artifact(allowed_artifact_id->bytes_as_string_view());
     EXPECT_EQ(allowed_artifact.http_status, 200u);
     VERIFY(allowed_artifact.payload.has_value());
     EXPECT_EQ(StringView { allowed_artifact.payload->bytes }, MCPNetworkCaptureServer::allowed_body);
