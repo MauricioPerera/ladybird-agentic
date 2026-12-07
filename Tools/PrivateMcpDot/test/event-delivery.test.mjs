@@ -12,7 +12,7 @@ import { deliverEvent, deliverSelfPdf } from "../dot-event-delivery.mjs";
 import { createSelfPdfForwarder } from "../dot-self-pdf-forwarder.mjs";
 import { createPdfEvents } from "../dot-pdf-event.ts";
 import { createEventDelivery, createEventDeliveryApp } from "../event-delivery.ts";
-import { eventName } from "../mcp-events.ts";
+import { eventName, initializeEventSubscriptions } from "../mcp-events.ts";
 import { createConnector } from "../server.ts";
 
 const sha = value => createHash("sha256").update(value).digest();
@@ -25,9 +25,9 @@ test("PDF metadata is scoped to the active chat and a unique stable document", (
         filename: "fixture.pdf",
         filehash: sha("synthetic PDF").toString("base64"),
     };
-    const read = messages =>
+    const read = (messages, chatId = { _serialized: "42@lid" }, chatMessages = [fixture]) =>
         runInNewContext("(" + source + ")(Chat, Msg, filename)", {
-            Chat: { getActive: () => ({ id: { _serialized: "42@lid" }, msgs: { getModelsArray: () => [fixture] } }) },
+            Chat: { getActive: () => ({ id: chatId, msgs: { getModelsArray: () => chatMessages } }) },
             Msg: { getModelsArray: () => messages },
             filename: fixture.filename,
         });
@@ -39,6 +39,37 @@ test("PDF metadata is scoped to the active chat and a unique stable document", (
     );
     assert.equal(read([{ ...fixture, id: { _serialized: "second", remote: "42@lid" } }]), null);
     assert.equal(read([{ ...fixture, filehash: null }]), null);
+    const alternate = { ...fixture, id: { $1: fixture.id._serialized, remote: { $1: "42@lid" } } };
+    assert.equal(read([fixture], { $1: "42@lid" }, [alternate]).messageId, fixture.id._serialized);
+    assert.equal(read([{ ...alternate, id: { ...alternate.id, _serialized: "another" } }]), null);
+    assert.equal(read([{ ...alternate, id: { ...alternate.id, remote: { $1: "42@lid", _serialized: "48@lid" } } }]), null);
+});
+
+test("upgrading assigns a stable grant to an existing subscription", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+        db.exec(`CREATE TABLE demo_subscriptions (
+            id TEXT PRIMARY KEY, owner TEXT NOT NULL, topic TEXT NOT NULL,
+            url TEXT NOT NULL, secret TEXT NOT NULL, expires_at INTEGER NOT NULL
+        );
+        CREATE TABLE demo_subscription_starts (id TEXT PRIMARY KEY, started_at INTEGER NOT NULL)`);
+        const id = "a".repeat(64);
+        const target = "https://connectors.api.openai.com/fixture";
+        db.prepare("INSERT INTO demo_subscriptions VALUES (?, ?, ?, ?, ?, ?)").run(
+            id, "demo-user", "fixture", target, "fixture-secret", Date.now() + 60_000
+        );
+        db.prepare("INSERT INTO demo_subscription_starts VALUES (?, ?)").run(id, 1000);
+
+        const delivery = createEventDelivery(db);
+        const grant = db.prepare("SELECT generation FROM demo_subscription_grants WHERE id = ?").get(id).generation;
+        assert.match(grant, /^[a-f0-9]{32}$/);
+        assert.equal(delivery.isActive(id, "demo-user", "fixture", grant), true);
+        initializeEventSubscriptions(db);
+        assert.equal(db.prepare("SELECT generation FROM demo_subscription_grants WHERE id = ?").get(id).generation, grant);
+        assert.equal(db.prepare("SELECT started_at FROM demo_subscription_starts WHERE id = ?").get(id).started_at, 1000);
+    } finally {
+        db.close();
+    }
 });
 
 async function listen(server, ...args) {
@@ -59,6 +90,7 @@ test("a new self PDF is readable at the configured origin in its first and only 
     const topic = "ana-whatsapp";
     const target = "https://connectors.api.openai.com/test-self-pdf";
     const subscriptionId = sha(JSON.stringify([owner, target, eventName, topic])).toString("hex");
+    const generation = randomBytes(16).toString("hex");
     const key = randomBytes(32).toString("base64url");
     const pdf = Buffer.from("%PDF-1.4\n% Synthetic fixture\n");
     const startedAt = Date.now() - 10_000;
@@ -124,7 +156,7 @@ test("a new self PDF is readable at the configured origin in its first and only 
             },
         },
     };
-    const config = { owner, topic, selfPdfNotBefore: now - 50, subscription: { startedAt } };
+    const config = { owner, topic, selfPdfNotBefore: now - 50, subscription: { startedAt, generation } };
     const options = {
         db: jobs, config, subscriptionId,
         tool: (_tool, { script }) => runInNewContext("(async () => {" + script + "})()", browser),
@@ -140,10 +172,15 @@ test("a new self PDF is readable at the configured origin in its first and only 
         local = "http://127.0.0.1:" + connector.address().port;
         const broker = await listen(createServer(createEventDeliveryApp(delivery, links)), socket);
         servers.push(broker);
-        db.prepare("INSERT INTO demo_subscriptions VALUES (?, ?, ?, ?, ?, ?)").run(
-            subscriptionId, owner, topic, target, "whsec_" + randomBytes(32).toString("base64"), Date.now() + 60_000
-        );
-        const wrongOwnerBody = { id: "wa_" + "1".repeat(64), owner: "different", subscriptionId,
+        const insertSubscription = db.prepare("INSERT INTO demo_subscriptions VALUES (?, ?, ?, ?, ?, ?)");
+        const insertGrant = db.prepare("INSERT INTO demo_subscription_grants VALUES (?, ?)");
+        const provision = grant => {
+            insertSubscription.run(subscriptionId, owner, topic, target,
+                "whsec_" + randomBytes(32).toString("base64"), Date.now() + 60_000);
+            insertGrant.run(subscriptionId, grant);
+        };
+        provision(generation);
+        const wrongOwnerBody = { id: "wa_" + "1".repeat(64), owner: "different", subscriptionId, generation,
             topic, timestamp: now, name: "fixture.pdf" };
         assert.equal(await deliverSelfPdf(pdf, wrongOwnerBody, socket), 410);
         assert.equal(await deliverSelfPdf(Buffer.from("not a PDF"), { ...wrongOwnerBody, owner }, socket), 422);
@@ -158,6 +195,9 @@ test("a new self PDF is readable at the configured origin in its first and only 
         assert.equal((await fetch(local + arrivals[0], { method: "HEAD" })).status, 200);
         delivery.revoke(subscriptionId, owner);
         assert.equal((await fetch(local + arrivals[0])).status, 404);
+        provision(randomBytes(16).toString("hex"));
+        assert.equal((await fetch(local + arrivals[0])).status, 404);
+        assert.equal(await deliverSelfPdf(pdf, { ...wrongOwnerBody, owner }, socket), 410);
     } finally {
         links.close();
         for (const server of servers.reverse()) {
@@ -189,6 +229,10 @@ test("the Unix broker stops delivery after the connector acknowledges unsubscrib
         cursor: null,
     });
     const held = Promise.withResolvers();
+    const startedVerification = Promise.withResolvers();
+    const finishVerification = Promise.withResolvers();
+    let holdVerification = false;
+    let verifications = 0;
     const arrivals = [];
     const servers = [];
     try {
@@ -211,6 +255,17 @@ test("the Unix broker stops delivery after the connector acknowledges unsubscrib
         servers.push(receiver);
         const endpoint = "http://127.0.0.1:" + receiver.address().port;
         const delivery = createEventDelivery(db, async (_url, _subscription, _id, body, signal) => {
+            const payload = JSON.parse(body);
+            if (payload.type === "verification") {
+                verifications++;
+                if (holdVerification) {
+                    startedVerification.resolve();
+                    await finishVerification.promise;
+                }
+                // The stub may return a reply after cancellation. The handler
+                // must check the verification is still current before writing.
+                return { status: 200, body: JSON.stringify({ challenge: payload.challenge }) };
+            }
             const response = await fetch(endpoint, { method: "POST", body, signal });
             return { status: response.status, body: await response.text() };
         });
@@ -227,38 +282,64 @@ test("the Unix broker stops delivery after the connector acknowledges unsubscrib
             Math.floor(Date.now() / 1000) + 60
         );
         const secret = "whsec_" + randomBytes(32).toString("base64");
-        db.prepare("INSERT INTO demo_subscriptions VALUES (?, ?, ?, ?, ?, ?)").run(
-            id,
-            owner,
-            topic,
-            target,
-            secret,
-            Date.now() + 60_000
-        );
-        assert.equal(await deliverEvent(owner, id, event("a", "active"), socket), 204);
-        const sending = deliverEvent(owner, id, event("b", "in-flight"), socket);
+        let requestId = 0;
+        async function mcp(method, url) {
+            const request = await fetch("http://127.0.0.1:" + connector.address().port + "/mcp", {
+                method: "POST",
+                signal: AbortSignal.timeout(5000),
+                headers: {
+                    Authorization: "Bearer " + token,
+                    Accept: "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: ++requestId,
+                    method,
+                    params: {
+                        name: eventName,
+                        arguments: { topic },
+                        delivery: { mode: "webhook", url, ...(method === "events/subscribe" ? { secret } : {}) },
+                    },
+                }),
+            });
+            assert.equal(request.status, 200);
+            return request.json();
+        }
+        const generation = db.prepare("SELECT generation FROM demo_subscription_grants WHERE id = ?");
+        const subscribe = (url = target) => mcp("events/subscribe", url);
+        assert.equal((await subscribe()).result.id, id);
+        const oldGrant = { id, generation: generation.get(id).generation };
+        assert.equal((await subscribe()).result.id, id);
+        assert.equal(generation.get(id).generation, oldGrant.generation);
+        assert.equal((await subscribe("https://example.test/webhook")).error.code, -32602);
+        assert.equal(verifications, 2);
+        assert.equal((await subscribe(target + "-second")).error.code, -32602);
+        assert.equal(db.prepare("SELECT count(*) AS n FROM demo_subscriptions").get().n, 1);
+
+        assert.equal(await deliverEvent(owner, oldGrant, { ...event("a", "active"),
+            eventId: "wa_file_" + "a".repeat(64) }, socket), 204);
+        const sending = deliverEvent(owner, oldGrant, event("b", "in-flight"), socket);
         await Promise.race([held.promise, sending.then(() => assert.fail("Expected a pending delivery"))]);
-        const response = await fetch("http://127.0.0.1:" + connector.address().port + "/mcp", {
-            method: "POST",
-            signal: AbortSignal.timeout(5000),
-            headers: {
-                Authorization: "Bearer " + token,
-                Accept: "application/json, text/event-stream",
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-                jsonrpc: "2.0",
-                id: 1,
-                method: "events/unsubscribe",
-                params: { name: eventName, arguments: { topic }, delivery: { mode: "webhook", url: target } },
-            }),
-        });
-        assert.equal(response.status, 200);
-        assert.deepEqual((await response.json()).result, {});
+        holdVerification = true;
+        const renewal = subscribe();
+        await Promise.race([startedVerification.promise, renewal.then(() => assert.fail("Expected a pending verification"))]);
+        assert.deepEqual((await mcp("events/unsubscribe", target)).result, {});
+        finishVerification.resolve();
+        assert.equal((await renewal).error.data.reason, "cancelled");
         assert.equal(await sending, 410);
-        assert.equal(await deliverEvent(owner, id, event("c", "after unsubscribe"), socket), 410);
-        assert.deepEqual(arrivals, ["active", "in-flight"]);
+        assert.equal(await deliverEvent(owner, oldGrant, event("c", "after unsubscribe"), socket), 410);
+        assert.equal(db.prepare("SELECT count(*) AS n FROM demo_subscriptions").get().n, 0);
+
+        holdVerification = false;
+        assert.equal((await subscribe()).result.id, id);
+        const newGrant = { id, generation: generation.get(id).generation };
+        assert.notEqual(oldGrant.generation, newGrant.generation);
+        assert.equal(await deliverEvent(owner, oldGrant, event("c", "stale after reauthorization"), socket), 410);
+        assert.equal(await deliverEvent(owner, newGrant, event("d", "new authorization"), socket), 204);
+        assert.deepEqual(arrivals, ["active", "in-flight", "new authorization"]);
     } finally {
+        finishVerification.resolve();
         for (const server of servers.reverse()) {
             const closed = new Promise(resolve => server.close(resolve));
             server.closeAllConnections();

@@ -8,6 +8,7 @@ import { ErrorCode, McpError, type ServerCapabilities } from "@modelcontextproto
 import ipaddr from "ipaddr.js";
 import { Webhook } from "standardwebhooks";
 import { z } from "zod";
+import type { createEventDelivery } from "./event-delivery.ts";
 
 export const eventName = "demo.message.created";
 const filter = z.strictObject({ topic: z.string().min(1).max(64) });
@@ -38,19 +39,27 @@ export function initializeEventSubscriptions(db: DatabaseSync) {
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, topic TEXT NOT NULL,
     url TEXT NOT NULL, secret TEXT NOT NULL, expires_at INTEGER NOT NULL
   );
-  CREATE TABLE IF NOT EXISTS demo_subscription_starts (id TEXT PRIMARY KEY, started_at INTEGER NOT NULL)`);
+  CREATE TABLE IF NOT EXISTS demo_subscription_starts (id TEXT PRIMARY KEY, started_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS demo_subscription_grants (id TEXT PRIMARY KEY, generation TEXT NOT NULL);
+  INSERT OR IGNORE INTO demo_subscription_grants
+    SELECT id, lower(hex(randomblob(16))) FROM demo_subscriptions`);
 }
 
 export function registerMcpEvents(
     mcp: McpServer,
     db: DatabaseSync,
     accountIdFromAuth: (auth: AuthInfo) => string | undefined,
-    revoke: (id: string, owner: string) => void
+    delivery: ReturnType<typeof createEventDelivery>
 ) {
     const upsert = db.prepare(`INSERT INTO demo_subscriptions VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, expires_at = excluded.expires_at`);
 
-    const rememberStart = db.prepare("INSERT OR IGNORE INTO demo_subscription_starts VALUES (?, ?)");
+    const rememberStart = db.prepare(`INSERT INTO demo_subscription_starts VALUES (?, ?)
+      ON CONFLICT(id) DO UPDATE SET started_at = excluded.started_at`);
+    const rememberGrant = db.prepare(`INSERT INTO demo_subscription_grants VALUES (?, ?)
+      ON CONFLICT(id) DO UPDATE SET generation = excluded.generation`);
+    const activeForTopic = db.prepare(`SELECT id FROM demo_subscriptions
+      WHERE owner = ? AND topic = ? AND expires_at > ?`);
 
     function requireAccount(auth: AuthInfo | undefined) {
         const owner = auth && accountIdFromAuth(auth);
@@ -78,6 +87,8 @@ export function registerMcpEvents(
         async ({ params }, ctx) => {
             const owner = requireAccount(ctx.authInfo);
             const { url, secret } = params.delivery;
+            const callback = dotCallback(url);
+            if (!callback) throw new McpError(ErrorCode.InvalidParams, "El destino debe ser el webhook HTTPS de Dot.");
             const key = Buffer.from(secret.slice(6), "base64");
             const normalized = key.toString("base64").replace(/=+$/, "");
             if (
@@ -91,11 +102,11 @@ export function registerMcpEvents(
 
             const id = subscriptionId(owner, params);
             const challenge = randomUUID();
+            const verification = delivery.beginVerification(id);
             try {
-                const { body } = await signedPost({ id, url, secret }, `verify_${randomUUID()}`, {
-                    type: "verification",
-                    challenge,
-                });
+                const { status, body } = await delivery.verify(callback, { id, url, secret }, challenge, verification.signal);
+                verification.signal.throwIfAborted();
+                if (status < 200 || status >= 300) throw new Error("El callback rechazó la verificación.");
                 const echo: unknown = JSON.parse(body)?.challenge;
                 const expected = Buffer.from(challenge);
                 const received = Buffer.from(typeof echo === "string" ? echo : "");
@@ -103,9 +114,12 @@ export function registerMcpEvents(
                     throw new Error("Desafío incorrecto");
                 }
             } catch (error) {
-                const reason = error instanceof Error && error.name === "TimeoutError" ? "timeout" : "challenge_failed";
+                const reason = verification.signal.aborted ? "cancelled" :
+                    error instanceof Error && error.name === "TimeoutError" ? "timeout" : "challenge_failed";
                 console.info("callback.failed", { subscriptionId: id, reason });
                 throw new McpError(-32015, "Falló la verificación del callback", { reason });
+            } finally {
+                verification.close();
             }
 
             const oneDayMs = 24 * 60 * 60 * 1000;
@@ -113,8 +127,15 @@ export function registerMcpEvents(
             const expiresAt = startedAt + Math.min(params.ttlMs ?? oneDayMs, oneDayMs);
             db.exec("BEGIN IMMEDIATE");
             try {
+                const slots = activeForTopic.all(owner, params.arguments.topic, startedAt);
+                if (slots.some(slot => slot.id !== id)) {
+                    throw new McpError(ErrorCode.InvalidParams, "El tema ya tiene una suscripción activa. Revócala antes de cambiar de destino.");
+                }
+                if (slots.length === 0) {
+                    rememberStart.run(id, startedAt);
+                    rememberGrant.run(id, randomUUID().replaceAll("-", ""));
+                }
                 upsert.run(id, owner, params.arguments.topic, url, secret, expiresAt);
-                rememberStart.run(id, startedAt);
                 db.exec("COMMIT");
             } catch (error) {
                 db.exec("ROLLBACK");
@@ -133,17 +154,17 @@ export function registerMcpEvents(
         ({ params }, ctx) => {
             const owner = requireAccount(ctx.authInfo);
             const id = subscriptionId(owner, params);
-            revoke(id, owner);
+            delivery.revoke(id, owner);
             console.info("subscription.stopped", { subscriptionId: id });
             return {};
         }
     );
 }
 
-async function signedPost(subscription: Subscription, messageId: string, data: object) {
-    const result = await postSigned(new URL(subscription.url), subscription, messageId, JSON.stringify(data));
-    if (result.status < 200 || result.status >= 300) throw new Error(`Webhook HTTP ${result.status}`);
-    return result;
+export function dotCallback(value: string) {
+    const url = URL.parse(value);
+    return url && url.protocol === "https:" && url.hostname === "connectors.api.openai.com" &&
+        !url.port && !url.username && !url.password && !url.hash ? url : null;
 }
 
 export async function postSigned(

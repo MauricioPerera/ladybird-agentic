@@ -54,7 +54,7 @@ export function createConnector(
 
     app.post("/mcp", express.json({ limit: "64kb" }), async (req, res) => {
         const mcp = new McpServer({ name: "ladybird-private-mcp", version: "0.1.0" });
-        registerMcpEvents(mcp, db, owner, delivery.revoke);
+        registerMcpEvents(mcp, db, owner, delivery);
         registerLadybirdChatTools(mcp, owner);
         const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
         res.once("close", () => {

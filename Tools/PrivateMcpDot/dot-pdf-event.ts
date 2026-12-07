@@ -14,6 +14,7 @@ const maxSpoolBytes = 128 * 1024 * 1024;
 const capabilityPattern = /^[A-Za-z0-9_-]{43}$/;
 const item = z.strictObject({
     subscriptionId: z.string().regex(/^[a-f0-9]{64}$/),
+    generation: z.string().regex(/^[a-f0-9]{32}$/),
     owner: z.string().min(1).max(64),
     topic: z.string().min(1).max(64),
     id: z.string().regex(/^wa_[a-f0-9]{64}$/),
@@ -44,8 +45,9 @@ export function createPdfEvents(
         }
     }
 
-    function active(entry: Pick<Receipt, "subscriptionId" | "owner" | "topic" | "timestamp">) {
-        return entry.timestamp >= notBefore && delivery.isActive(entry.subscriptionId, entry.owner, entry.topic);
+    function active(entry: Receipt | z.infer<typeof item>) {
+        return entry.timestamp >= notBefore &&
+            delivery.isActive(entry.subscriptionId, entry.owner, entry.topic, entry.generation);
     }
 
     function prune(now: number) {
@@ -127,7 +129,7 @@ export function createPdfEvents(
                 const bytes = req.body.length;
                 const now = Date.now();
                 const token = createHmac("sha256", key)
-                    .update(JSON.stringify(["ladybird-self-pdf", entry.subscriptionId, entry.id]))
+                    .update(JSON.stringify(["ladybird-self-pdf", entry.subscriptionId, entry.generation, entry.id]))
                     .digest("base64url");
                 const folder = join(directory, token);
                 if (writing) {
@@ -159,6 +161,7 @@ export function createPdfEvents(
                     const status = await delivery.deliver({
                         owner: entry.owner,
                         subscriptionId: entry.subscriptionId,
+                        generation: entry.generation,
                         event: {
                             eventId: entry.id,
                             name: eventName,

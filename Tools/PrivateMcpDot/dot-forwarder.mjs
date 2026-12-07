@@ -11,7 +11,7 @@ import { createSelfPdfForwarder } from "./dot-self-pdf-forwarder.mjs";
 const state = process.env.STATE_DIRECTORY;
 const config = JSON.parse(readFileSync(join(process.env.RUNTIME_DIRECTORY, "subscription.json"), "utf8"));
 const sha256 = value => createHash("sha256").update(value).digest("hex");
-const refreshMs = !config.subscription && config.selfPdfNotBefore ? 30_000 : 5 * 60_000;
+const refreshMs = config.subscription ? 5 * 60_000 : 30_000;
 const deadline = Math.min(config.subscription?.expires ?? Infinity, Date.now() + refreshMs);
 const chatEventsKey = "Symbol.for('ladybird.whatsapp.chat-events.observer.v1')";
 const chatEventsObserver = readFileSync(new URL("./whatsapp-chat-events.js", import.meta.url), "utf8");
@@ -69,6 +69,9 @@ if (
 ) {
     db.exec("ALTER TABLE events ADD COLUMN watch_id TEXT");
 }
+if (!db.prepare("PRAGMA table_info(events)").all().some(column => column.name === "generation")) {
+    db.exec("ALTER TABLE events ADD COLUMN generation TEXT");
+}
 const directory = createChatDirectory(
     db,
     key,
@@ -79,10 +82,11 @@ const directory = createChatDirectory(
     readMessages
 );
 const schedule = db.prepare(
-    "INSERT OR IGNORE INTO events(id, received, payload, due, watch_id) VALUES (?, ?, ?, ?, ?)"
+    "INSERT OR IGNORE INTO events(id, received, payload, due, watch_id, generation) VALUES (?, ?, ?, ?, ?, ?)"
 );
 const next = db.prepare(
-    "SELECT id, payload, attempts, watch_id FROM events WHERE payload IS NOT NULL AND due <= ? ORDER BY received, rowid LIMIT 1"
+    `SELECT id, payload, attempts, watch_id FROM events
+     WHERE generation = ? AND payload IS NOT NULL AND due <= ? ORDER BY received, rowid LIMIT 1`
 );
 const finish = db.prepare("UPDATE events SET payload=NULL WHERE id=?");
 const retry = db.prepare("UPDATE events SET due=?, attempts=attempts+1 WHERE id=?");
@@ -94,18 +98,25 @@ const pendingPdfs = db.prepare("SELECT id, target FROM pending_pdf_approvals ORD
 const removePdf = db.prepare("DELETE FROM pending_pdf_approvals WHERE id=?");
 const prunePdfs = db.prepare("DELETE FROM pending_pdf_approvals WHERE deadline <= ?");
 const bufferedIds = new Set();
+const eventSubscription = callback();
+if (eventSubscription) {
+    db.prepare(`UPDATE events SET payload = NULL
+        WHERE payload IS NOT NULL AND (generation IS NULL OR generation <> ?)`).run(eventSubscription.generation);
+}
 
 function callback() {
     const subscription = config.subscription;
     if (!subscription || subscription.expires <= Date.now()) return null;
-    if (!/^[a-f0-9]{64}$/.test(subscription.id) || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(config.topic)) {
+    if (!/^[a-f0-9]{64}$/.test(subscription.id) || !/^[a-f0-9]{32}$/.test(subscription.generation) ||
+        !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(config.topic)) {
         throw new Error("Suscripción de Dot inválida");
     }
-    return subscription.id;
+    return subscription;
 }
 
 function enqueue(id, timestamp, envelope, watchId = null) {
-    if (bufferedIds.has(id)) return;
+    if (!eventSubscription || bufferedIds.has(id) ||
+        timestamp < Math.floor((eventSubscription.startedAt ?? 0) / 1000)) return;
     const event = {
         eventId: id,
         name: eventName,
@@ -113,7 +124,7 @@ function enqueue(id, timestamp, envelope, watchId = null) {
         data: { topic: config.topic, text: JSON.stringify(envelope) },
         cursor: null,
     };
-    schedule.run(id, timestamp, encrypt(JSON.stringify(event)), Date.now(), watchId);
+    schedule.run(id, timestamp, encrypt(JSON.stringify(event)), Date.now(), watchId, eventSubscription.generation);
     bufferedIds.add(id);
     if (bufferedIds.size > 512) bufferedIds.delete(bufferedIds.values().next().value);
 }
@@ -156,9 +167,9 @@ function queueChatEvent(event) {
     enqueue(id, event.timestamp, { source: "whatsapp", tipo: event.type, nombre: safeTitle, wa_message_id: id });
 }
 
-async function deliver(subscriptionId) {
+async function deliver(subscription) {
     for (let i = 0; i < 8; i++) {
-        const row = next.get(Date.now());
+        const row = next.get(subscription.generation, Date.now());
         if (!row) return;
         if (row.watch_id && !directory.active(row.watch_id)) {
             finish.run(row.id);
@@ -171,7 +182,7 @@ async function deliver(subscriptionId) {
                 finish.run(row.id);
                 continue;
             }
-            code = await deliverEvent(config.owner, subscriptionId, event);
+            code = await deliverEvent(config.owner, subscription, event);
         } catch {
             code = 503;
         }
@@ -300,8 +311,8 @@ async function readSharedPdf(chat, filename, approvalId) {
     );
     if (details.error) return details;
     if (details.status === "approval_required") {
-        if (/^[A-Za-z0-9_-]{43}$/.test(details.approval_id)) {
-            const target = { chatId: chat.id, filename };
+        if (eventSubscription && /^[A-Za-z0-9_-]{43}$/.test(details.approval_id)) {
+            const target = { chatId: chat.id, filename, generation: eventSubscription.generation };
             rememberPdf.run(details.approval_id, encrypt(JSON.stringify(target)), Date.now() + 600_000);
         }
         return {
@@ -357,7 +368,10 @@ async function archiveRequest(request, chat) {
     const tool_args = saving
         ? { chatId: chat.id, kind: request.kind, filename: request.filename, position: request.position }
         : { archiveId: request.archiveId, mode };
-    rememberPdf.run(result.approval_id, encrypt(JSON.stringify({ tool, tool_args })), Date.now() + 600_000);
+    if (eventSubscription) {
+        const target = { tool, tool_args, generation: eventSubscription.generation };
+        rememberPdf.run(result.approval_id, encrypt(JSON.stringify(target)), Date.now() + 600_000);
+    }
     return {
         status: result.status,
         approvalId: result.approval_id,
@@ -370,6 +384,11 @@ async function archiveRequest(request, chat) {
 async function queueApprovedPdfs() {
     prunePdfs.run(Date.now());
     for (const row of pendingPdfs.all()) {
+        const { generation, ...target } = JSON.parse(decrypt(row.target));
+        if (generation !== eventSubscription.generation) {
+            removePdf.run(row.id);
+            continue;
+        }
         const details = await callPrivateGateway("get_whatsapp_pdf_approval_status", { approval_id: row.id }, 2500);
         if (details.status === "expired") {
             removePdf.run(row.id);
@@ -382,7 +401,6 @@ async function queueApprovedPdfs() {
         )
             continue;
         const now = Date.now();
-        const target = JSON.parse(decrypt(row.target));
         const id = "pdf_" + sha256(row.id);
         enqueue(id, Math.floor(now / 1000), {
             source: "ladybird",
@@ -508,8 +526,8 @@ let watchedVersion = -1;
 let nextDirectoryRead = 0;
 const socketEnabled = process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === "1";
 if (socketEnabled) await directory.start();
-const target = callback();
-const selfPdfs = createSelfPdfForwarder({ db, config, subscriptionId: target, tool, extract, encrypt, decrypt, status });
+const target = eventSubscription;
+const selfPdfs = createSelfPdfForwarder({ db, config, subscriptionId: target?.id, tool, extract, encrypt, decrypt, status });
 while (Date.now() < deadline) {
     try {
         tabId ??= await connect();

@@ -2,8 +2,8 @@ import { request } from "node:http";
 
 const deliverySocket = "/run/ladybird-event-delivery.sock";
 
-export function deliverEvent(owner, subscriptionId, event, socketPath = deliverySocket) {
-    const body = JSON.stringify({ owner, subscriptionId, event });
+export function deliverEvent(owner, subscription, event, socketPath = deliverySocket) {
+    const body = JSON.stringify({ owner, subscriptionId: subscription.id, generation: subscription.generation, event });
     return post(socketPath, "/deliver", body, { "Content-Type": "application/json" });
 }
 

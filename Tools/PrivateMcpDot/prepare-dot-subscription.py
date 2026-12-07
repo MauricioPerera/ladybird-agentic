@@ -22,18 +22,15 @@ if database_path.is_file():
         database.row_factory = sqlite3.Row
         tables = {row["name"] for row in database.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN "
-            "('demo_subscriptions', 'demo_subscription_starts')"
+            "('demo_subscriptions', 'demo_subscription_starts', 'demo_subscription_grants')"
         )}
-        if "demo_subscriptions" in tables:
-            if "demo_subscription_starts" in tables:
-                source = (
-                    "SELECT sub.id, sub.expires_at AS expires, started.started_at AS startedAt "
-                    "FROM demo_subscriptions AS sub LEFT JOIN demo_subscription_starts AS started ON started.id = sub.id "
-                )
-            else:
-                source = "SELECT sub.id, sub.expires_at AS expires FROM demo_subscriptions AS sub "
+        if len(tables) == 3:
             rows = database.execute(
-                source + "WHERE sub.owner = ? AND sub.topic = ? AND sub.expires_at > ?",
+                "SELECT sub.id, sub.expires_at AS expires, started.started_at AS startedAt, grant.generation "
+                "FROM demo_subscriptions AS sub "
+                "JOIN demo_subscription_grants AS grant ON grant.id = sub.id "
+                "LEFT JOIN demo_subscription_starts AS started ON started.id = sub.id "
+                "WHERE sub.owner = ? AND sub.topic = ? AND sub.expires_at > ?",
                 (account, selector["topic"], now),
             ).fetchall()
 selector["subscription"] = dict(rows[0]) if len(rows) == 1 else None
