@@ -1,4 +1,4 @@
-"""Scope managed skills and authorize individual Personal document operations."""
+"""Scope managed skills and authorize individual document operations."""
 
 import json
 import os
@@ -71,7 +71,7 @@ class DocumentApprovals:
                 "approval_id": request_id,
                 "approval_url": f"{self.origin}{APPROVAL_PATH}{request_id}",
                 "expires_in_seconds": int(expiry - now),
-                "message": "Ofrece al usuario el enlace para autorizar esta operación en Personal con Google Authenticator. "
+                "message": f"Ofrece al usuario el enlace para autorizar esta operación en {target[0]} con Google Authenticator. "
                 "Después de que confirme, repite la misma llamada con este approval_id.",
             }
 

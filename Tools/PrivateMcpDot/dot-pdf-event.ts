@@ -6,6 +6,7 @@ import express from "express";
 import { z } from "zod";
 import { eventName } from "./mcp-events.ts";
 import type { createEventDelivery } from "./event-delivery.ts";
+import { profileEventParts, profilePattern } from "./dot-whatsapp-profiles.mjs";
 
 const publicPath = "/ladybird/auto-attachments/";
 const ttl = 10 * 60_000;
@@ -13,6 +14,7 @@ const maxPdfBytes = 32 * 1024 * 1024;
 const maxSpoolBytes = 128 * 1024 * 1024;
 const capabilityPattern = /^[A-Za-z0-9_-]{43}$/;
 const item = z.strictObject({
+    containerId: z.string().regex(profilePattern).default("personal"),
     subscriptionId: z.string().regex(/^[a-f0-9]{64}$/),
     generation: z.string().regex(/^[a-f0-9]{32}$/),
     owner: z.string().min(1).max(64),
@@ -32,7 +34,7 @@ export function createPdfEvents(
     directory: string,
     key: string,
     delivery: ReturnType<typeof createEventDelivery>,
-    notBefore = 0
+    profiles: ReadonlyMap<string, number>
 ) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     let writing = false;
@@ -46,7 +48,8 @@ export function createPdfEvents(
     }
 
     function active(entry: Receipt | z.infer<typeof item>) {
-        return entry.timestamp >= notBefore &&
+        const notBefore = profiles.get(entry.containerId);
+        return notBefore !== undefined && notBefore > 0 && entry.timestamp >= notBefore &&
             delivery.isActive(entry.subscriptionId, entry.owner, entry.topic, entry.generation);
     }
 
@@ -129,7 +132,7 @@ export function createPdfEvents(
                 const bytes = req.body.length;
                 const now = Date.now();
                 const token = createHmac("sha256", key)
-                    .update(JSON.stringify(["ladybird-self-pdf", entry.subscriptionId, entry.generation, entry.id]))
+                    .update(JSON.stringify(["ladybird-self-pdf", ...profileEventParts(entry.containerId), entry.subscriptionId, entry.generation, entry.id]))
                     .digest("base64url");
                 const folder = join(directory, token);
                 if (writing) {
@@ -171,6 +174,7 @@ export function createPdfEvents(
                                 topic: entry.topic,
                                 text: JSON.stringify({
                                     source: "whatsapp",
+                                    containerId: entry.containerId,
                                     tipo: "whatsapp_attachment",
                                     chat_id: null,
                                     chat: "Chat conmigo mismo",

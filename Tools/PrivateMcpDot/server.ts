@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { createPdfEvents } from "./dot-pdf-event.ts";
+import { whatsappProfiles } from "./dot-whatsapp-profiles.mjs";
 import { DatabaseSync } from "node:sqlite";
 import express from "express";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
@@ -87,11 +88,10 @@ if (import.meta.main) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL");
     const delivery = createEventDelivery(db);
     const runtime = process.env.RUNTIME_DIRECTORY;
-    const pdfSince = Number(process.env.LADYBIRD_DOT_SELF_PDF_NOT_BEFORE ?? 0);
-    if (!Number.isSafeInteger(pdfSince) || pdfSince < 0) {
-        throw new Error("LADYBIRD_DOT_SELF_PDF_NOT_BEFORE must be a Unix timestamp in seconds, or 0 to disable");
-    }
-    const pdfEvents = runtime && pdfSince ? createPdfEvents(origin, join(runtime, "pdf-links"), password, delivery, pdfSince) : undefined;
+    const profiles = whatsappProfiles();
+    const pdfEvents = runtime && [...profiles.values()].some(since => since > 0)
+        ? createPdfEvents(origin, join(runtime, "pdf-links"), password, delivery, profiles)
+        : undefined;
     if (process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === "1") {
         createEventDeliveryApp(delivery, pdfEvents).listen({ fd: 3 });
     }

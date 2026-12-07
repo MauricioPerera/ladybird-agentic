@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Router, urlencoded } from "express";
 import type { Response } from "express";
+import { profilePattern } from "./dot-whatsapp-profiles.mjs";
 
 const route = "/ladybird/document-approval/:id";
 const idPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -17,7 +18,7 @@ const operationLabels = {
     download_archive: "Descargar el original archivado",
 } as const;
 type Operation = keyof typeof operationLabels;
-type Approval = { chat: string; filename: string; approved: boolean; operation: Operation };
+type Approval = { container_id: string; chat: string; filename: string; approved: boolean; operation: Operation };
 
 const escape = (value: string) =>
     value.replace(
@@ -55,7 +56,7 @@ export function documentApprovalRouter(origin: string, verify: (code: unknown) =
         if (!response.ok) throw new Error("Approval gateway unavailable");
         const row = await response.json();
         if (
-            row.container_id !== "personal" ||
+            typeof row.container_id !== "string" || !profilePattern.test(row.container_id) ||
             typeof row.chat !== "string" ||
             typeof row.filename !== "string" ||
             typeof row.approved !== "boolean" ||
@@ -69,7 +70,7 @@ export function documentApprovalRouter(origin: string, verify: (code: unknown) =
 
     function page(res: Response, id: string, row?: Approval, status = 200, notice = "") {
         const description = row
-            ? "<p>Chat <strong><bdi>" +
+            ? "<p>Perfil <strong><bdi>" + escape(row.container_id) + "</bdi></strong></p><p>Chat <strong><bdi>" +
               escape(row.chat) +
               "</bdi></strong></p>" +
               "<p>Adjunto <strong><bdi>" +
@@ -103,7 +104,7 @@ export function documentApprovalRouter(origin: string, verify: (code: unknown) =
             .send(
                 '<!doctype html><html lang="es"><meta charset="utf-8">' +
                     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-                    "<title>Autorizar operación en Personal</title><h1>Autorizar operación en Personal</h1>" +
+                    "<title>Autorizar operación</title><h1>Autorizar operación</h1>" +
                     description +
                     (notice ? '<p role="status">' + notice + "</p>" : "") +
                     (row?.approved

@@ -13,7 +13,6 @@ account = os.environ.get("LADYBIRD_DOT_OWNER", "demo-user")
 if selector.get("owner", account) != account:
     raise ValueError("The forwarder owner must match LADYBIRD_DOT_OWNER")
 selector["owner"] = account
-selector["selfPdfNotBefore"] = int(os.environ.get("LADYBIRD_DOT_SELF_PDF_NOT_BEFORE", "0"))
 now = int(time.time() * 1000)
 database_path = Path("/var/lib/codex-webhook/events.sqlite")
 rows = []

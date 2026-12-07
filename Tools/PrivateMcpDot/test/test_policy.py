@@ -44,6 +44,7 @@ class DeploymentPolicyTests(unittest.TestCase):
             self.assertFalse(approvals.consume(first, target))
             approvals.portal(first, approve=True)
             self.assertFalse(approvals.consume(first, (*target[:3], "other.pdf", *target[4:])))
+            self.assertFalse(approvals.consume(first, ("work", *target[1:])))
             self.assertTrue(approvals.consume(first, target))
             self.assertFalse(approvals.consume(first, target))
             second = approvals.request(target)["approval_id"]
@@ -78,8 +79,8 @@ class DeploymentPolicyTests(unittest.TestCase):
         args = {"chat_name": "Fixture chat", "filename": "fixture.pdf"}
         tool = gateway_module.PDF_TOOL
 
-        def approve():
-            identifier = gateway.use_tool(tool, args)["approval_id"]
+        def approve(selection=args):
+            identifier = gateway.use_tool(tool, selection)["approval_id"]
             gateway.document_approvals.portal(identifier, approve=True)
             return identifier
 
@@ -100,6 +101,15 @@ class DeploymentPolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(gateway_module.ToolError, "no corresponde"):
                 gateway.use_tool(tool, {**args, "approval_id": approved})
             extract.assert_called_once_with(fixture)
+
+            downloaded = fixture
+            work = {**args, "container_id": "work"}
+            approved = approve(work)
+            self.assertEqual(gateway.document_approvals.portal(approved)["container_id"], "work")
+            with self.assertRaisesRegex(gateway_module.ToolError, "aprobación no está vigente"):
+                gateway.use_tool(tool, {**args, "approval_id": approved})
+            self.assertEqual(gateway.use_tool(tool, {**work, "approval_id": approved})["container_id"], "work")
+            self.assertEqual(extract.call_count, 2)
 
     def test_pairing_persists_only_a_stable_receipt(self):
         now = 1000

@@ -8,7 +8,8 @@ Actúa como agente de despliegue. Prepara Ladybird Agentic en mi VPS para que Do
 - **Dominio HTTPS del conector** `<https://mcp.example.com>`
 - **Identificador local de la cuenta operadora** `<mi-cuenta>`
 - **Tema de eventos de Dot** `<whatsapp>`
-- **Resúmenes automáticos de PDFs de mi chat conmigo mismo** `<sí o no>`
+- **Perfiles de WhatsApp que puede consultar Dot** `<IDs, por ejemplo personal y work>`
+- **Perfiles con resúmenes automáticos de PDFs de mi chat conmigo mismo** `<IDs o ninguno>`
 - **Alcance** `<instalación nueva o actualización>`
 - **Lectura de mensajes en Dot** `<sí o no>`
 - **Lectura de PDFs y archivo de adjuntos** `<sí o no>`
@@ -23,9 +24,9 @@ Identifica la distribución, la arquitectura, systemd, Nginx, el estado de DNS y
 
 ## Instalación
 
-1. En una VM nueva, ejecuta `sudo bash Tools/PrivateMcpDot/install-reference --origin DOMINIO_HTTPS --owner OPERADOR --topic TEMA` desde la raíz del checkout. Añade `--auto-self-pdfs` si autoricé los resúmenes automáticos. Usa primero `--stage DIRECTORIO_VACÍO` con los mismos argumentos para inspeccionar los archivos.
+1. En una VM nueva, ejecuta `sudo bash Tools/PrivateMcpDot/install-reference --origin DOMINIO_HTTPS --owner OPERADOR --topic TEMA` desde la raíz del checkout. Añade `--auto-self-pdfs` si Personal es el único perfil y autoricé sus resúmenes automáticos. Usa primero `--stage DIRECTORIO_VACÍO` con los mismos argumentos para inspeccionar los archivos.
 2. En una actualización, identifica los ejecutables, unidades, archivos de configuración y rutas de estado que usa el servicio real. Conserva un respaldo privado de los archivos que vayas a reemplazar y una forma de restaurarlos. Aplica los cambios de la guía según el layout activo. Preserva los perfiles, la autorización OAuth, el registro de Google Authenticator y las reglas de eventos existentes.
-3. Configura las cuentas de servicio y los archivos de entorno según la guía. Genera los secretos en el servidor con permisos restringidos. Usa el dominio indicado para el conector OAuth de Dot. Deja el MCP nativo y el gateway de Ladybird en loopback, y publica mediante Nginx con TLS solo las rutas previstas por la referencia. Esta topología usa HTTPS directo.
+3. Configura las cuentas de servicio y los archivos de entorno según la guía. Para varios perfiles, usa `LADYBIRD_DOT_WHATSAPP_PROFILES` con los IDs autorizados y activa los PDFs automáticos únicamente en los perfiles indicados. Genera los secretos en el servidor con permisos restringidos. Usa el dominio indicado para el conector OAuth de Dot. Deja el MCP nativo y el gateway de Ladybird en loopback, y publica mediante Nginx con TLS solo las rutas previstas por la referencia. Esta topología usa HTTPS directo.
 4. Valida la configuración de Nginx y arranca las unidades documentadas. Si autorizo la lectura de mensajes, agrega `LADYBIRD_DOT_READ_MESSAGES=1` a `connector.env` y refresca las herramientas del plugin. Si el perfil ya está vinculado, reutiliza esa sesión. Cuando haya que vincular una cuenta, deja que yo escanee el QR y confirme Google Authenticator desde el teléfono.
 
 Guarda las claves y los códigos de un solo uso fuera de los logs y del informe. El usuario realiza los pasos de autenticación en su propio dispositivo.
@@ -35,9 +36,9 @@ Si autoricé los PDFs automáticos, usa la plantilla instalada en `/usr/local/li
 ## Comprobaciones de entrega
 
 - Verifica que el conector responde por HTTPS y rechaza una llamada sin autorización. Confirma en el servidor que el MCP nativo y el gateway escuchan en loopback.
-- Comprueba que Dot puede consultar `list_whatsapp_chats`. La verificación del catálogo puede limitarse al esquema y al conteo.
+- Comprueba `list_whatsapp_profiles` y `list_whatsapp_chats` para cada perfil autorizado. Limita la verificación al esquema y al conteo. Comprueba que un ID de chat de un perfil se rechaza en otro.
 - Si habilité la lectura de mensajes, verifica que Dot ve `read_whatsapp_messages`. Para probar texto, usa solo el chat de prueba que yo indique. La herramienta consulta WhatsApp Web en el momento, devuelve hasta diez mensajes ya cargados y evita crear un historial de mensajes en Ladybird. Abrir el chat puede marcar mensajes como leídos.
-- Si habilité los PDFs, prueba primero el sidecar con un PDF sintético. Comprueba que un PDF de Personal pide Google Authenticator. Usa un archivo real solo si lo indico.
+- Si habilité los PDFs, prueba primero el sidecar con un PDF sintético. Comprueba que la lectura a pedido de un PDF exige Google Authenticator en el perfil seleccionado. Usa un archivo real solo si lo indico.
 - Si se configuraron eventos de Dot, comprueba la entrega con un evento sintético. Si activé los resúmenes automáticos, verifica en una prueba autorizada que el primer evento del nuevo PDF ya contiene un enlace que sirve el archivo y que Dot responde una sola vez. Separa en el informe la aceptación HTTP de la aparición del resumen en Dot.
 
 Si una actualización falla, restaura los archivos respaldados y comprueba que la versión anterior vuelve a responder. Al terminar, indica el commit, el endpoint HTTPS del conector, los servicios activos, qué pruebas completaste y qué pasos de autenticación humana quedan pendientes. Usa resultados sintéticos o conteos en el informe.

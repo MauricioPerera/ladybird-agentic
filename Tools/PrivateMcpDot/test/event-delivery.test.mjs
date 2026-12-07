@@ -112,10 +112,13 @@ test("a new self PDF is readable at the configured origin in its first and only 
         assert.equal(response.status, 200);
         assert.match(response.headers.get("cache-control"), /no-store/);
         assert.deepEqual(Buffer.from(await response.arrayBuffer()), pdf);
-        arrivals.push(link.pathname);
+        assert.ok(["personal", "work"].includes(attachment.containerId));
+        arrivals.push({ path: link.pathname, profile: attachment.containerId, id });
         return { status: 204, body: "" };
     });
-    const links = createPdfEvents(origin, join(work, "spool"), key, delivery);
+    const links = createPdfEvents(origin, join(work, "spool"), key, delivery, new Map([
+        ["personal", now - 50], ["work", now - 50], ["banking", 0],
+    ]));
     const self = "123456@lid";
     const makePdf = (name, remote = self, timestamp = now) => ({
         id: { $1: remote + "/" + name, remote, fromMe: true },
@@ -156,6 +159,14 @@ test("a new self PDF is readable at the configured origin in its first and only 
             },
         },
     };
+    const workMsg = Object.assign(new EventEmitter(), {
+        getModelsArray: msg.getModelsArray,
+        get: msg.get,
+    });
+    const workBrowser = {
+        ...browser,
+        window: { require: name => name === "WAWebCollections" ? { Msg: workMsg } : browser.window.require(name) },
+    };
     const config = { owner, topic, selfPdfNotBefore: now - 50, subscription: { startedAt, generation } };
     const options = {
         db: jobs, config, subscriptionId,
@@ -183,6 +194,9 @@ test("a new self PDF is readable at the configured origin in its first and only 
         const wrongOwnerBody = { id: "wa_" + "1".repeat(64), owner: "different", subscriptionId, generation,
             topic, timestamp: now, name: "fixture.pdf" };
         assert.equal(await deliverSelfPdf(pdf, wrongOwnerBody, socket), 410);
+        assert.equal(await deliverSelfPdf(pdf, { ...wrongOwnerBody, owner, containerId: "banking" }, socket), 410);
+        assert.equal(await deliverSelfPdf(pdf, { ...wrongOwnerBody, owner, containerId: "unknown" }, socket), 410);
+        assert.equal(await deliverSelfPdf(pdf, { ...wrongOwnerBody, owner, containerId: "work", timestamp: now - 60 }, socket), 410);
         assert.equal(await deliverSelfPdf(Buffer.from("not a PDF"), { ...wrongOwnerBody, owner }, socket), 422);
         const forwarder = createSelfPdfForwarder(options);
         await forwarder.run(77);
@@ -192,11 +206,26 @@ test("a new self PDF is readable at the configured origin in its first and only 
         assert.equal(arrivals.length, 1);
         assert.equal(jobs.prepare("SELECT COUNT(*) AS count FROM self_pdf_jobs").get().count, 1);
         assert.equal(jobs.prepare("SELECT payload FROM self_pdf_jobs").get().payload, null);
-        assert.equal((await fetch(local + arrivals[0], { method: "HEAD" })).status, 200);
+        const workForwarder = createSelfPdfForwarder({
+            ...options, containerId: "work",
+            tool: (_tool, { tab_id, script }) => {
+                assert.equal(tab_id, 88);
+                return runInNewContext("(async () => {" + script + "})()", workBrowser);
+            },
+        });
+        await workForwarder.run(88);
+        await workForwarder.run(88);
+        assert.equal(arrivals.length, 2);
+        assert.equal(arrivals[0].profile, "personal");
+        assert.equal(arrivals[1].profile, "work");
+        assert.notEqual(arrivals[0].id, arrivals[1].id);
+        assert.notEqual(arrivals[0].path, arrivals[1].path);
+        assert.equal((await fetch(local + arrivals[0].path, { method: "HEAD" })).status, 200);
         delivery.revoke(subscriptionId, owner);
-        assert.equal((await fetch(local + arrivals[0])).status, 404);
+        assert.equal((await fetch(local + arrivals[0].path)).status, 404);
+        assert.equal((await fetch(local + arrivals[1].path)).status, 404);
         provision(randomBytes(16).toString("hex"));
-        assert.equal((await fetch(local + arrivals[0])).status, 404);
+        assert.equal((await fetch(local + arrivals[0].path)).status, 404);
         assert.equal(await deliverSelfPdf(pdf, { ...wrongOwnerBody, owner }, socket), 410);
     } finally {
         links.close();

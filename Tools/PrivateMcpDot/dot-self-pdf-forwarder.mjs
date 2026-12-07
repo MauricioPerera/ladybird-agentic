@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { deliverSelfPdf } from "./dot-event-delivery.mjs";
+import { profileEventParts } from "./dot-whatsapp-profiles.mjs";
 
 const key = "Symbol.for('ladybird.whatsapp.self-pdfs.v2')";
 const source = readFileSync(new URL("./whatsapp-self-pdfs.js", import.meta.url), "utf8");
@@ -9,7 +10,7 @@ const blockSize = 128 * 1024;
 const retryWindowMs = 30 * 60_000;
 
 export function createSelfPdfForwarder({
-    db, config, subscriptionId, tool, extract, encrypt, decrypt, status, sendPdf = deliverSelfPdf,
+    db, config, containerId = "personal", subscriptionId, tool, extract, encrypt, decrypt, status, sendPdf = deliverSelfPdf,
 }) {
     const generation = config.subscription?.generation;
     if (!subscriptionId || !generation || !Number.isSafeInteger(config.selfPdfNotBefore) || config.selfPdfNotBefore < 1) return null;
@@ -21,17 +22,20 @@ export function createSelfPdfForwarder({
     if (!db.prepare("PRAGMA table_info(self_pdf_jobs)").all().some(column => column.name === "generation")) {
         db.exec("ALTER TABLE self_pdf_jobs ADD COLUMN generation TEXT");
     }
+    if (!db.prepare("PRAGMA table_info(self_pdf_jobs)").all().some(column => column.name === "profile")) {
+        db.exec("ALTER TABLE self_pdf_jobs ADD COLUMN profile TEXT NOT NULL DEFAULT 'personal'");
+    }
     const since = Math.max(config.selfPdfNotBefore, Math.floor((config.subscription?.startedAt ?? 0) / 1000));
-    const insert = db.prepare(`INSERT OR IGNORE INTO self_pdf_jobs (id, subscription, generation, payload, created, due)
-        VALUES (?, ?, ?, ?, ?, ?)`);
+    const insert = db.prepare(`INSERT OR IGNORE INTO self_pdf_jobs (id, subscription, generation, payload, created, due, profile)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`);
     const next = db.prepare(`SELECT * FROM self_pdf_jobs
-        WHERE subscription = ? AND generation = ? AND payload IS NOT NULL AND due <= ? ORDER BY created, rowid LIMIT 1`);
+        WHERE subscription = ? AND generation = ? AND profile = ? AND payload IS NOT NULL AND due <= ? ORDER BY created, rowid LIMIT 1`);
     const finish = db.prepare("UPDATE self_pdf_jobs SET payload = NULL WHERE id = ?");
     const retry = db.prepare("UPDATE self_pdf_jobs SET due = ?, attempts = attempts + 1 WHERE id = ?");
     // Keep only deduplication IDs after delivery. Never persist the PDF in the queue.
-    db.prepare(`UPDATE self_pdf_jobs SET payload = NULL WHERE payload IS NOT NULL AND (
+    db.prepare(`UPDATE self_pdf_jobs SET payload = NULL WHERE profile = ? AND payload IS NOT NULL AND (
         created < ? OR subscription <> ? OR generation IS NULL OR generation <> ?
-    )`).run(Date.now() - retryWindowMs, subscriptionId, generation);
+    )`).run(containerId, Date.now() - retryWindowMs, subscriptionId, generation);
 
     async function evaluate(tabId, script) {
         return extract(await tool("eval_js", { tab_id: tabId, script }));
@@ -82,14 +86,14 @@ export function createSelfPdfForwarder({
             for (const item of events) {
                 if (typeof item?.id !== "string" || item.id.length > 256 || !Number.isSafeInteger(item.timestamp) ||
                     item.timestamp < since || item.timestamp * 1000 < now - retryWindowMs) continue;
-                const id = "wa_" + createHash("sha256").update(JSON.stringify(["ladybird-self-pdf", item.id])).digest("hex");
-                insert.run(id, subscriptionId, generation, encrypt(JSON.stringify(item)), now, now);
+                const id = "wa_" + createHash("sha256").update(JSON.stringify(["ladybird-self-pdf", ...profileEventParts(containerId), item.id])).digest("hex");
+                insert.run(id, subscriptionId, generation, encrypt(JSON.stringify(item)), now, now, containerId);
                 acknowledged.push(item.id);
             }
             if (acknowledged.length) {
                 await evaluate(tabId, `globalThis[${key}]?.acknowledge(${JSON.stringify(acknowledged)}); ` + result("true"));
             }
-            const row = next.get(subscriptionId, generation, Date.now());
+            const row = next.get(subscriptionId, generation, containerId, Date.now());
             if (!row) return;
             const job = JSON.parse(decrypt(row.payload));
             if (job.timestamp < since || now - row.created >= retryWindowMs) {
@@ -107,6 +111,7 @@ export function createSelfPdfForwarder({
                 if (pdf) {
                     code = await sendPdf(pdf, {
                         id: row.id,
+                        containerId,
                         owner: config.owner,
                         subscriptionId,
                         generation,

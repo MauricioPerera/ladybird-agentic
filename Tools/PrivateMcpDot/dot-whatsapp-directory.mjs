@@ -11,30 +11,38 @@ const cleanName = (name, kind) =>
               .slice(0, 140)
         : "") || (kind === "group" ? "Grupo sin nombre" : "Chat sin nombre");
 
-export function createChatDirectory(db, key, owner, findSharedFiles, readSharedPdf, archive, readMessages) {
+export function createChatDirectory(db, key, owner, findSharedFiles, readSharedPdf, archive, readMessages, containerId = "personal") {
     db.exec(
-        "CREATE TABLE IF NOT EXISTS chat_subscriptions (id TEXT PRIMARY KEY, remote TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, since INTEGER NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS chat_subscriptions (id TEXT PRIMARY KEY, remote TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, since INTEGER NOT NULL, profile TEXT NOT NULL DEFAULT 'personal')"
     );
     db.exec("CREATE TABLE IF NOT EXISTS new_directory_chats (remote TEXT PRIMARY KEY, discovered INTEGER NOT NULL)");
-    const all = db.prepare("SELECT id, remote, name, kind, since FROM chat_subscriptions ORDER BY since, id");
-    const find = db.prepare("SELECT id, remote, name, kind, since FROM chat_subscriptions WHERE id=?");
+    if (!db.prepare("PRAGMA table_info(chat_subscriptions)").all().some(column => column.name === "profile")) {
+        db.exec("ALTER TABLE chat_subscriptions ADD COLUMN profile TEXT NOT NULL DEFAULT 'personal'");
+    }
+    const all = db.prepare("SELECT id, remote, name, kind, since FROM chat_subscriptions WHERE profile=? ORDER BY since, id");
+    const find = db.prepare("SELECT id, remote, name, kind, since FROM chat_subscriptions WHERE profile=? AND id=?");
     const save = db.prepare(
-        "INSERT OR IGNORE INTO chat_subscriptions(id, remote, name, kind, since) VALUES (?, ?, ?, ?, ?)"
+        "INSERT OR IGNORE INTO chat_subscriptions(id, remote, name, kind, since, profile) VALUES (?, ?, ?, ?, ?, ?)"
     );
-    const remove = db.prepare("DELETE FROM chat_subscriptions WHERE id=?");
+    const remove = db.prepare("DELETE FROM chat_subscriptions WHERE profile=? AND id=?");
     const purgePending = db.prepare("UPDATE events SET payload=NULL WHERE watch_id=? AND payload IS NOT NULL");
     const newChat = db.prepare("INSERT OR IGNORE INTO new_directory_chats(remote, discovered) VALUES (?, ?)");
     const foundNew = db.prepare("SELECT discovered FROM new_directory_chats WHERE remote=?");
-    const selectionKey = createHmac("sha256", key).update("ladybird-whatsapp-directory-v1").digest();
+    // Keep the old Personal IDs so that existing subscriptions carry over.
+    const legacyKey = createHmac("sha256", key).update("ladybird-whatsapp-directory-v1").digest();
+    const selectionKey = containerId === "personal" ? legacyKey : createHmac("sha256", legacyKey).update(containerId).digest();
     const idFor = id => "chat_" + createHmac("sha256", selectionKey).update(id).digest("hex").slice(0, 36);
+    const directoryKey = remote => containerId === "personal" ? remote : idFor(remote);
     let snapshot = null;
     let version = 0;
     let appliedVersion = -1;
     function publicEntry(chat, subscribed) {
         const discovered =
-            foundNew.get(chat.remote)?.discovered ?? (chat.alias ? foundNew.get(chat.alias)?.discovered : null);
+            foundNew.get(directoryKey(chat.remote))?.discovered ??
+            (chat.alias ? foundNew.get(directoryKey(chat.alias))?.discovered : null);
         return {
             id: chat.id,
+            containerId,
             name: chat.name,
             type: chat.kind,
             subscribed,
@@ -53,6 +61,7 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
             fresh.set(id, {
                 id,
                 remote: row.remote,
+                containerId,
                 kind,
                 name: cleanName(row.name, kind),
                 alias:
@@ -69,12 +78,13 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
     }
 
     function manage(request) {
-        if (request.owner !== owner) return { error: "No autorizado para este perfil." };
+        if (request.owner !== owner || (request.containerId ?? "personal") !== containerId)
+            return { error: "No autorizado para este perfil." };
         if (request.action === "unsubscribe") {
-            if (!find.get(request.chatId)) return { subscribed: false };
+            if (!find.get(containerId, request.chatId)) return { subscribed: false };
             db.exec("BEGIN IMMEDIATE");
             try {
-                remove.run(request.chatId);
+                remove.run(containerId, request.chatId);
                 purgePending.run(request.chatId);
                 db.exec("COMMIT");
             } catch (error) {
@@ -132,11 +142,11 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
         if (request.action === "subscribe") {
             const chat = snapshot.get(request.chatId);
             if (!chat) return { error: "Ese chat ya no está disponible en el listado actual." };
-            if (save.run(chat.id, chat.remote, chat.name, chat.kind, Date.now()).changes) version += 1;
+            if (save.run(chat.id, chat.remote, chat.name, chat.kind, Date.now(), containerId).changes) version += 1;
             return { subscription: publicEntry(chat, true), delivery: "new_activity_without_content" };
         }
         if (request.action !== "list") return { error: "Operación desconocida." };
-        const selected = new Set(all.all().map(row => row.id));
+        const selected = new Set(all.all(containerId).map(row => row.id));
         const search = typeof request.search === "string" ? request.search.trim().toLocaleLowerCase() : "";
         const kind = ["direct", "group"].includes(request.kind) ? request.kind : null;
         const offset = Number.isSafeInteger(request.offset) ? Math.max(0, request.offset) : 0;
@@ -152,12 +162,54 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
             .filter(chat => !request.state || chat.state === request.state)
             .sort((a, b) => a.name.localeCompare(b.name, "es") || a.id.localeCompare(b.id));
         return {
+            containerId,
             chats: rows.slice(offset, offset + limit),
             total: rows.length,
             nextOffset: offset + limit < rows.length ? offset + limit : null,
         };
     }
 
+
+    return {
+        update,
+        invalidate() {
+            snapshot = null;
+        },
+        async request(input) {
+            const response = await manage(input);
+            if (input.action === "subscribe" && response.subscription) {
+                const target = version;
+                const expires = Date.now() + 5000;
+                while (target > appliedVersion && Date.now() < expires) await sleep(100);
+                response.listening = target <= appliedVersion;
+            }
+            return response;
+        },
+        get ready() {
+            return snapshot !== null;
+        },
+        get version() {
+            return version;
+        },
+        applied: version => {
+            appliedVersion = version;
+        },
+        markNew(remote, timestamp) {
+            if (typeof remote === "string" && chatKind(remote) && Number.isSafeInteger(timestamp))
+                newChat.run(directoryKey(remote), timestamp);
+        },
+        active: id => find.get(containerId, id),
+        watches: () =>
+            all.all(containerId).map(row => ({
+                id: row.id,
+                remote: row.remote,
+                alias: snapshot?.get(row.id)?.alias ?? null,
+                since: row.since,
+            })),
+    };
+}
+
+export function createChatDirectoryServer(profiles, owner) {
     const server = createServer(socket => {
         let request = "";
         socket.setEncoding("utf8");
@@ -178,12 +230,18 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
                 if (input.action === "read_pdf") socket.setTimeout(175_000);
                 if (input.action === "archive_save") socket.setTimeout(405_000);
                 if (input.action === "archive_read") socket.setTimeout(310_000);
-                response = await manage(input);
-                if (input.action === "subscribe" && response.subscription) {
-                    const target = version;
-                    const expires = Date.now() + 5000;
-                    while (target > appliedVersion && Date.now() < expires) await sleep(100);
-                    response.listening = target <= appliedVersion;
+                if (input.owner !== owner) {
+                    response = { error: "No autorizado para este perfil." };
+                } else if (input.action === "profiles") {
+                    response = { profiles: [...profiles].map(([containerId, directory]) => ({
+                        containerId, ready: directory.ready,
+                    })) };
+                } else {
+                    const containerId = input.containerId ?? (profiles.size === 1 && profiles.has("personal") ? "personal" : null);
+                    const directory = profiles.get(containerId);
+                    response = directory
+                        ? await directory.request({ ...input, containerId })
+                        : { error: "Selecciona un perfil de list_whatsapp_profiles." };
                 }
             } catch {
                 response = { error: "No se pudo completar la consulta local." };
@@ -193,33 +251,10 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
     });
 
     return {
-        update,
-        get ready() {
-            return snapshot !== null;
-        },
-        get version() {
-            return version;
-        },
-        applied: version => {
-            appliedVersion = version;
-        },
-        markNew(remote, timestamp) {
-            if (typeof remote === "string" && chatKind(remote) && Number.isSafeInteger(timestamp))
-                newChat.run(remote, timestamp);
-        },
-        active: id => find.get(id),
-        watches: () =>
-            all.all().map(row => ({
-                id: row.id,
-                remote: row.remote,
-                alias: snapshot?.get(row.id)?.alias ?? null,
-                since: row.since,
-            })),
-        start: () =>
-            new Promise((resolve, reject) => {
-                server.once("error", reject);
-                server.listen({ fd: 3 }, resolve);
-            }),
+        start: () => new Promise((resolve, reject) => {
+            server.once("error", reject);
+            server.listen({ fd: 3 }, resolve);
+        }),
         close: () => new Promise(resolve => server.close(resolve)),
     };
 }
