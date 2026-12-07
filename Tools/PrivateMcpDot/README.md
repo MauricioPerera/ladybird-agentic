@@ -2,6 +2,8 @@
 
 Esta referencia despliega el navegador, el gateway privado y un conector HTTPS para un solo operador. Ladybird conserva las sesiones de WhatsApp Web en la VPS. Dot usa OAuth para llamar herramientas y recibe eventos firmados sin depender de una PC encendida.
 
+Para encargar la instalación a Codex u otro agente, copia el [prompt de despliegue para VPS](DEPLOY-VPS.prompt.md) y completa el servidor, el dominio y las funciones que quieras habilitar.
+
 ## Permisos y flujos
 
 | Operación                | Comportamiento                                                                                                                                                                                                                                            |
