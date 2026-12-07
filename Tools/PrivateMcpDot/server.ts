@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { registerNativeTools } from "./dot-native-tools.mjs";
 import { createPdfEvents } from "./dot-pdf-event.ts";
 import { whatsappProfiles } from "./dot-whatsapp-profiles.mjs";
 import { DatabaseSync } from "node:sqlite";
@@ -53,10 +54,12 @@ export function createConnector(
         })
     );
 
-    app.post("/mcp", express.json({ limit: "64kb" }), async (req, res) => {
+    app.post("/mcp", express.json({ limit: "4mb" }), async (req, res) => {
         const mcp = new McpServer({ name: "ladybird-private-mcp", version: "0.1.0" });
-        registerMcpEvents(mcp, db, owner, delivery);
-        registerLadybirdChatTools(mcp, owner);
+        registerNativeTools(mcp, owner, () => {
+            registerMcpEvents(mcp, db, owner, delivery);
+            registerLadybirdChatTools(mcp, owner);
+        });
         const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
         res.once("close", () => {
             void mcp.close();

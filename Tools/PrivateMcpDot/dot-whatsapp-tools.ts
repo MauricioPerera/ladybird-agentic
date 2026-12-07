@@ -54,6 +54,40 @@ export function registerLadybirdChatTools(mcp: McpServer, accountIdFromAuth: (au
         .describe("ID de list_whatsapp_profiles. Es obligatorio cuando hay varios perfiles habilitados.");
 
     mcp.registerTool(
+        "list_containers",
+        {
+            description: "Lista los perfiles de Ladybird autorizados para esta conexión. Usa el ID exacto al elegir un perfil.",
+            inputSchema: {},
+            annotations: { readOnlyHint: true, openWorldHint: false },
+        },
+        async (_args, ctx) => call(ctx.authInfo, { action: "list_containers" })
+    );
+
+    mcp.registerTool(
+        "list_tabs",
+        {
+            description: "Lista las pestañas de Ladybird que el agente puede usar en un perfil. Devuelve su página, identificador y estado.",
+            inputSchema: { containerId: z.string().regex(profilePattern) },
+            annotations: { readOnlyHint: true, openWorldHint: false },
+        },
+        async (args, ctx) => call(ctx.authInfo, { ...args, action: "list_tabs" })
+    );
+
+    mcp.registerTool(
+        "open_tab",
+        {
+            description: "Abre o reutiliza una pestaña en Ladybird para una URL habilitada en el perfil. El navegador aplica los permisos de la página.",
+            inputSchema: {
+                containerId: z.string().regex(profilePattern),
+                url: z.url({ protocol: /^https$/ }).max(2048),
+                activate: z.boolean().optional(),
+            },
+            annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+        },
+        async (args, ctx) => call(ctx.authInfo, { ...args, action: "open_tab" })
+    );
+
+    mcp.registerTool(
         "list_whatsapp_profiles",
         {
             description: "Lista los perfiles de WhatsApp autorizados en el conector y si sus catálogos están disponibles.",

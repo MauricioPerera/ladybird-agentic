@@ -49,7 +49,11 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
     const archive = t.mock.fn(request => ({ selected: request.containerId }));
     const directory = createChatDirectory(db, key, "owner", null, null, archive, read);
     const otherProfile = createChatDirectory(db, key, "owner", null, null, archive, read, "work");
-    const server = createChatDirectoryServer(new Map([["personal", directory], ["work", otherProfile]]), "owner");
+    const nativeCall = t.mock.fn((method, args) => {
+        if (method === "list_containers") return { containers: [{ id: "personal" }, { id: "work" }, { id: "other" }] };
+        return { method, args };
+    });
+    const server = createChatDirectoryServer(new Map([["personal", directory], ["work", otherProfile]]), "owner", nativeCall);
     const listen = Server.prototype.listen;
     t.mock.method(Server.prototype, "listen", function (options, callback) {
         return listen.call(this, options.fd === 3 ? { path: socketPath } : options, callback);
@@ -79,6 +83,18 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
     assert.ok((await ask("profiles", { owner: "other" })).error);
     assert.ok((await ask("list", { containerId: "missing" })).error);
     assert.ok((await ask("list", { containerId: undefined })).error);
+    assert.deepEqual(await ask("list_containers"), { containers: [{ id: "personal" }, { id: "work" }] });
+    const url = "https://example.test/";
+    assert.ok((await ask("list_tabs", { owner: "other" })).error);
+    assert.ok((await ask("open_tab", { containerId: "other", url })).error);
+    assert.ok((await ask("eval_js", { containerId: "work", script: "ignored" })).error);
+    assert.equal(nativeCall.mock.callCount(), 1);
+    assert.deepEqual(await ask("list_tabs", { containerId: "work" }), {
+        method: "list_tabs", args: { container_id: "work" },
+    });
+    assert.deepEqual(await ask("open_tab", { url, activate: false }), {
+        method: "open_tab", args: { container_id: "personal", url, activate: false },
+    });
     const {
         chats: [chat],
     } = await ask("list");

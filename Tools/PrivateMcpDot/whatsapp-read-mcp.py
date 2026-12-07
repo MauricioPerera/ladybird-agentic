@@ -1969,7 +1969,11 @@ class Gateway:
                 if container_id not in ids:
                     raise ToolError("El perfil solicitado no está disponible por el MCP privado.")
                 browser.container_id = container_id
-                if container_id == DEFAULT_CONTAINER and not browser.primed and method not in SKILL_TOOLS:
+                if (
+                    container_id == DEFAULT_CONTAINER
+                    and not browser.primed
+                    and method not in SKILL_TOOLS | {"list_tabs", "get_active_tab", "open_tab"}
+                ):
                     browser.prime()
                 return self.dispatch(browser, method, args)
             finally:

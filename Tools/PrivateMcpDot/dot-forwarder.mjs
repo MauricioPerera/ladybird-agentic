@@ -209,7 +209,7 @@ const headers = {
     "MCP-Protocol-Version": "2025-03-26",
 };
 let nextId = 0;
-async function rpc(method, params, notification = false) {
+async function rpc(method, params, notification = false, native = false) {
     const token = readFileSync("/run/ladybird-private-mcp/token", "ascii").trim();
     headers.Authorization = "Bearer " + token;
     const call = { jsonrpc: "2.0", method, params };
@@ -218,7 +218,7 @@ async function rpc(method, params, notification = false) {
         method: "POST",
         headers,
         body: JSON.stringify(call),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(native ? 130_000 : 10000),
     });
     if (!res.ok) throw new Error("El MCP nativo rechazó la operación.");
     const session = res.headers.get("Mcp-Session-Id");
@@ -232,6 +232,7 @@ async function rpc(method, params, notification = false) {
               ?.slice(6)
         : text;
     const parsed = JSON.parse(json);
+    if (native) return parsed;
     if (parsed.error || parsed.result?.isError) throw new Error("El MCP nativo rechazó la consulta.");
     return parsed.result;
 }
@@ -539,7 +540,9 @@ async function configureWatches({ tabId, directory, selfPdfNotBefore }) {
 const socketEnabled = process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === "1";
 const directoryServer = createChatDirectoryServer(
     new Map([...profiles].map(([id, profile]) => [id, profile.directory])),
-    config.owner
+    config.owner,
+    (method, args) => callPrivateGateway(method, args, 6500),
+    (method, params) => rpc(method, params, false, true)
 );
 if (socketEnabled) await directoryServer.start();
 const target = eventSubscription;

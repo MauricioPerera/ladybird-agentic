@@ -19,6 +19,14 @@ El MCP nativo y el gateway escuchan en loopback. El gateway verifica la pertenen
 
 OAuth conserva los hashes de tokens en SQLite. Los tokens de acceso duran una hora y los de renovación duran 24 horas desde su emisión. El reinicio del conector conserva autorizaciones vigentes. El segundo factor se aplica a la lectura de PDFs y a las operaciones de contenido del archivo privado en cada perfil.
 
+## Herramientas nativas de Ladybird desde Dot
+
+El conector publica el catálogo que devuelve el navegador por `tools/list` y transmite las llamadas `tools/call` con los esquemas y argumentos originales. Las herramientas nativas tienen prioridad cuando comparten nombre con un adaptador. Los resultados conservan imágenes, errores y avisos de seguridad del navegador.
+
+La conexión usa OAuth y un socket Unix privado entre el conector y el reenviador. El token del MCP nativo permanece en la VPS. Ladybird aplica los permisos de contenedor y pestaña, los orígenes autorizados, los límites y las opciones de arranque originales. La presencia de una herramienta en el catálogo permite solicitarla y el navegador resuelve su autorización.
+
+Usa `list_containers`, `list_tabs` y `open_tab` con sus argumentos nativos, incluidos `container_id` y `tab_id` según su esquema. Tras actualizar el conector, usa **Refresh tools** en la conexión de ChatGPT para que Dot obtenga el catálogo. Los adaptadores de WhatsApp y los eventos continúan disponibles junto a las herramientas nativas.
+
 ## Lectura de mensajes recientes en Dot
 
 La herramienta opcional `read_whatsapp_messages` usa la sesión de WhatsApp Web del perfil solicitado. Ante un pedido explícito, Dot selecciona el perfil con `list_whatsapp_profiles`, busca el chat con `list_whatsapp_chats` y llama al lector con el mismo `containerId` y su `chatId`. El gateway comprueba el identificador real de la conversación antes y después de la lectura. Si el nombre es ambiguo, la consulta se detiene.

@@ -209,7 +209,7 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
     };
 }
 
-export function createChatDirectoryServer(profiles, owner) {
+export function createChatDirectoryServer(profiles, owner, callBrowser, callNative) {
     const server = createServer(socket => {
         let request = "";
         socket.setEncoding("utf8");
@@ -218,7 +218,7 @@ export function createChatDirectoryServer(profiles, owner) {
         socket.on("timeout", () => socket.destroy());
         socket.on("data", async part => {
             request += part;
-            if (Buffer.byteLength(request) > 8192) return socket.destroy();
+            if (Buffer.byteLength(request) > 4 * 1024 * 1024) return socket.destroy();
             const end = request.indexOf("\n");
             if (end < 0) return;
             socket.pause();
@@ -232,6 +232,19 @@ export function createChatDirectoryServer(profiles, owner) {
                 if (input.action === "archive_read") socket.setTimeout(310_000);
                 if (input.owner !== owner) {
                     response = { error: "No autorizado para este perfil." };
+                } else if (input.action === "native_mcp") {
+                    socket.setTimeout(132_000);
+                    if (!["tools/list", "tools/call"].includes(input.method) ||
+                        !input.params || typeof input.params !== "object" || Array.isArray(input.params)) {
+                        response = { error: { code: -32602, message: "Solicitud nativa inválida." } };
+                    } else {
+                        response = await callNative(input.method, input.params);
+                    }
+                } else if (input.action === "list_containers") {
+                    const result = await callBrowser("list_containers", {});
+                    response = result.error ? result : {
+                        containers: result.containers.filter(profile => profiles.has(profile.id)),
+                    };
                 } else if (input.action === "profiles") {
                     response = { profiles: [...profiles].map(([containerId, directory]) => ({
                         containerId, ready: directory.ready,
@@ -239,9 +252,18 @@ export function createChatDirectoryServer(profiles, owner) {
                 } else {
                     const containerId = input.containerId ?? (profiles.size === 1 && profiles.has("personal") ? "personal" : null);
                     const directory = profiles.get(containerId);
-                    response = directory
-                        ? await directory.request({ ...input, containerId })
-                        : { error: "Selecciona un perfil de list_whatsapp_profiles." };
+                    if (!directory) {
+                        response = { error: "Selecciona un perfil autorizado con list_containers." };
+                    } else if (input.action === "list_tabs" || input.action === "open_tab") {
+                        const args = { container_id: containerId };
+                        if (input.action === "open_tab") {
+                            args.url = input.url;
+                            args.activate = input.activate;
+                        }
+                        response = await callBrowser(input.action, args);
+                    } else {
+                        response = await directory.request({ ...input, containerId });
+                    }
                 }
             } catch {
                 response = { error: "No se pudo completar la consulta local." };
