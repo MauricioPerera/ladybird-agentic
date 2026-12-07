@@ -2,8 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [master, 'release/*']
+    branches: [main, master, 'release/*']
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || format('{0}-{1}', github.ref, github.run_number) }}
@@ -114,3 +115,45 @@ jobs:
     with:
       runner_labels: '["blacksmith-12vcpu-macos-26"]'
       artifact_name: ladybird-app-bundle-macOS-arm64-Sanitizer
+
+  Fork-Linux:
+    if: github.repository != 'LadybirdBrowser/ladybird'
+    name: Fork Linux Release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-and-test.yml
+    with:
+      toolchain: 'Clang'
+      os_name: 'Linux'
+      runner_labels: '["ubuntu-24.04"]'
+      arch: 'x86_64'
+      build_preset: 'Release'
+      clang_plugins: false
+      parallel_jobs: 2
+      container: '{"image":"ghcr.io/ladybirdbrowser/ladybird-ci:2026.11.21","options":"--ulimit core=1"}'
+
+  Private-MCP:
+    if: github.repository != 'LadybirdBrowser/ladybird'
+    name: Private MCP integration
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: Tools/PrivateMcpDot/package-lock.json
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install connector dependencies
+        run: npm --prefix Tools/PrivateMcpDot ci --ignore-scripts
+      - name: Node integration tests
+        run: npm --prefix Tools/PrivateMcpDot test
+      - name: Python integration tests
+        working-directory: Tools/PrivateMcpDot
+        run: python3 -B -m unittest discover -s test -p 'test_*.py'

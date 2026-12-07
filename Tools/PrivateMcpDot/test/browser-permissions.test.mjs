@@ -72,6 +72,10 @@ test("HTTP permission changes need same-origin A2F, never caller-supplied scope 
         headers: { "X-Forwarded-Proto": "https", "Content-Type": "application/x-www-form-urlencoded", Origin: origin },
         body: new URLSearchParams(body) });
     try {
+        const form = await fetch(url + path, { headers: { "X-Forwarded-Proto": "https" } });
+        assert.equal(form.headers.get("referrer-policy"), "same-origin");
+        assert.equal((await post({ mode: "full", otp: "654321" }, "null")).status, 403);
+        assert.equal(verifications, 0);
         assert.equal((await post({ mode: "full", otp: "654321" }, "https://evil.example")).status, 403);
         assert.equal(verifications, 0);
         assert.equal((await post({ mode: "full", otp: "654321", containerId: "personal" })).status, 400);

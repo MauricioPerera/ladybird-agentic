@@ -22,6 +22,10 @@ on:
         required: false
         type: boolean
         default: false
+      parallel_jobs:
+        required: false
+        type: number
+        default: 0
       container:
         required: false
         type: string
@@ -35,7 +39,17 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runner_labels) }}
     container: ${{ fromJSON(inputs.container) }}
 
+    timeout-minutes: 355
     steps:
+      - name: Limit resource usage on shared runners
+        if: inputs.parallel_jobs > 0
+        shell: bash
+        env:
+          BUILD_JOBS: ${{ inputs.parallel_jobs }}
+        run: |
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=$BUILD_JOBS" >> "$GITHUB_ENV"
+          echo "CTEST_PARALLEL_LEVEL=$BUILD_JOBS" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=2G" >> "$GITHUB_ENV"
       # Pull requests can trail behind `master` and can cause breakage if merging before running the CI checks on an updated branch.
       # Luckily, GitHub creates and maintains a merge branch that is updated whenever the target or source branch is modified. By
       # checking this branch out, we gain a stabler `master` at the cost of reproducibility.

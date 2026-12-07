@@ -38,7 +38,10 @@ export function browserPermissionsRouter(origin: string, store: Store, verify: (
             "<fieldset><legend>Administración del navegador</legend>" +
             checkbox("administration", "Delegar administración global de contenedores, Flows, skills y extensiones, dentro de los controles nativos del navegador") + "</fieldset>" +
             '<label>Código de Google Authenticator <input name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="12" required></label><button type="submit">Guardar permisos</button></form>' : "";
-        return res.status(status).set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        // A native form POST needs its same-origin Origin header for CSRF
+        // validation. no-referrer turns that Origin into "null" in browsers.
+        // same-origin keeps the private URL out of cross-origin requests.
+        return res.status(status).set({ "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
             "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow, noarchive",
             "Content-Security-Policy": `default-src 'none'; style-src 'sha256-${hash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'` })
             .type("html").send('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
