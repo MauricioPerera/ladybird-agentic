@@ -1,5 +1,6 @@
 function observeSelfPdfs(Msg, own, notBefore) {
-    const key = Symbol.for("ladybird.whatsapp.self-pdfs.v1");
+    const key = Symbol.for("ladybird.whatsapp.self-pdfs.v2");
+    globalThis[Symbol.for("ladybird.whatsapp.self-pdfs.v1")]?.stop();
     const existing = globalThis[key];
     const identity = JSON.stringify([...own].sort());
     if (existing?.identity === identity && existing.notBefore === notBefore) return existing;
@@ -7,7 +8,9 @@ function observeSelfPdfs(Msg, own, notBefore) {
     if (!Msg?.on || !Msg?.off || !own.size) return null;
 
     const serialize = id =>
-        typeof id === "string" ? id : (id?._serialized ?? (id?.user && id?.server ? id.user + "@" + id.server : null));
+        typeof id === "string" ? id :
+            (id?._serialized ?? (typeof id?.$1 === "string" ? id.$1 : null) ??
+            (id?.user && id?.server ? id.user + "@" + id.server : null));
     const pending = new Map();
     const prepared = new Map();
     const seen = new Set();

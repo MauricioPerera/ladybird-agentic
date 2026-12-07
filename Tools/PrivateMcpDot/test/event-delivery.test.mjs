@@ -86,7 +86,7 @@ test("a new self PDF is readable at the configured origin in its first and only 
     const links = createPdfEvents(origin, join(work, "spool"), key, delivery);
     const self = "123456@lid";
     const makePdf = (name, remote = self, timestamp = now) => ({
-        id: { _serialized: remote + "/" + name, remote, fromMe: true },
+        id: { $1: remote + "/" + name, remote, fromMe: true },
         ack: 1,
         t: timestamp,
         type: "document",
@@ -105,7 +105,7 @@ test("a new self PDF is readable at the configured origin in its first and only 
     ];
     const msg = Object.assign(new EventEmitter(), {
         getModelsArray: () => messages,
-        get: id => messages.find(message => message.id._serialized === id),
+        get: id => messages.find(message => message.id.$1 === id),
     });
     const browser = {
         location: { origin: "https://web.whatsapp.com" },

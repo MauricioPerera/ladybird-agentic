@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { deliverSelfPdf } from "./dot-event-delivery.mjs";
 
-const key = "Symbol.for('ladybird.whatsapp.self-pdfs.v1')";
+const key = "Symbol.for('ladybird.whatsapp.self-pdfs.v2')";
 const source = readFileSync(new URL("./whatsapp-self-pdfs.js", import.meta.url), "utf8");
 const maxBytes = 32 * 1024 * 1024;
 const blockSize = 128 * 1024;
@@ -61,7 +61,8 @@ export function createSelfPdfForwarder({
                 if (location.origin !== "https://web.whatsapp.com") return null;
                 const { Msg } = window.require("WAWebCollections");
                 const me = window.require("WAWebUserPrefsMeUser");
-                const serialize = id => typeof id === "string" ? id : id?._serialized;
+                const serialize = id => typeof id === "string" ? id :
+                    (id?._serialized ?? (typeof id?.$1 === "string" ? id.$1 : null));
                 const own = new Set([me.getMaybeMePnUser?.(), me.getMaybeMeLidUser?.(), me.getMaybeMeUser?.()]
                     .map(serialize).filter(Boolean));
                 const observer = (${source})(Msg, own, ${since});
