@@ -157,3 +157,9 @@ jobs:
       - name: Python integration tests
         working-directory: Tools/PrivateMcpDot
         run: python3 -B -m unittest discover -s test -p 'test_*.py'
+      - name: Install isolated sidecar dependencies
+        run: npm --prefix Tools/UnkernelSandboxMCP ci --ignore-scripts
+      - name: Sidecar isolation tests
+        run: npm --prefix Tools/UnkernelSandboxMCP test
+      - name: Packaging and checksum regression tests
+        run: python3 -B -m unittest Meta.test_ladybird_app_packaging Meta.test_publish_linux_release
