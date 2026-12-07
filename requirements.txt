@@ -1,5 +1,6 @@
 actionlint-py==1.7.12.24
 cryptography==46.0.7
+pillow==13.0.0
 pyright==1.1.411
 PyYAML==6.0.3
 requests==2.32.5

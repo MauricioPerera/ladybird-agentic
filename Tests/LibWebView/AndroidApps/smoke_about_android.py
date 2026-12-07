@@ -7,11 +7,12 @@ import base64
 import hashlib
 import http.client
 import json
-from pathlib import Path
 import socket
 import subprocess
 import tempfile
 import time
+
+from pathlib import Path
 from zipfile import ZipFile
 
 
@@ -33,8 +34,9 @@ def test_about_android(webdriver, apk, output, arithmetic=None, open_calc=None):
     def request(method, path, body=None):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
         try:
-            connection.request(method, path, json.dumps(body) if body is not None else None,
-                               {"Content-Type": "application/json"})
+            connection.request(
+                method, path, json.dumps(body) if body is not None else None, {"Content-Type": "application/json"}
+            )
             response = connection.getresponse()
             data = json.loads(response.read())
             if response.status != 200:
@@ -54,12 +56,22 @@ def test_about_android(webdriver, apk, output, arithmetic=None, open_calc=None):
             target.writestr("classes2.dex", source.read("classes.dex"))
         with (output / "webdriver.log").open("wb") as logs:
             process = subprocess.Popen(
-                [str(webdriver), "--headless", "--listen-address", "127.0.0.1",
-                 "--port", str(port), "--profile-path", str(temporary / "profile")],
-                stdout=logs, stderr=subprocess.STDOUT,
+                [
+                    str(webdriver),
+                    "--headless",
+                    "--listen-address",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--profile-path",
+                    str(temporary / "profile"),
+                ],
+                stdout=logs,
+                stderr=subprocess.STDOUT,
             )
             session = None
             try:
+
                 def running():
                     if process.poll() is not None:
                         raise RuntimeError("Ladybird WebDriver exited. See webdriver.log.")
@@ -70,9 +82,13 @@ def test_about_android(webdriver, apk, output, arithmetic=None, open_calc=None):
                         return False
 
                 wait_for(running, "WebDriver")
-                session_id = request("POST", "/session", {
-                    "capabilities": {"alwaysMatch": {"ladybird:headless": True}},
-                })["sessionId"]
+                session_id = request(
+                    "POST",
+                    "/session",
+                    {
+                        "capabilities": {"alwaysMatch": {"ladybird:headless": True}},
+                    },
+                )["sessionId"]
                 session = "/session/" + session_id
 
                 def command(method, path, body=None):
@@ -96,14 +112,17 @@ def test_about_android(webdriver, apk, output, arithmetic=None, open_calc=None):
                     (multidex, "APKs with multiple DEX files are unsupported."),
                 ):
                     attach(file)
-                    wait_for(lambda: evaluate("return document.querySelector('#status').hasAttribute('data-error');"),
-                             "the APK error")
+                    wait_for(
+                        lambda: evaluate("return document.querySelector('#status').hasAttribute('data-error');"),
+                        "the APK error",
+                    )
                     actual = evaluate("return document.querySelector('#status').textContent;")
                     assert actual == message, actual
                     assert evaluate("return document.querySelector('#activity').hidden;")
                     print(message, flush=True)
 
                 attach(apk)
+
                 def visible_button():
                     state = evaluate("""return {
                         message: document.querySelector('#status').textContent,
@@ -129,6 +148,7 @@ def test_about_android(webdriver, apk, output, arithmetic=None, open_calc=None):
 
                 if arithmetic is not None:
                     attach(arithmetic)
+
                     def layout_result(label):
                         state = evaluate("""return {
                             message: document.querySelector('#status').textContent,
@@ -146,7 +166,7 @@ def test_about_android(webdriver, apk, output, arithmetic=None, open_calc=None):
                     button = find("#activity .android-layout > button")
                     for label in ("21", "42"):
                         command("POST", "/element/" + button + "/click", {})
-                        wait_for(lambda: layout_result(label), "calculated result " + label)
+                        wait_for(lambda label=label: layout_result(label), "calculated result " + label)
                         assert evaluate("return document.activeElement === document.querySelector('#activity button');")
                         assert find("#activity .android-layout > button") == button
                     screenshot = base64.b64decode(command("GET", "/screenshot"))
@@ -159,13 +179,18 @@ def test_about_android(webdriver, apk, output, arithmetic=None, open_calc=None):
                     ):
                         stress_button = find("#activity .android-layout > " + selector)
                         command("POST", "/element/" + stress_button + "/click", {})
-                        wait_for(lambda: evaluate("return document.querySelector('#status').hasAttribute('data-error');"),
-                                 message)
+                        wait_for(
+                            lambda: evaluate("return document.querySelector('#status').hasAttribute('data-error');"),
+                            message,
+                        )
                         assert evaluate("return document.querySelector('#status').textContent;") == message
                         assert evaluate("return document.querySelector('#activity').hidden;")
                         attach(arithmetic)
                         wait_for(lambda: layout_result("Ready"), "the restarted arithmetic APK")
-                    print("Arithmetic APK showed 21 and 42, retained focus, and recovered after both DEX limits", flush=True)
+                    print(
+                        "Arithmetic APK showed 21 and 42, retained focus, and recovered after both DEX limits",
+                        flush=True,
+                    )
 
                 if open_calc is not None:
                     print("Opening the original OpenCalc 3.2.0 APK", flush=True)
@@ -190,12 +215,17 @@ def test_about_android(webdriver, apk, output, arithmetic=None, open_calc=None):
                         return None
 
                     for label, expected in (("6", "6"), ("\u00d7", "6\u00d7"), ("7", "6\u00d77"), ("=", "42")):
-                        index = wait_for(lambda: (index + 1) if (index := find_calc_key(label)) is not None else None,
-                                         "enabled OpenCalc key " + label)
+                        index = wait_for(
+                            lambda label=label: (index + 1) if (index := find_calc_key(label)) is not None else None,
+                            "enabled OpenCalc key " + label,
+                        )
                         keys = command("POST", "/elements", {"using": "css selector", "value": "#activity button"})
                         button = keys[index - 1]["element-6066-11e4-a52e-4f735466cecf"]
                         command("POST", "/element/" + button + "/click", {})
-                        wait_for(lambda: calculator()["display"] == expected, "OpenCalc display " + expected)
+                        wait_for(
+                            lambda expected=expected: calculator()["display"] == expected,
+                            "OpenCalc display " + expected,
+                        )
                         print("OpenCalc key " + label + " produced " + expected, flush=True)
                     evaluate("document.querySelector('#activity input').scrollIntoView({block: 'center'});")
                     screenshot = base64.b64decode(command("GET", "/screenshot"))
@@ -225,7 +255,10 @@ def main():
     if args.open_calc is not None:
         with args.open_calc.open("rb") as apk:
             expected = "2642613868a8a80f0ce963a4863bc153e7281b97b3bbdf36ca92a99dded7134a"
-            if hashlib.file_digest(apk, "sha256").hexdigest() != expected:
+            hasher = hashlib.sha256()
+            for chunk in iter(lambda: apk.read(1024 * 1024), b""):
+                hasher.update(chunk)
+            if hasher.hexdigest() != expected:
                 parser.error("--open-calc requires the original F-Droid OpenCalc 3.2.0 APK")
     args.output.mkdir(parents=True, exist_ok=True)
     test_about_android(args.webdriver, args.apk, args.output, args.arithmetic, args.open_calc)

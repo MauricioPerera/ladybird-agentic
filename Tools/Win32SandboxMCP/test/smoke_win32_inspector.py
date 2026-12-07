@@ -9,7 +9,6 @@ import base64
 import hashlib
 import json
 import os
-from pathlib import Path
 import queue
 import re
 import shutil
@@ -21,6 +20,7 @@ import time
 import urllib.error
 import urllib.request
 
+from pathlib import Path
 
 MARKER = "LADYBIRD_WIN32_E2E=42"
 TITLE = "Win32 fixture returned 42"
@@ -125,8 +125,13 @@ class SidecarMCP:
         if session := browser.headers.get("Mcp-Session-Id"):
             env["LADYBIRD_MCP_SESSION_ID"] = session
         self.process = subprocess.Popen(
-            ["node", str(script)], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=log, text=True, encoding="utf-8",
+            ["node", str(script)],
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=log,
+            text=True,
+            encoding="utf-8",
         )
         self.replies = queue.Queue()
         threading.Thread(target=self.collect, daemon=True).start()
@@ -134,6 +139,8 @@ class SidecarMCP:
 
     def collect(self):
         try:
+            if self.process.stdout is None:
+                raise RuntimeError("Sidecar stdout is not piped")
             for reply in self.process.stdout:
                 self.replies.put(json.loads(reply))
         except (UnicodeError, ValueError) as error:
@@ -143,6 +150,8 @@ class SidecarMCP:
 
     def rpc(self, method, params):
         self.serial += 1
+        if self.process.stdin is None:
+            raise RuntimeError("Sidecar stdin is not piped")
         self.process.stdin.write(json.dumps(rpc_reply(self.serial, method, params)) + "\n")
         self.process.stdin.flush()
         response = self.replies.get(timeout=75)
@@ -205,13 +214,24 @@ def run(args):
         browser_log_path = scratch / "ladybird.log"
         with browser_log_path.open("wb") as browser_log, (args.output / "sidecar.log").open("wb") as sidecar_log:
             browser = subprocess.Popen(
-                [str(args.ladybird), "--headless=manual", "--profile-path", str(scratch / "profile"),
-                 "--app-manifest", str(app / "ladybird-app.json"), f"--mcp={port}", f"--mcp-token={token}",
-                 "--mcp-auto-approve", "--mcp-allow-eval-js"],
-                stdout=browser_log, stderr=subprocess.STDOUT,
+                [
+                    str(args.ladybird),
+                    "--headless=manual",
+                    "--profile-path",
+                    str(scratch / "profile"),
+                    "--app-manifest",
+                    str(app / "ladybird-app.json"),
+                    f"--mcp={port}",
+                    f"--mcp-token={token}",
+                    "--mcp-auto-approve",
+                    "--mcp-allow-eval-js",
+                ],
+                stdout=browser_log,
+                stderr=subprocess.STDOUT,
             )
             sidecar = None
             try:
+
                 def ready():
                     require(browser.poll() is None, "Ladybird exited. See ladybird.log")
                     try:
@@ -222,7 +242,11 @@ def run(args):
 
                 wait_for(ready, "Ladybird MCP port")
                 mcp.rpc("initialize", init)
-                mcp.post("/mcp", b'{"jsonrpc":"2.0","method":"notifications/initialized"}', {"Content-Type": "application/json"})
+                mcp.post(
+                    "/mcp",
+                    b'{"jsonrpc":"2.0","method":"notifications/initialized"}',
+                    {"Content-Type": "application/json"},
+                )
                 print("Ladybird App Mode is running", flush=True)
 
                 def active_tab():
@@ -231,93 +255,160 @@ def run(args):
                     return tab_info["tab_id"] if tab_info else (tab.get("tab") or {}).get("id")
 
                 tab_id = wait_for(active_tab, "the inspector's active tab")
+
                 def webmcp_ready():
                     tools = mcp.tool("list_page_tools", {"tab_id": tab_id})
                     return "record_win32_run" in json.dumps(tools) and not tools.get("isError")
+
                 wait_for(webmcp_ready, "Win32 Inspector WebMCP tools")
                 uploaded = mcp.ingest(args.fixture.name, fixture)
                 executable_id = uploaded["artifact_id"]
 
-                sidecar = SidecarMCP(args.repo / "Tools" / "Win32SandboxMCP" / "server.mjs", args.wine, mcp, sidecar_log)
+                sidecar = SidecarMCP(
+                    args.repo / "Tools" / "Win32SandboxMCP" / "server.mjs", args.wine, mcp, sidecar_log
+                )
                 sidecar.rpc("initialize", init)
                 status = sidecar.tool("win32_status")
-                require(status["ready"] and not status["network_enabled"], "The pinned Wine sidecar is unavailable or has networking enabled")
+                require(
+                    status["ready"] and not status["network_enabled"],
+                    "The pinned Wine sidecar is unavailable or has networking enabled",
+                )
                 mounted = sidecar.tool("win32_mount_ladybird_artifacts", artifact_ids=[executable_id])
                 matched = [item for item in mounted["mounted"] if item["id"] == executable_id]
-                require(len(matched) == 1 and matched[0]["sha256"] == fingerprints["fixture_sha256"],
-                        "The mounted PE does not match the host fixture")
+                require(
+                    len(matched) == 1 and matched[0]["sha256"] == fingerprints["fixture_sha256"],
+                    "The mounted PE does not match the host fixture",
+                )
                 print(f"Sidecar mounted {executable_id} and matched the PE SHA-256", flush=True)
 
                 note = "synthetic inspector fixture\n"
-                result = sidecar.tool("win32_run", exe=matched[0]["guest_path"].removeprefix("C:\\in\\"),
-                                      render_png="win32-guest.png", max_batches=8, timeout_ms=45_000,
-                                      files={"note.txt": note})
+                result = sidecar.tool(
+                    "win32_run",
+                    exe=matched[0]["guest_path"].removeprefix("C:\\in\\"),
+                    render_png="win32-guest.png",
+                    max_batches=8,
+                    timeout_ms=45_000,
+                    files={"note.txt": note},
+                )
                 (args.output / "guest-run.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-                require(result["exit_code"] == 0 and not result["timed_out"], f"Wine execution did not complete: {result['stderr']}")
-                lineage = {"run_id": result["sandbox_run_id"], "inputs": [
-                    {"artifact_id": executable_id, "sha256": fingerprints["fixture_sha256"]},
-                    {"inline_path": "C:\\in\\inline\\note.txt", "sha256": sha256(note.encode("utf-8"))},
-                ]}
-                result_files = [item["path"] for item in result["out_files"]
-                                if item["path"].replace("\\", "/").rsplit("/", 1)[-1] == "result.txt"]
+                require(
+                    result["exit_code"] == 0 and not result["timed_out"],
+                    f"Wine execution did not complete: {result['stderr']}",
+                )
+                lineage = {
+                    "run_id": result["sandbox_run_id"],
+                    "inputs": [
+                        {"artifact_id": executable_id, "sha256": fingerprints["fixture_sha256"]},
+                        {"inline_path": "C:\\in\\inline\\note.txt", "sha256": sha256(note.encode("utf-8"))},
+                    ],
+                }
+                result_files = [
+                    item["path"]
+                    for item in result["out_files"]
+                    if item["path"].replace("\\", "/").rsplit("/", 1)[-1] == "result.txt"
+                ]
                 require(len(result_files) == 1, "Wine did not export the guest result file")
                 output = sidecar.tool("win32_read_output", path=result_files[0], include_lineage=True)
                 require(output["content"].strip() == MARKER, "The PE failed to produce the expected guest output")
-                frame = sidecar.tool("win32_read_output", path="win32-guest.png", encoding="base64", include_lineage=True)
-                require(output["sandbox_lineage"] == frame["sandbox_lineage"] == lineage,
-                        "The guest result and the PNG must have the same run and input hashes")
+                frame = sidecar.tool(
+                    "win32_read_output", path="win32-guest.png", encoding="base64", include_lineage=True
+                )
+                require(
+                    output["sandbox_lineage"] == frame["sandbox_lineage"] == lineage,
+                    "The guest result and the PNG must have the same run and input hashes",
+                )
                 frame_bytes = base64.b64decode(frame["content"], validate=True)
                 require(frame_bytes.startswith(b"\x89PNG\r\n\x1a\n"), "The guest capture is not a PNG")
                 (args.output / "win32-guest.png").write_bytes(frame_bytes)
                 published = sidecar.tool("win32_publish_output", path="win32-guest.png", mime_type="image/png")
                 screenshot_id = published["artifact_id"]
-                require(published["sandbox_runtime"] == "berrry-wine" and published["sandbox_lineage"] == lineage,
-                        "Ladybird did not confirm the screenshot's runtime and provenance")
+                require(
+                    published["sandbox_runtime"] == "berrry-wine" and published["sandbox_lineage"] == lineage,
+                    "Ladybird did not confirm the screenshot's runtime and provenance",
+                )
                 fetched_frame, headers = mcp.read_artifact(screenshot_id)
                 fetched_lineage = json.loads(base64.b64decode(headers["X-Ladybird-Artifact-Lineage"], validate=True))
-                require(fetched_frame == frame_bytes and fetched_lineage == lineage and
-                        headers["X-Ladybird-Artifact-Runtime"] == "berrry-wine" and
-                        headers["X-Ladybird-Artifact-Sha256"] == sha256(frame_bytes),
-                        "The Artifact Bus download does not match the published PNG or its provenance")
-                (args.output / "published-artifact.json").write_text(json.dumps(published, indent=2) + "\n", encoding="utf-8")
+                require(
+                    fetched_frame == frame_bytes
+                    and fetched_lineage == lineage
+                    and headers["X-Ladybird-Artifact-Runtime"] == "berrry-wine"
+                    and headers["X-Ladybird-Artifact-Sha256"] == sha256(frame_bytes),
+                    "The Artifact Bus download does not match the published PNG or its provenance",
+                )
+                (args.output / "published-artifact.json").write_text(
+                    json.dumps(published, indent=2) + "\n", encoding="utf-8"
+                )
                 print(f"Real guest output matched {MARKER} and published {screenshot_id}", flush=True)
 
                 def webmcp(name, **arguments):
-                    return decoded_tool_result(mcp.tool("call_page_tool", {
-                        "tab_id": tab_id, "name": name, "arguments": arguments,
-                    }), name)
+                    return decoded_tool_result(
+                        mcp.tool(
+                            "call_page_tool",
+                            {
+                                "tab_id": tab_id,
+                                "name": name,
+                                "arguments": arguments,
+                            },
+                        ),
+                        name,
+                    )
 
-                saved = webmcp("record_win32_run", run_title=TITLE, pe_handle=f"$artifact_handle:{executable_id}",
-                               screenshot_handle=f"$artifact_handle:{screenshot_id}", stdout_log=output["content"],
-                               stderr_log=result["stderr"], exit_code=result["exit_code"], elapsed_ms=result["elapsed_ms"],
-                               out_files=result["out_files"])
+                saved = webmcp(
+                    "record_win32_run",
+                    run_title=TITLE,
+                    pe_handle=f"$artifact_handle:{executable_id}",
+                    screenshot_handle=f"$artifact_handle:{screenshot_id}",
+                    stdout_log=output["content"],
+                    stderr_log=result["stderr"],
+                    exit_code=result["exit_code"],
+                    elapsed_ms=result["elapsed_ms"],
+                    out_files=result["out_files"],
+                )
                 saved_record = find_object(saved, "run_id")
-                require(saved_record is not None and saved_record.get("saved_to_kv"), f"The inspector did not persist the run: {saved}")
+                require(
+                    saved_record is not None and saved_record.get("saved_to_kv"),
+                    f"The inspector did not persist the run: {saved}",
+                )
                 recorded = webmcp("list_triage_runs")
                 history = find_object(recorded, "runs")
+                if history is None or saved_record is None:
+                    raise RuntimeError("Inspector did not return the persisted run history")
                 found = [run for run in history["runs"] if run["run_id"] == saved_record["run_id"]]
-                require(len(found) == 1 and found[0]["pe_sha256"] == fingerprints["fixture_sha256"] and found[0]["exit_code"] == 0,
-                        "The inspector history does not have the original PE hash and exit status")
+                require(
+                    len(found) == 1
+                    and found[0]["pe_sha256"] == fingerprints["fixture_sha256"]
+                    and found[0]["exit_code"] == 0,
+                    "The inspector history does not have the original PE hash and exit status",
+                )
                 screenshot = found[0]["screenshot"]
                 require(found[0]["pe_format"] == "PE32", "The inspector did not recognize the PE32 fixture")
                 require(screenshot["sha256"] == sha256(frame_bytes), "The inspector PNG differs from the Wine output")
 
-                result = mcp.tool("eval_js", {
-                    "tab_id": tab_id,
-                    "script": "const img = document.querySelector('#preview-img'); img.scrollIntoView({block: 'center'}); "
-                              "return {width: img.naturalWidth, height: img.naturalHeight, loaded: img.complete, "
-                              "visible: img.classList.contains('visible')};",
-                })
+                result = mcp.tool(
+                    "eval_js",
+                    {
+                        "tab_id": tab_id,
+                        "script": "const img = document.querySelector('#preview-img'); img.scrollIntoView({block: 'center'}); "
+                        "return {width: img.naturalWidth, height: img.naturalHeight, loaded: img.complete, "
+                        "visible: img.classList.contains('visible')};",
+                    },
+                )
                 image_result = decoded_tool_result(result, "eval_js")
-                (args.output / "inspector-image-state.json").write_text(json.dumps(image_result, indent=2) + "\n", encoding="utf-8")
+                (args.output / "inspector-image-state.json").write_text(
+                    json.dumps(image_result, indent=2) + "\n", encoding="utf-8"
+                )
                 captured = mcp.tool("take_screenshot", {"tab_id": tab_id})
                 image = next(item for item in captured["content"] if item["type"] == "image")
                 (args.output / "ladybird-inspector.png").write_bytes(base64.b64decode(image["data"], validate=True))
                 (args.output / "inspector-run.json").write_text(json.dumps(found[0], indent=2) + "\n", encoding="utf-8")
                 state = find_object(image_result, "width")
-                require(state and state["visible"] and state["loaded"] and
-                        (state["width"], state["height"]) == (screenshot["width"], screenshot["height"]),
-                        f"The inspector did not render the Wine PNG: {image_result}")
+                require(
+                    state
+                    and state["visible"]
+                    and state["loaded"]
+                    and (state["width"], state["height"]) == (screenshot["width"], screenshot["height"]),
+                    f"The inspector did not render the Wine PNG: {image_result}",
+                )
                 print("WIN32_INSPECTOR_E2E_PASSED", flush=True)
             finally:
                 try:

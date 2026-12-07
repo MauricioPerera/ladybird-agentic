@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import shlex
 import shutil
 import struct
@@ -11,8 +10,9 @@ import subprocess
 import sys
 import zipfile
 
-from PIL import Image
+from pathlib import Path
 
+from PIL import Image
 
 RUNTIME_EXES = [
     "Ladybird.exe",
@@ -194,14 +194,22 @@ def stage_package(
     shutil.copytree(share_src, stage_share)
     if unkernel_desktop is not None:
         subprocess.run(
-            [sys.executable, str(source_dir / "Meta" / "Unkernel" / "stage_desktop.py"),
-             str(unkernel_desktop), str(stage_share / "ladybird" / "unkernel")],
+            [
+                sys.executable,
+                str(source_dir / "Meta" / "Unkernel" / "stage_desktop.py"),
+                str(unkernel_desktop),
+                str(stage_share / "ladybird" / "unkernel"),
+            ],
             check=True,
         )
     elif unkernel_archive is not None:
         subprocess.run(
-            [sys.executable, str(source_dir / "Meta" / "Unkernel" / "stage.py"),
-             str(unkernel_archive), str(stage_share / "ladybird" / "unkernel")],
+            [
+                sys.executable,
+                str(source_dir / "Meta" / "Unkernel" / "stage.py"),
+                str(unkernel_archive),
+                str(stage_share / "ladybird" / "unkernel"),
+            ],
             check=True,
         )
 
@@ -243,9 +251,7 @@ def stage_package(
                 sign_file(dll_path, sign_cmd)
                 signed_count += 1
 
-    print(
-        f"STAGED_OK: exes={len(RUNTIME_EXES)} dlls={len(dlls)} crt_dlls={len(crt_dlls)} signed={signed_count}"
-    )
+    print(f"STAGED_OK: exes={len(RUNTIME_EXES)} dlls={len(dlls)} crt_dlls={len(crt_dlls)} signed={signed_count}")
     return stage_dir, icon_path
 
 
@@ -285,10 +291,16 @@ def main() -> int:
     parser.add_argument("--version", default="0.1.0-agentic")
     parser.add_argument("--editbin", type=Path, default=DEFAULT_EDITBIN)
     parser.add_argument("--crt-dir", type=Path, default=DEFAULT_CRT_DIR)
-    parser.add_argument("--sign-cmd", default=None, help='Optional Authenticode command template with {file}, e.g. signtool sign /fd SHA256 "{file}"')
+    parser.add_argument(
+        "--sign-cmd",
+        default=None,
+        help='Optional Authenticode command template with {file}, e.g. signtool sign /fd SHA256 "{file}"',
+    )
     parser.add_argument("--sign-dlls", action="store_true", help="Also sign staged DLLs when --sign-cmd is set")
     unkernel = parser.add_mutually_exclusive_group()
-    unkernel.add_argument("--unkernel-desktop", type=Path, help="Bundle the static desktop from the upstream web/.output directory")
+    unkernel.add_argument(
+        "--unkernel-desktop", type=Path, help="Bundle the static desktop from the upstream web/.output directory"
+    )
     unkernel.add_argument("--unkernel-archive", type=Path, help="Bundle the pinned Unkernel npm archive and Mosaic")
     parser.add_argument("--skip-installer", action="store_true", help="Reserved flag; portable zip is built")
     args = parser.parse_args()

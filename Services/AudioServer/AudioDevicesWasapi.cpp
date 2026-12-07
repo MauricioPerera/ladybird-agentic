@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, the Ladybird developers.
+ * Copyright (c) 2026-present, the Ladybird developers.
  *
  * SPDX-License-Identifier: BSD-2-Clause
  */
@@ -18,12 +18,12 @@
 #include <mutex>
 
 #include <AK/Windows.h>
-#include <initguid.h>
 #include <audioclient.h>
-#include <mmdeviceapi.h>
-#include <propsys.h>
-#include <propkeydef.h>
 #include <functiondiscoverykeys_devpkey.h>
+#include <initguid.h>
+#include <mmdeviceapi.h>
+#include <propkeydef.h>
+#include <propsys.h>
 #include <wrl/client.h>
 
 namespace Audio {

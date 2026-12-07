@@ -1609,16 +1609,14 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
         else if (name == "drag"sv) {
             found_drag = true;
             drag_tool = tool;
-        }
-        else if (name == "upload_file"sv)
+        } else if (name == "upload_file"sv)
             found_upload_file = true;
         else if (name == "list_upload_files"sv)
             found_list_upload_files = true;
         else if (name == "get_page_snapshot"sv) {
             found_snapshot = true;
             snapshot_tool = tool;
-        }
-        else if (name == "get_page_markdown"sv)
+        } else if (name == "get_page_markdown"sv)
             get_page_markdown_tool = tool;
         else if (name == "add_network_rule"sv)
             add_network_rule_tool = tool;

@@ -23,14 +23,15 @@ function clearActivity() {
 }
 
 function syncChildren(element, expected) {
-    if (element.children.length !== expected.length
-        || expected.some((child, index) => element.children[index] !== child))
+    if (
+        element.children.length !== expected.length ||
+        expected.some((child, index) => element.children[index] !== child)
+    )
         element.replaceChildren(...expected);
 }
 
 function cssColor(color) {
-    if (color === null)
-        return "";
+    if (color === null) return "";
     const rgb = ((color << 8) | (color >>> 24)) >>> 0;
     return "#" + rgb.toString(16).padStart(8, "0");
 }
@@ -51,22 +52,20 @@ function showActivity(runtime) {
     let timer;
     let timerAt = Infinity;
     function scheduleFrame() {
-        if (framePending)
-            return;
-        const deadline = runtime.animationQueue.length || runtime.pendingInsets
-            ? performance.now() : runtime.java.nextWorkerDeadline();
-        if (!Number.isFinite(deadline))
-            return;
+        if (framePending) return;
+        const deadline =
+            runtime.animationQueue.length || runtime.pendingInsets
+                ? performance.now()
+                : runtime.java.nextWorkerDeadline();
+        if (!Number.isFinite(deadline)) return;
         const delay = deadline - performance.now();
         if (delay > 0) {
-            if (deadline >= timerAt)
-                return;
+            if (deadline >= timerAt) return;
             clearTimeout(timer);
             timerAt = deadline;
             timer = setTimeout(() => {
                 timerAt = Infinity;
-                if (activeSelection === selection && !surface.hidden)
-                    scheduleFrame();
+                if (activeSelection === selection && !surface.hidden) scheduleFrame();
             }, delay);
             return;
         }
@@ -75,8 +74,7 @@ function showActivity(runtime) {
         framePending = true;
         requestAnimationFrame(() => {
             framePending = false;
-            if (activeSelection !== selection || surface.hidden)
-                return;
+            if (activeSelection !== selection || surface.hidden) return;
             try {
                 update(runtime.animationFrame());
                 scheduleFrame();
@@ -88,14 +86,19 @@ function showActivity(runtime) {
     }
 
     function render(view) {
-        const tag = view.children ? "div" : view.edit ? "input" : (view.button || runtime.hasClick(view) ? "button" : "p");
+        const tag = view.children
+            ? "div"
+            : view.edit
+              ? "input"
+              : view.button || runtime.hasClick(view)
+                ? "button"
+                : "p";
         let element = elements.get(view);
         if (element?.localName !== tag) {
             element = document.createElement(tag);
             elements.set(view, element);
             element.addEventListener("contextmenu", event => {
-                if (!view.longListener)
-                    return;
+                if (!view.longListener) return;
                 event.preventDefault();
                 try {
                     update(runtime.click(view, true));
@@ -120,17 +123,17 @@ function showActivity(runtime) {
                     view.selectionStart = element.selectionStart;
                     view.selectionEnd = element.selectionEnd;
                 });
-                element.addEventListener("focus", () => { runtime.focusedView = view; });
+                element.addEventListener("focus", () => {
+                    runtime.focusedView = view;
+                });
                 element.addEventListener("blur", () => {
-                    if (runtime.focusedView === view)
-                        runtime.focusedView = null;
+                    if (runtime.focusedView === view) runtime.focusedView = null;
                 });
             }
             if (tag === "button") {
                 element.type = "button";
                 element.addEventListener("click", () => {
-                    if (!runtime.hasClick(view))
-                        return;
+                    if (!runtime.hasClick(view)) return;
                     try {
                         update(runtime.click(view));
                         scheduleFrame();
@@ -143,22 +146,20 @@ function showActivity(runtime) {
         }
         const [left, top, right, bottom] = view.padding;
         element.style.padding = view.padding.some(value => value !== 0)
-            ? [top, right, bottom, left].map(value => Math.max(0, value) + "px").join(" ") : "";
+            ? [top, right, bottom, left].map(value => Math.max(0, value) + "px").join(" ")
+            : "";
         element.style.backgroundColor = cssColor(runtime.java.drawableColor(view.background));
         element.style.minWidth = view.minWidth ? "min(100%, " + Math.max(0, view.minWidth) + "px)" : "";
         element.style.minHeight = view.minHeight ? Math.max(0, view.minHeight) + "px" : "";
         element.style.fontSize = view.textSize === undefined ? "" : Math.min(view.textSize, 512) + "px";
-        if (view.textColors)
-            element.style.color = cssColor(runtime.java.colorStateDefault(view.textColors));
+        if (view.textColors) element.style.color = cssColor(runtime.java.colorStateDefault(view.textColors));
         element.style.display = view.visibility === 8 ? "none" : "";
         element.style.visibility = view.visibility === 4 ? "hidden" : "";
         element.style.overflow = view.scrollContainer ? "auto" : "";
         if (tag !== "button" && tag !== "input")
             view.focusable ? element.setAttribute("tabindex", "0") : element.removeAttribute("tabindex");
-        if (view.accessibilityImportance === 4)
-            element.setAttribute("aria-hidden", "true");
-        else
-            element.removeAttribute("aria-hidden");
+        if (view.accessibilityImportance === 4) element.setAttribute("aria-hidden", "true");
+        else element.removeAttribute("aria-hidden");
         if (view.children) {
             element.className = view.vertical ? "android-layout vertical" : "android-layout";
             syncChildren(element, view.children.map(render));
@@ -174,10 +175,8 @@ function showActivity(runtime) {
             element.style.caretColor = view.cursorVisible === false ? "transparent" : "";
         } else {
             const text = view.allCaps ? view.text.toLocaleUpperCase() : view.text;
-            if (element.textContent !== text)
-                element.textContent = text;
-            if (tag === "button")
-                element.disabled = !runtime.hasClick(view) || view.enabled === false;
+            if (element.textContent !== text) element.textContent = text;
+            if (tag === "button") element.disabled = !runtime.hasClick(view) || view.enabled === false;
         }
         view.laidOut = true;
         view.element = element;
@@ -193,23 +192,19 @@ function showActivity(runtime) {
 
 picker.addEventListener("change", async () => {
     const file = picker.files[0];
-    if (!file)
-        return;
+    if (!file) return;
     picker.value = "";
     const currentSelection = ++selection;
     clearActivity();
     showStatus("Reading APK…");
 
     try {
-        if (file.size > MAX_APK_SIZE)
-            throw new Error("Choose an APK no larger than 32 MiB.");
+        if (file.size > MAX_APK_SIZE) throw new Error("Choose an APK no larger than 32 MiB.");
         const apk = await readApk(await file.arrayBuffer());
-        if (selection !== currentSelection)
-            return;
+        if (selection !== currentSelection) return;
         showActivity(new AndroidActivity(apk));
         showStatus(apk.packageName);
     } catch (error) {
-        if (selection === currentSelection)
-            showStatus(error.message, true);
+        if (selection === currentSelection) showStatus(error.message, true);
     }
 });

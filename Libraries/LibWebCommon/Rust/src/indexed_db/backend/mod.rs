@@ -300,43 +300,35 @@ impl Operation {
                 }))),
             Operation::Get { source, range }
             | Operation::GetKey { source, range }
-            | Operation::Count { source, range } => queued_source_bytes(source).saturating_add(queued_range_bytes(range)),
+            | Operation::Count { source, range } => {
+                queued_source_bytes(source).saturating_add(queued_range_bytes(range))
+            }
             Operation::GetAll { source, range, .. } | Operation::OpenCursor { source, range, .. } => {
                 queued_source_bytes(source).saturating_add(queued_range_bytes(range))
             }
-            Operation::Delete { store, range } => {
-                queued_name_bytes(store).saturating_add(queued_range_bytes(range))
-            }
+            Operation::Delete { store, range } => queued_name_bytes(store).saturating_add(queued_range_bytes(range)),
             Operation::Clear { store } => queued_name_bytes(store),
             Operation::IterateCursor { key, primary_key, .. } => key
                 .as_ref()
                 .map_or(0, queued_key_bytes)
                 .saturating_add(primary_key.as_ref().map_or(0, queued_key_bytes)),
-            Operation::CreateObjectStore { name, key_path, .. } => queued_name_bytes(name)
-                .saturating_add(key_path.as_ref().map_or(0, queued_key_path_bytes)),
+            Operation::CreateObjectStore { name, key_path, .. } => {
+                queued_name_bytes(name).saturating_add(key_path.as_ref().map_or(0, queued_key_path_bytes))
+            }
             Operation::DeleteObjectStore { name } => queued_name_bytes(name),
             Operation::RenameObjectStore { name, new_name } => {
                 queued_name_bytes(name).saturating_add(queued_name_bytes(new_name))
             }
             Operation::CreateIndex {
-                store,
-                name,
-                key_path,
-                ..
+                store, name, key_path, ..
             } => queued_name_bytes(store)
                 .saturating_add(queued_name_bytes(name))
                 .saturating_add(queued_key_path_bytes(key_path)),
-            Operation::DeleteIndex { store, name } => {
-                queued_name_bytes(store).saturating_add(queued_name_bytes(name))
-            }
+            Operation::DeleteIndex { store, name } => queued_name_bytes(store).saturating_add(queued_name_bytes(name)),
             Operation::PopulateIndex { store, index } => {
                 queued_name_bytes(store).saturating_add(queued_name_bytes(index))
             }
-            Operation::RenameIndex {
-                store,
-                name,
-                new_name,
-            } => queued_name_bytes(store)
+            Operation::RenameIndex { store, name, new_name } => queued_name_bytes(store)
                 .saturating_add(queued_name_bytes(name))
                 .saturating_add(queued_name_bytes(new_name)),
             Operation::AddIndexKeys { store, index, entries } => queued_name_bytes(store)
@@ -674,9 +666,7 @@ impl QueuedOperation {
     fn bytes(&self) -> u64 {
         match self {
             QueuedOperation::Run(operation) => operation.queued_bytes(),
-            QueuedOperation::Fail(error) => {
-                QUEUED_OPERATION_OVERHEAD.saturating_add(error.message.len() as u64)
-            }
+            QueuedOperation::Fail(error) => QUEUED_OPERATION_OVERHEAD.saturating_add(error.message.len() as u64),
         }
     }
 }
@@ -1091,11 +1081,7 @@ impl Backend {
                     if oversized_value {
                         drop(operation);
                         QueuedOperation::Fail(Error::new(ErrorKind::Unknown, "The value is too large to store"))
-                    } else if self
-                        .session_bytes()
-                        .saturating_add(operation.queued_bytes())
-                        > self.limits.session
-                    {
+                    } else if self.session_bytes().saturating_add(operation.queued_bytes()) > self.limits.session {
                         drop(operation);
                         QueuedOperation::Fail(Error::new(
                             ErrorKind::QuotaExceeded,

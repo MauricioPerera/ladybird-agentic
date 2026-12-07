@@ -149,7 +149,10 @@ impl VideoFrameAssembler {
         for seq in drop_seqs {
             self.buffer.remove(&seq);
         }
-        self.last_emitted_seq = Some(self.last_emitted_seq.map_or(last_dropped, |prev| prev.max(last_dropped)));
+        self.last_emitted_seq = Some(
+            self.last_emitted_seq
+                .map_or(last_dropped, |prev| prev.max(last_dropped)),
+        );
     }
 
     fn drain_ready_frames(&mut self, outcome: &mut PushOutcome) {
@@ -226,10 +229,7 @@ impl VideoFrameAssembler {
                 break;
             }
 
-            let packets: Vec<Packet> = seqs
-                .iter()
-                .filter_map(|seq| self.buffer.remove(seq))
-                .collect();
+            let packets: Vec<Packet> = seqs.iter().filter_map(|seq| self.buffer.remove(seq)).collect();
             let last_seq = *seqs.last().unwrap_or(&first_seq);
             self.last_emitted_seq = Some(last_seq);
 
@@ -696,7 +696,11 @@ mod tests {
         // start packet: S=1, E=0, type=5 => 0x85; end packet: S=0, E=1, type=5 => 0x45.
         let fu_start = [0x7C, 0x85, 0x88, 0x84];
         let fu_end = [0x7C, 0x45, 0x21, 0xFF];
-        assert!(asm.push_packet(packet(2, 9000, false, 102, &fu_start)).frames.is_empty());
+        assert!(
+            asm.push_packet(packet(2, 9000, false, 102, &fu_start))
+                .frames
+                .is_empty()
+        );
         let idr_out = asm.push_packet(packet(3, 9000, true, 102, &fu_end));
         assert_eq!(idr_out.frames.len(), 1);
         let frame = &idr_out.frames[0];

@@ -163,9 +163,7 @@ impl TransportBootstrapServer {
         let child_exit_queue = match ChildExitQueue::new() {
             Ok(queue) => Some(Arc::new(queue)),
             Err(error) => {
-                eprintln!(
-                    "Unable to create the queue that reports registered children that exit: {error}"
-                );
+                eprintln!("Unable to create the queue that reports registered children that exit: {error}");
                 None
             }
         };
@@ -422,13 +420,9 @@ mod tests {
     #[test]
     fn a_stale_exit_does_not_remove_a_reused_pid() {
         let mut registrations = ChildRegistrations::default();
-        registrations.by_pid.insert(
-            42,
-            ChildRegistration {
-                ports: None,
-                serial: 2,
-            },
-        );
+        registrations
+            .by_pid
+            .insert(42, ChildRegistration { ports: None, serial: 2 });
 
         remove_child_registration(&mut registrations, 42, 1);
         assert_eq!(

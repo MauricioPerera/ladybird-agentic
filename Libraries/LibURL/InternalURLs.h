@@ -36,7 +36,7 @@ ENUMERATE_INTERNAL_URLS
 
 inline bool is_webui_url(URL const& url)
 {
-#define __URL_ENUMERATE(internal_url)                        \
+#define __URL_ENUMERATE(internal_url)                             \
     if (url.equals(about_##internal_url(), ExcludeFragment::Yes)) \
         return true;
     ENUMERATE_INTERNAL_URLS

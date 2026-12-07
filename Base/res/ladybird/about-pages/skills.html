@@ -493,7 +493,9 @@
                     </div>
                 </div>
                 <div id="skill-list" class="skill-list"></div>
-                <div id="empty-skills" class="muted hidden">No skills saved yet. Create one or load the YouTube example.</div>
+                <div id="empty-skills" class="muted hidden">
+                    No skills saved yet. Create one or load the YouTube example.
+                </div>
                 <div id="storage-dir" class="storage-footer"></div>
             </aside>
 
@@ -527,33 +529,70 @@
 
                     <div class="field">
                         <label for="s-desc">Description (shown to agents in matching_skills and skills/list)</label>
-                        <input id="s-desc" type="text" placeholder="How to search, navigate, and interact with this site." />
+                        <input
+                            id="s-desc"
+                            type="text"
+                            placeholder="How to search, navigate, and interact with this site."
+                        />
                     </div>
 
                     <div class="field">
-                        <label for="s-matches">URL Match Patterns (one per line: e.g. https://www.youtube.com/*, *.youtube.com, or *)</label>
-                        <textarea id="s-matches" class="patterns" spellcheck="false" placeholder="https://www.youtube.com/*"></textarea>
-                        <div class="filter-row" style="margin-top: 4px;">
-                            <button type="button" class="chip-btn" data-quick-pattern="https://www.youtube.com/*">+ youtube.com</button>
-                            <button type="button" class="chip-btn" data-quick-pattern="https://studio.youtube.com/*">+ studio.youtube.com</button>
-                            <button type="button" class="chip-btn" data-quick-pattern="https://www.google.com/maps*">+ google.com/maps</button>
-                            <button type="button" class="chip-btn" data-quick-pattern="https://www.google.com/*">+ google.com</button>
-                            <button type="button" class="chip-btn" data-quick-pattern="https://www.linkedin.com/*">+ linkedin.com</button>
+                        <label for="s-matches"
+                            >URL Match Patterns (one per line: e.g. https://www.youtube.com/*, *.youtube.com, or
+                            *)</label
+                        >
+                        <textarea
+                            id="s-matches"
+                            class="patterns"
+                            spellcheck="false"
+                            placeholder="https://www.youtube.com/*"
+                        ></textarea>
+                        <div class="filter-row" style="margin-top: 4px">
+                            <button type="button" class="chip-btn" data-quick-pattern="https://www.youtube.com/*">
+                                + youtube.com
+                            </button>
+                            <button type="button" class="chip-btn" data-quick-pattern="https://studio.youtube.com/*">
+                                + studio.youtube.com
+                            </button>
+                            <button type="button" class="chip-btn" data-quick-pattern="https://www.google.com/maps*">
+                                + google.com/maps
+                            </button>
+                            <button type="button" class="chip-btn" data-quick-pattern="https://www.google.com/*">
+                                + google.com
+                            </button>
+                            <button type="button" class="chip-btn" data-quick-pattern="https://www.linkedin.com/*">
+                                + linkedin.com
+                            </button>
                             <button type="button" class="chip-btn" data-quick-pattern="*">+ * (All pages)</button>
                         </div>
-                        <div class="filter-row" style="margin-top: 6px;">
-                            <span class="muted" style="font-size: 11px; align-self: center; margin-right: 4px;">Starter templates:</span>
+                        <div class="filter-row" style="margin-top: 6px">
+                            <span class="muted" style="font-size: 11px; align-self: center; margin-right: 4px"
+                                >Starter templates:</span
+                            >
                             <button type="button" class="chip-btn" data-starter-template="youtube">YouTube</button>
-                            <button type="button" class="chip-btn" data-starter-template="youtube-studio">YouTube Studio</button>
-                            <button type="button" class="chip-btn" data-starter-template="google-maps">Google Maps</button>
-                            <button type="button" class="chip-btn" data-starter-template="google-search">Google Search</button>
+                            <button type="button" class="chip-btn" data-starter-template="youtube-studio">
+                                YouTube Studio
+                            </button>
+                            <button type="button" class="chip-btn" data-starter-template="google-maps">
+                                Google Maps
+                            </button>
+                            <button type="button" class="chip-btn" data-starter-template="google-search">
+                                Google Search
+                            </button>
                             <button type="button" class="chip-btn" data-starter-template="linkedin">LinkedIn</button>
                         </div>
                     </div>
 
                     <div class="field">
-                        <label for="s-body">Instructions (Markdown body loaded on demand via read_skill / resources/read)</label>
-                        <textarea id="s-body" class="markdown" spellcheck="false" placeholder="# Site Guide&#10;&#10;1. Call get_page_snapshot first..."></textarea>
+                        <label for="s-body"
+                            >Instructions (Markdown body loaded on demand via read_skill / resources/read)</label
+                        >
+                        <textarea
+                            id="s-body"
+                            class="markdown"
+                            spellcheck="false"
+                            placeholder="# Site Guide&#10;&#10;1. Call get_page_snapshot first..."
+                        ></textarea>
                     </div>
 
                     <div class="section-title">
@@ -562,7 +601,7 @@
                     </div>
                     <div id="supporting-files-list"></div>
 
-                    <div style="display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap;">
+                    <div style="display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap">
                         <button id="btn-save" class="primary" type="button">Save Skill</button>
                         <button id="btn-revert" type="button">Revert Changes</button>
                         <button id="btn-delete-current" class="danger" type="button">Delete</button>
@@ -588,7 +627,7 @@
                         </thead>
                         <tbody id="preview-manifest-body"></tbody>
                     </table>
-                    <div id="preview-manifest-note" class="muted" style="margin-top: 8px;"></div>
+                    <div id="preview-manifest-note" class="muted" style="margin-top: 8px"></div>
                 </section>
             </main>
         </div>
@@ -619,7 +658,7 @@
                     enabled: true,
                     matches: [],
                     body: "# Site Navigation Guide\n\n1. Call `list_page_tools` first to see if WebMCP tools exist.\n2. Otherwise call `get_page_snapshot` to map visible controls to `@e1` refs.\n3. Document reliable selectors, shortcuts, and quirks below.\n",
-                    supportingFiles: []
+                    supportingFiles: [],
                 };
             }
 
@@ -693,7 +732,10 @@
                             continue;
                         }
                     }
-                    const escaped = pathPat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+                    const escaped = pathPat
+                        .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+                        .replace(/\*/g, ".*")
+                        .replace(/\?/g, ".");
                     if (new RegExp(`^${escaped}$`).test(fullPath)) return true;
                 }
                 return false;
@@ -727,7 +769,7 @@
                     enabled: true,
                     matches: pat ? [pat] : [],
                     body: `# ${host} Navigation Guide\n\nUse this skill when working on \`${host}\`.\n\n## Workflow\n1. Call \`list_page_tools\` first if WebMCP tools are available.\n2. Otherwise call \`get_page_snapshot\` to inspect visible controls and \`@e1\` refs.\n\n## Key Selectors & Actions\n- Describe primary inputs, buttons, and multi-step flows here.\n`,
-                    supportingFiles: []
+                    supportingFiles: [],
                 };
                 isDirty = false;
                 renderSkillList();
@@ -754,7 +796,7 @@
                     "---",
                     `name: ${draft.name || ""}`,
                     `description: ${JSON.stringify(draft.description || "")}`,
-                    `enabled: ${draft.enabled ? "true" : "false"}`
+                    `enabled: ${draft.enabled ? "true" : "false"}`,
                 ];
                 if (draft.matches && draft.matches.length > 0) {
                     lines.push("matches:");
@@ -773,7 +815,7 @@
                 const tbody = document.getElementById("preview-manifest-body");
                 tbody.innerHTML = "";
                 const saved = state.skills.find(s => s.name === selectedSkillName);
-                const resources = saved ? (saved.resources || []) : [];
+                const resources = saved ? saved.resources || [] : [];
                 if (resources.length === 0) {
                     const tr = document.createElement("tr");
                     const td = document.createElement("td");
@@ -811,7 +853,8 @@
                 if (files.length === 0) {
                     const empty = document.createElement("div");
                     empty.className = "muted";
-                    empty.textContent = "No supporting files. Add reference markdown, JSON schemas, or selector cheat sheets if needed.";
+                    empty.textContent =
+                        "No supporting files. Add reference markdown, JSON schemas, or selector cheat sheets if needed.";
                     supportingFilesListEl.appendChild(empty);
                     return;
                 }
@@ -865,7 +908,9 @@
                 document.getElementById("s-desc").value = draft.description || "";
                 document.getElementById("s-matches").value = (draft.matches || []).join("\n");
                 document.getElementById("s-body").value = draft.body || "";
-                document.getElementById("btn-delete-current").disabled = !state.skills.some(s => s.name === selectedSkillName);
+                document.getElementById("btn-delete-current").disabled = !state.skills.some(
+                    s => s.name === selectedSkillName
+                );
                 renderSupportingFiles();
                 if (activeEditorTab === "preview") renderPreview();
             }
@@ -906,8 +951,11 @@
                     badge.classList.remove("on");
                 }
                 const enabledCount = state.skills.filter(s => s.enabled).length;
-                document.getElementById("skill-count-badge").textContent = `${state.skills.length} skill${state.skills.length === 1 ? "" : "s"} (${enabledCount} enabled)`;
-                document.getElementById("storage-dir").textContent = state.storageDirectory ? `Storage: ${state.storageDirectory}` : "";
+                document.getElementById("skill-count-badge").textContent =
+                    `${state.skills.length} skill${state.skills.length === 1 ? "" : "s"} (${enabledCount} enabled)`;
+                document.getElementById("storage-dir").textContent = state.storageDirectory
+                    ? `Storage: ${state.storageDirectory}`
+                    : "";
             }
 
             function renderTabsDropdown() {
@@ -916,9 +964,8 @@
                 select.innerHTML = "";
                 const placeholder = document.createElement("option");
                 placeholder.value = "";
-                placeholder.textContent = state.tabs.length > 0
-                    ? "Add URL pattern from an open tab..."
-                    : "No open http/https tabs";
+                placeholder.textContent =
+                    state.tabs.length > 0 ? "Add URL pattern from an open tab..." : "No open http/https tabs";
                 select.appendChild(placeholder);
                 state.tabs.forEach(tab => {
                     const opt = document.createElement("option");
@@ -936,19 +983,21 @@
             function renderSkillList() {
                 const q = searchInput.value.trim().toLowerCase();
                 const filtered = state.skills.filter(skill => {
-                    if (siteContextUrl && filterBySite && !matchesSiteUrlClient(skill, siteContextUrl))
-                        return false;
+                    if (siteContextUrl && filterBySite && !matchesSiteUrlClient(skill, siteContextUrl)) return false;
                     if (!q) return true;
                     const patterns = (skill.matches || []).join(" ").toLowerCase();
-                    return skill.name.toLowerCase().includes(q)
-                        || (skill.description || "").toLowerCase().includes(q)
-                        || patterns.includes(q);
+                    return (
+                        skill.name.toLowerCase().includes(q) ||
+                        (skill.description || "").toLowerCase().includes(q) ||
+                        patterns.includes(q)
+                    );
                 });
 
                 skillListEl.innerHTML = "";
                 emptySkillsEl.classList.toggle("hidden", filtered.length > 0);
                 if (filtered.length === 0 && state.skills.length > 0 && filterBySite) {
-                    emptySkillsEl.textContent = "No skills match this site yet. Click 'New Skill for This Site' above or switch to 'All skills'.";
+                    emptySkillsEl.textContent =
+                        "No skills match this site yet. Click 'New Skill for This Site' above or switch to 'All skills'.";
                 } else {
                     emptySkillsEl.textContent = "No skills saved yet. Create one or load the YouTube example.";
                 }
@@ -1066,36 +1115,39 @@
             });
 
             const STARTER_TEMPLATES = {
-                "youtube": {
+                youtube: {
                     name: "youtube-navigation",
                     description: "Navigate YouTube feeds, Polymer Shadow DOM controls, search, and video playback.",
                     matches: ["https://www.youtube.com/*"],
-                    body: "# YouTube Agent Guide\n\n1. Wait briefly for Polymer hydration if skeleton cards appear, then call `get_page_snapshot` (which traverses Shadow DOM).\n2. Search via the Search input `@eN` ref or navigate directly to `https://www.youtube.com/results?search_query=<encoded_query>`.\n3. Use `scroll` down to hydrate lazy thumbnails below the fold.\n4. Playback shortcuts via `press_key` on the watch page: `k` or `Space` (play/pause), `m` (mute), `f` (fullscreen), `l`/`j` (±10s)."
+                    body: "# YouTube Agent Guide\n\n1. Wait briefly for Polymer hydration if skeleton cards appear, then call `get_page_snapshot` (which traverses Shadow DOM).\n2. Search via the Search input `@eN` ref or navigate directly to `https://www.youtube.com/results?search_query=<encoded_query>`.\n3. Use `scroll` down to hydrate lazy thumbnails below the fold.\n4. Playback shortcuts via `press_key` on the watch page: `k` or `Space` (play/pause), `m` (mute), `f` (fullscreen), `l`/`j` (±10s).",
                 },
                 "youtube-studio": {
                     name: "youtube-studio",
-                    description: "Manage YouTube Studio (`ytcp-*` Shadow DOM components), upload videos from the browser Upload Directory, and authenticate blindly via about:vault.",
+                    description:
+                        "Manage YouTube Studio (`ytcp-*` Shadow DOM components), upload videos from the browser Upload Directory, and authenticate blindly via about:vault.",
                     matches: ["https://studio.youtube.com/*"],
-                    body: "# YouTube Studio Agent Guide\n\n1. Use `get_page_snapshot` to inspect `ytcp-*` custom elements inside Shadow DOM.\n2. Authenticate via `matching_credentials` + `login_with_credential` when prompted (never ask for raw passwords).\n3. To upload a video without opening the OS file dialog, open the upload modal (`Create` -> `Upload videos`) and call `upload_file` (or run an `about:flows` flow with `upload_file`) targeting `input[type=\"file\"]` or `#select-files-button` using the filename inside the browser's configured Upload Directory (`about:flows` / `about:settings`).\n4. While the video uploads in the background, fill out the title, description, audience (`Made for kids`), and visibility steps using `get_page_snapshot`, `type_text`, and `click`.\n5. Confirm with the user before publishing, deleting, or changing video visibility/monetization."
+                    body: '# YouTube Studio Agent Guide\n\n1. Use `get_page_snapshot` to inspect `ytcp-*` custom elements inside Shadow DOM.\n2. Authenticate via `matching_credentials` + `login_with_credential` when prompted (never ask for raw passwords).\n3. To upload a video without opening the OS file dialog, open the upload modal (`Create` -> `Upload videos`) and call `upload_file` (or run an `about:flows` flow with `upload_file`) targeting `input[type="file"]` or `#select-files-button` using the filename inside the browser\'s configured Upload Directory (`about:flows` / `about:settings`).\n4. While the video uploads in the background, fill out the title, description, audience (`Made for kids`), and visibility steps using `get_page_snapshot`, `type_text`, and `click`.\n5. Confirm with the user before publishing, deleting, or changing video visibility/monetization.',
                 },
                 "google-maps": {
                     name: "google-maps-navigation",
-                    description: "Operate Google Maps reliably via search/directions URLs and the DOM side panel (map canvas has no DOM pins).",
+                    description:
+                        "Operate Google Maps reliably via search/directions URLs and the DOM side panel (map canvas has no DOM pins).",
                     matches: ["https://www.google.com/maps*"],
-                    body: "# Google Maps Agent Guide\n\n1. The interactive map is rendered inside `<canvas>`, so map pins do not appear as `@eN` DOM refs.\n2. Jump directly with `navigate`: `https://www.google.com/maps/search/<encoded_query>` or `https://www.google.com/maps/dir/<origin>/<destination>`.\n3. Read place names, ratings, addresses, hours, and reviews from the left DOM sidebar using `get_page_snapshot` (with `include_text: true`).\n4. Extract coordinates from `window.location.href` using the `@lat,lng,zoom` segment."
+                    body: "# Google Maps Agent Guide\n\n1. The interactive map is rendered inside `<canvas>`, so map pins do not appear as `@eN` DOM refs.\n2. Jump directly with `navigate`: `https://www.google.com/maps/search/<encoded_query>` or `https://www.google.com/maps/dir/<origin>/<destination>`.\n3. Read place names, ratings, addresses, hours, and reviews from the left DOM sidebar using `get_page_snapshot` (with `include_text: true`).\n4. Extract coordinates from `window.location.href` using the `@lat,lng,zoom` segment.",
                 },
                 "google-search": {
                     name: "google-search",
                     description: "Search Google cleanly, dismiss Chrome promo dialogs, and read organic results.",
                     matches: ["https://www.google.com/*"],
-                    body: "# Google Search Agent Guide\n\n1. If a 'Choose Chrome' / promo dialog blocks controls, dismiss it ('No usar Chrome' / 'No thanks') via `get_page_snapshot` + `click`.\n2. Run direct queries with `navigate` (`https://www.google.com/search?q=<encoded_query>`) or type into the search box `@eN` and press Enter.\n3. Parse titles, URLs, and snippets via `get_page_snapshot` (`include_text: true`)."
+                    body: "# Google Search Agent Guide\n\n1. If a 'Choose Chrome' / promo dialog blocks controls, dismiss it ('No usar Chrome' / 'No thanks') via `get_page_snapshot` + `click`.\n2. Run direct queries with `navigate` (`https://www.google.com/search?q=<encoded_query>`) or type into the search box `@eN` and press Enter.\n3. Parse titles, URLs, and snippets via `get_page_snapshot` (`include_text: true`).",
                 },
-                "linkedin": {
+                linkedin: {
                     name: "linkedin-navigation",
-                    description: "Authenticate blindly with Vault, browse LinkedIn feed/jobs/messaging, and escalate checkpoints.",
+                    description:
+                        "Authenticate blindly with Vault, browse LinkedIn feed/jobs/messaging, and escalate checkpoints.",
                     matches: ["https://www.linkedin.com/*"],
-                    body: "# LinkedIn Agent Guide\n\n1. If redirected to login, inspect `matching_credentials` and call `login_with_credential` (or `fill_credential`).\n2. Once quarantined after password/TOTP injection, wait for navigation to `/feed/` before calling read tools.\n3. Use `get_page_snapshot` for feed, search, jobs, and messaging interactions.\n4. If a verification checkpoint or CAPTCHA appears, stop and ask the user to solve it directly."
-                }
+                    body: "# LinkedIn Agent Guide\n\n1. If redirected to login, inspect `matching_credentials` and call `login_with_credential` (or `fill_credential`).\n2. Once quarantined after password/TOTP injection, wait for navigation to `/feed/` before calling read tools.\n3. Use `get_page_snapshot` for feed, search, jobs, and messaging interactions.\n4. If a verification checkpoint or CAPTCHA appears, stop and ask the user to solve it directly.",
+                },
             };
 
             function loadStarterTemplate(key) {
@@ -1108,7 +1160,7 @@
                     enabled: true,
                     matches: [...tpl.matches],
                     body: tpl.body,
-                    supportingFiles: []
+                    supportingFiles: [],
                 };
                 isDirty = true;
                 renderSkillList();
@@ -1189,7 +1241,7 @@
                 const idx = draft.supportingFiles.length + 1;
                 draft.supportingFiles.push({
                     path: `references/note-${idx}.md`,
-                    content: "# Reference\n\n"
+                    content: "# Reference\n\n",
                 });
                 isDirty = true;
                 renderSupportingFiles();
@@ -1204,7 +1256,7 @@
                     enabled: draft.enabled,
                     matches: draft.matches,
                     body: draft.body,
-                    supportingFiles: draft.supportingFiles
+                    supportingFiles: draft.supportingFiles,
                 });
             });
 

@@ -2,22 +2,26 @@
 
 import argparse
 import ctypes
-from ctypes import wintypes
-from contextlib import nullcontext
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
 import os
-from pathlib import Path
-from queue import Empty, Queue
-import subprocess
 import struct
+import subprocess
 import sys
+import time
+
+from contextlib import nullcontext
+from ctypes import wintypes
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from queue import Empty
+from queue import Queue
 from tempfile import TemporaryDirectory
 from threading import Thread
-import time
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 reports = Queue()
@@ -28,6 +32,8 @@ UNKERNEL_VERSION = "0.2.0-261127-3b71fa5"
 
 def wait_for_tab_window(process, expected):
     """Find the test process's visible native window by its result title."""
+    if sys.platform != "win32":
+        raise RuntimeError("Native window probes require Windows")
     user32 = ctypes.WinDLL("user32")
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     title = ctypes.create_unicode_buffer(256)
@@ -56,6 +62,8 @@ def wait_for_tab_window(process, expected):
 
 def close_tab_window(process, window):
     """Close the test window normally and require a successful browser exit."""
+    if sys.platform != "win32":
+        raise RuntimeError("Native window probes require Windows")
     if not ctypes.WinDLL("user32").PostMessageW(window, 0x0010, 0, 0):  # WM_CLOSE
         sys.exit("Could not close the Ladybird test window")
     try:
@@ -121,7 +129,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         reports.put(report)
 
-    def log_message(self, *_args):
+    def log_message(self, format, *args):
         pass
 
 
@@ -166,13 +174,20 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, TemporaryDirector
         flags = ["--profile-path", profile]
     if args.chromium:
         flags = [
-            "--headless=new", f"--user-data-dir={profile}", "--disable-background-networking",
-            "--disable-component-update", "--disable-sync", "--no-first-run",
+            "--headless=new",
+            f"--user-data-dir={profile}",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-sync",
+            "--no-first-run",
         ]
     process = subprocess.Popen(
-        [str(args.browser.resolve()), *flags, address], env=env,
-        stdin=subprocess.DEVNULL, stdout=browser_log or subprocess.DEVNULL, stderr=subprocess.STDOUT,
-        creationflags=0 if args.gui else subprocess.CREATE_NO_WINDOW,
+        [str(args.browser.resolve()), *flags, address],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=browser_log or subprocess.DEVNULL,
+        stderr=subprocess.STDOUT,
+        creationflags=0 if args.gui else getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
         deadline = time.monotonic() + args.timeout
@@ -189,7 +204,10 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, TemporaryDirector
                         tab = wait_for_tab_window(process, "Unkernel framebuffer probe PASS")
                         if tab is None:
                             sys.exit("The successful test page was not visible in Ladybird's native window")
-                        window, result["window_title"] = tab
+                        if sys.platform != "win32":
+                            raise RuntimeError("GUI probes require Windows")
+                        window, title = tab
+                        result["window_title"] = title
                         result["browser_exit_code"] = close_tab_window(process, window)
                     image = frames.get_nowait()
                     if struct.unpack(">II", image[16:24]) != (result["width"], result["height"]):
@@ -207,7 +225,8 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, TemporaryDirector
         if process.poll() is None:
             subprocess.run(
                 ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
+                capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         process.wait(timeout=10)
         server.shutdown()

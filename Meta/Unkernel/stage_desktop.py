@@ -4,12 +4,12 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import shutil
 import subprocess
 
-from stage import APP
+from pathlib import Path
 
+from stage import APP
 
 ALPINE = "alpine-2b4d5ce3a4eaec57.erofs"
 ALPINE_SHA256 = "2b4d5ce3a4eaec57d772bce26d15647b1fd9fd48d52eeb2563b3a1bd66735115"
@@ -26,7 +26,10 @@ process.stdout.write(html);
 def stage_desktop(build_output, destination):
     public = build_output / "public"
     with (public / "distros" / ALPINE).open("rb") as image:
-        if hashlib.file_digest(image, "sha256").hexdigest() != ALPINE_SHA256:
+        hasher = hashlib.sha256()
+        for chunk in iter(lambda: image.read(1024 * 1024), b""):
+            hasher.update(chunk)
+        if hasher.hexdigest() != ALPINE_SHA256:
             raise ValueError("The bundled Alpine image does not match the pinned release")
 
     renderer = build_output / "server" / "_chunks" / "renderer-template.mjs"

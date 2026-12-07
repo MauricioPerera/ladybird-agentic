@@ -302,18 +302,43 @@
                     metaBar.appendChild(makeBadge("MCP Disabled", ""));
                 }
 
-                metaBar.appendChild(makeBadge(state.mcpPaused ? "Agent Paused (Kill Switch)" : "Agent Active", state.mcpPaused ? "err" : "on"));
+                metaBar.appendChild(
+                    makeBadge(
+                        state.mcpPaused ? "Agent Paused (Kill Switch)" : "Agent Active",
+                        state.mcpPaused ? "err" : "on"
+                    )
+                );
 
                 const egressTainted = Boolean(state.egress && state.egress.tainted);
-                metaBar.appendChild(makeBadge(egressTainted ? "Egress Guard: Tainted" : "Egress Guard: Clean", egressTainted ? "warn" : "on"));
+                metaBar.appendChild(
+                    makeBadge(
+                        egressTainted ? "Egress Guard: Tainted" : "Egress Guard: Clean",
+                        egressTainted ? "warn" : "on"
+                    )
+                );
 
                 pauseBtn.textContent = state.mcpPaused ? "Resume Agent" : "Pause Agent";
                 clearTaintBtn.disabled = !egressTainted;
 
                 clearChildren(policyRow);
-                policyRow.appendChild(makeBadge(`eval_js: ${state.evalJsDisabled ? "Disabled (Default Secure)" : "Enabled"}`, state.evalJsDisabled ? "on" : "warn"));
-                policyRow.appendChild(makeBadge(`UI Approvals: ${state.autoApprove ? "Auto-Approve" : "Human Interactive"}`, state.autoApprove ? "warn" : "on"));
-                policyRow.appendChild(makeBadge(`Extension Install: ${state.allowExtensionInstall ? "Allowed (With Approval)" : "Disabled"}`, ""));
+                policyRow.appendChild(
+                    makeBadge(
+                        `eval_js: ${state.evalJsDisabled ? "Disabled (Default Secure)" : "Enabled"}`,
+                        state.evalJsDisabled ? "on" : "warn"
+                    )
+                );
+                policyRow.appendChild(
+                    makeBadge(
+                        `UI Approvals: ${state.autoApprove ? "Auto-Approve" : "Human Interactive"}`,
+                        state.autoApprove ? "warn" : "on"
+                    )
+                );
+                policyRow.appendChild(
+                    makeBadge(
+                        `Extension Install: ${state.allowExtensionInstall ? "Allowed (With Approval)" : "Disabled"}`,
+                        ""
+                    )
+                );
                 policyRow.appendChild(makeBadge(`Skill Write: ${state.allowSkillWrite ? "Enabled" : "Disabled"}`, ""));
 
                 const srcs = (state.egress && state.egress.sourceOrigins) || [];
@@ -333,7 +358,10 @@
                     ["Total MCP Calls", st.totalCalls || 0],
                     ["Blocked / Approvals Denied", `${st.blockedCalls || 0} / ${st.approvalsDenied || 0}`],
                     ["Injection Signals Flagged", st.flaggedInjections || 0],
-                    ["Stripped Invisible / Comments", `${st.strippedInvisibleChars || 0} / ${st.strippedHtmlComments || 0}`],
+                    [
+                        "Stripped Invisible / Comments",
+                        `${st.strippedInvisibleChars || 0} / ${st.strippedHtmlComments || 0}`,
+                    ],
                 ];
                 for (const [label, value] of items) {
                     const card = document.createElement("div");
@@ -382,7 +410,9 @@
                     tr.appendChild(tdId);
 
                     const tdCont = document.createElement("td");
-                    tdCont.appendChild(makeBadge(tab.containerId || "default", tab.containerId === "agent" ? "on" : ""));
+                    tdCont.appendChild(
+                        makeBadge(tab.containerId || "default", tab.containerId === "agent" ? "on" : "")
+                    );
                     if (tab.secretQuarantined) {
                         tdCont.appendChild(document.createTextNode(" "));
                         tdCont.appendChild(makeBadge("Vault Quarantined", "err"));
@@ -456,10 +486,18 @@
                 clearChildren(auditWrap);
                 const entries = ((state && state.audit) || []).filter(entry => {
                     if (currentFilter === "flagged") {
-                        return (entry.riskSignals && entry.riskSignals.length > 0) || entry.strippedInvisibleChars > 0 || entry.strippedHtmlComments > 0;
+                        return (
+                            (entry.riskSignals && entry.riskSignals.length > 0) ||
+                            entry.strippedInvisibleChars > 0 ||
+                            entry.strippedHtmlComments > 0
+                        );
                     }
                     if (currentFilter === "blocked") {
-                        return entry.outcome === "blocked" || entry.outcome === "error" || entry.outcome === "approval_denied";
+                        return (
+                            entry.outcome === "blocked" ||
+                            entry.outcome === "error" ||
+                            entry.outcome === "approval_denied"
+                        );
                     }
                     if (currentFilter === "approvals") {
                         return entry.outcome === "approval_approved" || entry.outcome === "approval_denied";
