@@ -132,7 +132,8 @@ NonnullRefPtr<Infrastructure::ClientContextSnapshot const> snapshot_client_conte
     if (document) {
         if (auto document_navigable = document->navigable()) {
             if (auto* top_level_navigable = as_if<HTML::LocalNavigable>(*document_navigable->top_level_traversable())) {
-                if (auto top_level_document = top_level_navigable->active_document())
+                // A decoded SVG can be active in its offscreen navigable without a cross-process document ID.
+                if (auto top_level_document = top_level_navigable->active_document(); top_level_document && !top_level_document->is_decoded_svg())
                     top_level_document_id = top_level_document->id();
             }
         }
