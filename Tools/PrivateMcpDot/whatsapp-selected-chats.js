@@ -1,10 +1,12 @@
 function observeSelectedChats(Msg) {
-    const key = Symbol.for("ladybird.whatsapp.selected-chats.observer.v1");
+    const key = Symbol.for("ladybird.whatsapp.selected-chats.observer.v2");
+    globalThis[Symbol.for("ladybird.whatsapp.selected-chats.observer.v1")]?.stop();
     if (globalThis[key]?.active) return true;
     if (typeof Msg?.on !== "function" || typeof Msg?.off !== "function") return false;
     const serialize = id =>
         typeof id === "string" ? id : (id?._serialized ?? (id?.user && id?.server ? id.user + "@" + id.server : null));
     let byRemote = new Map();
+    let pdfOwn = new Set();
     const pending = new Map();
     const seen = new Set();
     const messages = [];
@@ -29,6 +31,9 @@ function observeSelectedChats(Msg) {
 
     function collect(message, match, observed) {
         if (typeof message.type !== "string" || excluded.has(message.type)) return;
+        const remote = serialize(message.id.remote) ?? serialize(message.from);
+        if (pdfOwn.has(remote) && message.type === "document" &&
+            (message.mimetype === "application/pdf" || /\.pdf$/i.test(message.filename ?? ""))) return;
         const { watch, messageId } = match;
         if (observed < watch.since) return;
         const identity = watch.id + ":" + messageId;
@@ -72,7 +77,8 @@ function observeSelectedChats(Msg) {
     }
     const observer = Object.freeze({
         active: true,
-        update(watches) {
+        update(watches, own = []) {
+            pdfOwn = new Set(own);
             const lookup = new Map();
             for (const watch of watches) {
                 lookup.set(watch.remote, watch);

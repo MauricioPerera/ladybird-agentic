@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmdirSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { deliverEvent } from "../dot-event-delivery.mjs";
+import { deliverEvent, deliverSelfPdf } from "../dot-event-delivery.mjs";
+import { createSelfPdfForwarder } from "../dot-self-pdf-forwarder.mjs";
+import { createPdfEvents } from "../dot-pdf-event.ts";
 import { createEventDelivery, createEventDeliveryApp } from "../event-delivery.ts";
 import { eventName } from "../mcp-events.ts";
 import { createConnector } from "../server.ts";
@@ -45,6 +48,128 @@ async function listen(server, ...args) {
     });
     return server;
 }
+
+test("a new self PDF is readable at the configured origin in its first and only event", async () => {
+    const work = mkdtempSync(join(tmpdir(), "lb-pdf-event-"));
+    const socket = process.platform === "win32" ? "\\\\.\\pipe\\ladybird-" + randomUUID() : join(work, "broker.sock");
+    const db = new DatabaseSync(":memory:");
+    const jobs = new DatabaseSync(":memory:");
+    const origin = new URL("https://ana-pdf.example.test");
+    const owner = "operator-ana";
+    const topic = "ana-whatsapp";
+    const target = "https://connectors.api.openai.com/test-self-pdf";
+    const subscriptionId = sha(JSON.stringify([owner, target, eventName, topic])).toString("hex");
+    const key = randomBytes(32).toString("base64url");
+    const pdf = Buffer.from("%PDF-1.4\n% Synthetic fixture\n");
+    const startedAt = Date.now() - 10_000;
+    const now = Math.floor(Date.now() / 1000);
+    const arrivals = [];
+    const servers = [];
+    let local;
+    const delivery = createEventDelivery(db, async (_url, _subscription, id, body) => {
+        const event = JSON.parse(body);
+        const attachment = JSON.parse(event.data.text);
+        const link = new URL(attachment.enlace);
+        assert.equal(id, event.eventId);
+        assert.equal(link.origin, origin.origin);
+        assert.equal(event.data.topic, topic);
+        assert.equal(attachment.nombre, "nuevo.pdf");
+        assert.equal(attachment.tipo, "whatsapp_attachment");
+        assert.equal(attachment.chat_id, null);
+        const response = await fetch(local + link.pathname);
+        assert.equal(response.status, 200);
+        assert.match(response.headers.get("cache-control"), /no-store/);
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()), pdf);
+        arrivals.push(link.pathname);
+        return { status: 204, body: "" };
+    });
+    const links = createPdfEvents(origin, join(work, "spool"), key, delivery);
+    const self = "123456@lid";
+    const makePdf = (name, remote = self, timestamp = now) => ({
+        id: { _serialized: remote + "/" + name, remote, fromMe: true },
+        ack: 1,
+        t: timestamp,
+        type: "document",
+        mimetype: "application/pdf",
+        filename: name + ".pdf",
+        size: pdf.length,
+        filehash: sha(pdf).toString("base64"),
+        mediaData: { mediaBlob: new Blob([pdf]) },
+        async downloadMedia() {},
+    });
+    const messages = [
+        makePdf("nuevo"),
+        makePdf("ajeno", "987@lid"),
+        makePdf("viejo", self, now - 60),
+        { ...makePdf("efimero"), isEphemeral: true },
+    ];
+    const msg = Object.assign(new EventEmitter(), {
+        getModelsArray: () => messages,
+        get: id => messages.find(message => message.id._serialized === id),
+    });
+    const browser = {
+        location: { origin: "https://web.whatsapp.com" },
+        Blob,
+        FileReader: class {
+            async readAsDataURL(blob) {
+                this.result = "data:application/pdf;base64," + Buffer.from(await blob.arrayBuffer()).toString("base64");
+                this.onload();
+            }
+        },
+        window: {
+            require(name) {
+                if (name === "WAWebCollections") return { Msg: msg };
+                if (name === "WAWebUserPrefsMeUser") return { getMaybeMeLidUser: () => self };
+                throw new Error("Unknown browser module");
+            },
+        },
+    };
+    const config = { owner, topic, selfPdfNotBefore: now - 50, subscription: { startedAt } };
+    const options = {
+        db: jobs, config, subscriptionId,
+        tool: (_tool, { script }) => runInNewContext("(async () => {" + script + "})()", browser),
+        extract: value => value?.message,
+        encrypt: value => value,
+        decrypt: value => value,
+        status: () => {},
+        sendPdf: (value, metadata) => deliverSelfPdf(value, metadata, socket),
+    };
+    try {
+        const connector = await listen(createServer(createConnector(db, origin, key, delivery, owner, links)), 0, "127.0.0.1");
+        servers.push(connector);
+        local = "http://127.0.0.1:" + connector.address().port;
+        const broker = await listen(createServer(createEventDeliveryApp(delivery, links)), socket);
+        servers.push(broker);
+        db.prepare("INSERT INTO demo_subscriptions VALUES (?, ?, ?, ?, ?, ?)").run(
+            subscriptionId, owner, topic, target, "whsec_" + randomBytes(32).toString("base64"), Date.now() + 60_000
+        );
+        const wrongOwnerBody = { id: "wa_" + "1".repeat(64), owner: "different", subscriptionId,
+            topic, timestamp: now, name: "fixture.pdf" };
+        assert.equal(await deliverSelfPdf(pdf, wrongOwnerBody, socket), 410);
+        assert.equal(await deliverSelfPdf(Buffer.from("not a PDF"), { ...wrongOwnerBody, owner }, socket), 422);
+        const forwarder = createSelfPdfForwarder(options);
+        await forwarder.run(77);
+        await forwarder.run(77);
+        const newForwarder = createSelfPdfForwarder(options);
+        await newForwarder.run(77);
+        assert.equal(arrivals.length, 1);
+        assert.equal(jobs.prepare("SELECT COUNT(*) AS count FROM self_pdf_jobs").get().count, 1);
+        assert.equal(jobs.prepare("SELECT payload FROM self_pdf_jobs").get().payload, null);
+        assert.equal((await fetch(local + arrivals[0], { method: "HEAD" })).status, 200);
+        delivery.revoke(subscriptionId, owner);
+        assert.equal((await fetch(local + arrivals[0])).status, 404);
+    } finally {
+        links.close();
+        for (const server of servers.reverse()) {
+            const closed = new Promise(resolve => server.close(resolve));
+            server.closeAllConnections();
+            await closed;
+        }
+        db.close();
+        jobs.close();
+        rmSync(work, { recursive: true, force: true });
+    }
+});
 
 test("the Unix broker stops delivery after the connector acknowledges unsubscribe", async () => {
     const work = mkdtempSync(join(tmpdir(), "lb-delivery-"));

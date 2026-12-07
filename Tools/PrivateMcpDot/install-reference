@@ -3,36 +3,53 @@ set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 prefix=
-case "$#" in
-    0)
-        if (( EUID != 0 )); then
-            printf '%s\n' "Run with sudo to install the reference files." >&2
-            exit 1
-        fi
-        /usr/bin/node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 24 || (major === 24 && minor < 2)) process.exit(1)' ||
-            { printf '%s\n' "Install Node.js 24.2 or later at /usr/bin/node." >&2; exit 1; }
-        command -v npm >/dev/null
-        ;;
-    2)
-        if [[ $1 != --stage || ! -d $2 ]]; then
-            printf '%s\n' "Usage: install-reference [--stage EMPTY_DIRECTORY]" >&2
-            exit 2
-        fi
-        prefix=$(cd -- "$2" && pwd)
-        if [[ -n $(find "$prefix" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
-            printf '%s\n' "The staging directory must be empty." >&2
-            exit 2
-        fi
-        ;;
-    *)
-        printf '%s\n' "Usage: install-reference [--stage EMPTY_DIRECTORY]" >&2
+origin=
+operator=
+topic=whatsapp
+self_pdfs=0
+
+usage() {
+    printf '%s\n' 'Usage: install-reference [--stage EMPTY_DIRECTORY] [--origin https://HOST --owner OPERATOR [--topic TOPIC] [--auto-self-pdfs]]' >&2
+    exit 2
+}
+
+while (( $# )); do
+    case "$1" in
+        --stage) [[ $# -ge 2 && -d $2 ]] || usage; prefix=$(cd -- "$2" && pwd); shift 2 ;;
+        --origin) [[ $# -ge 2 && -n $2 ]] || usage; origin=$2; shift 2 ;;
+        --owner) [[ $# -ge 2 && -n $2 ]] || usage; operator=$2; shift 2 ;;
+        --topic) [[ $# -ge 2 && -n $2 ]] || usage; topic=$2; shift 2 ;;
+        --auto-self-pdfs) self_pdfs=1; shift ;;
+        *) usage ;;
+    esac
+done
+
+slug='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
+dns_label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+if [[ -n $origin || -n $operator ]]; then
+    [[ $origin =~ ^https://$dns_label(\.$dns_label)+$ && ${#origin} -le 261 && $operator =~ $slug && $topic =~ $slug ]] || usage
+elif [[ $topic != whatsapp || $self_pdfs == 1 ]]; then
+    usage
+fi
+
+if [[ -n $prefix ]]; then
+    if [[ -n $(find "$prefix" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
+        printf '%s\n' "The staging directory must be empty." >&2
         exit 2
-        ;;
-esac
+    fi
+elif (( EUID != 0 )); then
+    printf '%s\n' "Run with sudo to install the reference files." >&2
+    exit 1
+else
+    /usr/bin/node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 24 || (major === 24 && minor < 2)) process.exit(1)' ||
+        { printf '%s\n' "Install Node.js 24.2 or later at /usr/bin/node." >&2; exit 1; }
+    command -v npm >/dev/null
+fi
 
 dest="$prefix/usr/local/libexec/ladybird-private-ui"
 units="$prefix/etc/systemd/system"
 nginx="$prefix/etc/nginx/snippets"
+configuration="$prefix/etc/ladybird-private-ui"
 if [[ -z $prefix ]]; then
     for existing in "$dest" "$units"/{ladybird-private-*,ladybird-*-pdf*,ladybird-dot-forwarder*,ladybird-whatsapp-tools*,ladybird-event-delivery*,codex-webhook*}; do
         if [[ -e $existing || -L $existing ]]; then
@@ -46,11 +63,20 @@ if [[ -z $prefix ]]; then
             exit 1
         fi
     done
+    if [[ -n $origin ]]; then
+        for existing in "$configuration"/{instance.env,dot-forwarder.json}; do
+            if [[ -e $existing || -L $existing ]]; then
+                printf 'Configuration already exists at %s. Keep the existing instance settings.\n' "$existing" >&2
+                exit 1
+            fi
+        done
+    fi
     staging=$(mktemp -d)
     trap 'rm -rf -- "$staging"' EXIT
     dest="$staging$dest"
     units="$staging$units"
     nginx="$staging$nginx"
+    configuration="$staging$configuration"
 fi
 
 sidecar="$source_dir/../UnkernelSandboxMCP"
@@ -64,6 +90,18 @@ install -m 0644 "$sidecar/"*.mjs "$sidecar/"package*.json "$dest/UnkernelSandbox
 install -m 0644 "$artifact_bus/"*.mjs "$dest/ArtifactBus/"
 install -m 0644 "$source_dir/systemd/"* "$units/"
 install -m 0644 "$source_dir/nginx/"* "$nginx/"
+install -m 0644 "$source_dir/DOT-TASK.md" "$dest/"
+if [[ -n $origin ]]; then
+    install -d -m 0750 "$configuration"
+    (
+        umask 077
+        now=$(date +%s)
+        printf 'LADYBIRD_PUBLIC_ORIGIN=%s\nLADYBIRD_DOT_OWNER=%s\nLADYBIRD_DOT_SELF_PDF_NOT_BEFORE=%s\n' \
+            "$origin" "$operator" "$((now * self_pdfs))" > "$configuration/instance.env"
+        printf '{"topic":"%s","notBefore":%s}\n' "$topic" "$now" > "$configuration/dot-forwarder.json"
+    )
+    sed -e "s|<ORIGEN_HTTPS>|$origin|g" -e "s|<TOPIC>|$topic|g" "$source_dir/DOT-TASK.md" > "$dest/DOT-TASK.md"
+fi
 
 if [[ -z $prefix ]]; then
     npm --prefix "$dest" ci --omit=dev --ignore-scripts
@@ -72,6 +110,12 @@ if [[ -z $prefix ]]; then
     cp -a -- "$dest" /usr/local/libexec/
     install -m 0644 "$units/"* /etc/systemd/system/
     install -m 0644 "$nginx/"* /etc/nginx/snippets/
+    if [[ -n $origin ]]; then
+        if [[ ! -d /etc/ladybird-private-ui ]]; then
+            install -d -m 0750 /etc/ladybird-private-ui
+        fi
+        install -m 0600 "$configuration/"* /etc/ladybird-private-ui/
+    fi
     printf '%s\n' "Reference files installed. Configure the service accounts, credentials and TLS as described in README.md."
 else
     printf 'Reference files staged in %s.\n' "$prefix"

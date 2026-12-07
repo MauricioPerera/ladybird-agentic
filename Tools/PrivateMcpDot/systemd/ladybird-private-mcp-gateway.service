@@ -8,6 +8,7 @@ Type=exec
 User=ladybird-ui
 Group=ladybird-ui
 EnvironmentFile=/etc/ladybird-private-ui/gateway.env
+EnvironmentFile=-/etc/ladybird-private-ui/instance.env
 LoadCredential=ladybird-document-approval:/etc/ladybird-private-ui/document-approval-token
 StateDirectory=ladybird-whatsapp-links ladybird-archives
 StateDirectoryMode=0700

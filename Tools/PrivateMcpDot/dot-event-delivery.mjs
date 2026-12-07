@@ -4,20 +4,31 @@ const deliverySocket = "/run/ladybird-event-delivery.sock";
 
 export function deliverEvent(owner, subscriptionId, event, socketPath = deliverySocket) {
     const body = JSON.stringify({ owner, subscriptionId, event });
+    return post(socketPath, "/deliver", body, { "Content-Type": "application/json" });
+}
+
+export function deliverSelfPdf(pdf, metadata, socketPath = deliverySocket) {
+    return post(socketPath, "/self-pdf", pdf, {
+        "Content-Type": "application/pdf",
+        "X-Ladybird-Pdf": Buffer.from(JSON.stringify(metadata)).toString("base64url"),
+    });
+}
+
+function post(socketPath, path, body, headers) {
     return new Promise((resolve, reject) => {
         const client = request(
             {
                 socketPath,
-                path: "/deliver",
+                path,
                 method: "POST",
                 signal: AbortSignal.timeout(20_000),
-                headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
+                headers: { ...headers, "Content-Length": Buffer.byteLength(body) },
             },
             response => {
                 response.on("error", reject);
                 if (response.statusCode !== 200) {
                     response.resume();
-                    resolve(response.statusCode === 410 ? 410 : 503);
+                    resolve([410, 413, 422].includes(response.statusCode) ? response.statusCode : 503);
                     return;
                 }
                 let json = "";

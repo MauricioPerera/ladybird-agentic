@@ -25,7 +25,7 @@ const subscribe = identity.extend({
 });
 const eventDefinition = {
     name: eventName,
-    description: "Se publicó un mensaje de prueba en un tema de tu cuenta.",
+    description: "Actividad de Ladybird en tu cuenta. data.text contiene un objeto JSON; whatsapp_attachment incluye el enlace temporal al PDF desde el primer evento.",
     delivery: ["webhook"],
     inputSchema: z.toJSONSchema(filter),
     payloadSchema: z.toJSONSchema(payload),
@@ -37,7 +37,8 @@ export function initializeEventSubscriptions(db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS demo_subscriptions (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, topic TEXT NOT NULL,
     url TEXT NOT NULL, secret TEXT NOT NULL, expires_at INTEGER NOT NULL
-  )`);
+  );
+  CREATE TABLE IF NOT EXISTS demo_subscription_starts (id TEXT PRIMARY KEY, started_at INTEGER NOT NULL)`);
 }
 
 export function registerMcpEvents(
@@ -48,6 +49,8 @@ export function registerMcpEvents(
 ) {
     const upsert = db.prepare(`INSERT INTO demo_subscriptions VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, expires_at = excluded.expires_at`);
+
+    const rememberStart = db.prepare("INSERT OR IGNORE INTO demo_subscription_starts VALUES (?, ?)");
 
     function requireAccount(auth: AuthInfo | undefined) {
         const owner = auth && accountIdFromAuth(auth);
@@ -106,8 +109,17 @@ export function registerMcpEvents(
             }
 
             const oneDayMs = 24 * 60 * 60 * 1000;
-            const expiresAt = Date.now() + Math.min(params.ttlMs ?? oneDayMs, oneDayMs);
-            upsert.run(id, owner, params.arguments.topic, url, secret, expiresAt);
+            const startedAt = Date.now();
+            const expiresAt = startedAt + Math.min(params.ttlMs ?? oneDayMs, oneDayMs);
+            db.exec("BEGIN IMMEDIATE");
+            try {
+                upsert.run(id, owner, params.arguments.topic, url, secret, expiresAt);
+                rememberStart.run(id, startedAt);
+                db.exec("COMMIT");
+            } catch (error) {
+                db.exec("ROLLBACK");
+                throw error;
+            }
             console.info("callback.verified", { subscriptionId: id, host: new URL(url).hostname });
             return { id, refreshBefore: new Date(expiresAt).toISOString(), cursor: null, truncated: false };
         }

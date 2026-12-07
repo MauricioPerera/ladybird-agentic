@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { createPdfEvents } from "./dot-pdf-event.ts";
 import { DatabaseSync } from "node:sqlite";
 import express from "express";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
@@ -10,13 +12,21 @@ import { registerMcpEvents } from "./mcp-events.ts";
 import { createEventDelivery, createEventDeliveryApp } from "./event-delivery.ts";
 import { registerLadybirdChatTools } from "./dot-whatsapp-tools.ts";
 
-export function createConnector(db: DatabaseSync, origin: URL, password: string, delivery = createEventDelivery(db)) {
+export function createConnector(
+    db: DatabaseSync,
+    origin: URL,
+    password: string,
+    delivery = createEventDelivery(db),
+    accountId = demoAccount,
+    pdfEvents?: ReturnType<typeof createPdfEvents>
+) {
     const app = express();
     app.disable("x-powered-by");
     app.set("trust proxy", "loopback");
     const resource = new URL("/mcp", origin);
-    const { provider, consent } = createDemoAuth(db, resource, password);
-    const owner = (auth: AuthInfo) => (auth.extra?.accountId === demoAccount ? demoAccount : undefined);
+    const { provider, consent } = createDemoAuth(db, resource, password, accountId);
+    const owner = (auth: AuthInfo) => (auth.extra?.accountId === accountId ? accountId : undefined);
+    pdfEvents?.registerPublic(app);
 
     app.get("/healthz", (_req, res) => {
         res.json({ ok: true });
@@ -69,11 +79,21 @@ if (import.meta.main) {
     if (!password || !/^[A-Za-z0-9_-]{43}$/.test(password)) {
         throw new Error("Set MCP_DEMO_PASSWORD to 32 random bytes encoded as base64url");
     }
+    const accountId = process.env.LADYBIRD_DOT_OWNER ?? demoAccount;
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(accountId)) {
+        throw new Error("Set LADYBIRD_DOT_OWNER to a local operator identifier (1–64 letters, digits, dots, dashes or underscores)");
+    }
     const db = new DatabaseSync("/var/lib/codex-webhook/events.sqlite");
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL");
     const delivery = createEventDelivery(db);
-    if (process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === "1") {
-        createEventDeliveryApp(delivery).listen({ fd: 3 });
+    const runtime = process.env.RUNTIME_DIRECTORY;
+    const pdfSince = Number(process.env.LADYBIRD_DOT_SELF_PDF_NOT_BEFORE ?? 0);
+    if (!Number.isSafeInteger(pdfSince) || pdfSince < 0) {
+        throw new Error("LADYBIRD_DOT_SELF_PDF_NOT_BEFORE must be a Unix timestamp in seconds, or 0 to disable");
     }
-    createConnector(db, origin, password, delivery).listen(8791, "127.0.0.1");
+    const pdfEvents = runtime && pdfSince ? createPdfEvents(origin, join(runtime, "pdf-links"), password, delivery, pdfSince) : undefined;
+    if (process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === "1") {
+        createEventDeliveryApp(delivery, pdfEvents).listen({ fd: 3 });
+    }
+    createConnector(db, origin, password, delivery, accountId, pdfEvents).listen(8791, "127.0.0.1");
 }

@@ -6,14 +6,16 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { eventName } from "./mcp-events.ts";
 import { deliverEvent } from "./dot-event-delivery.mjs";
 import { createChatDirectory } from "./dot-whatsapp-directory.mjs";
+import { createSelfPdfForwarder } from "./dot-self-pdf-forwarder.mjs";
 
 const state = process.env.STATE_DIRECTORY;
 const config = JSON.parse(readFileSync(join(process.env.RUNTIME_DIRECTORY, "subscription.json"), "utf8"));
 const sha256 = value => createHash("sha256").update(value).digest("hex");
-const deadline = Math.min(config.subscription?.expires ?? Infinity, Date.now() + 5 * 60_000);
+const refreshMs = !config.subscription && config.selfPdfNotBefore ? 30_000 : 5 * 60_000;
+const deadline = Math.min(config.subscription?.expires ?? Infinity, Date.now() + refreshMs);
 const chatEventsKey = "Symbol.for('ladybird.whatsapp.chat-events.observer.v1')";
 const chatEventsObserver = readFileSync(new URL("./whatsapp-chat-events.js", import.meta.url), "utf8");
-const selectedChatsKey = "Symbol.for('ladybird.whatsapp.selected-chats.observer.v1')";
+const selectedChatsKey = "Symbol.for('ladybird.whatsapp.selected-chats.observer.v2')";
 const selectedChatsSource = readFileSync(new URL("./whatsapp-selected-chats.js", import.meta.url), "utf8");
 const installChatEvents = `const { Chat, Msg } = window.require('WAWebCollections');
 const me = window.require('WAWebUserPrefsMeUser');
@@ -483,7 +485,15 @@ async function configureWatches(tabId) {
             script: `
         const { Msg } = window.require('WAWebCollections');
         const installed = (${selectedChatsSource})(Msg);
-        if (installed) globalThis[${selectedChatsKey}].update(${JSON.stringify(directory.watches())});
+        if (installed) {
+            const own = [];
+            if (${Boolean(config.selfPdfNotBefore)}) {
+                const me = window.require("WAWebUserPrefsMeUser");
+                own.push(...[me.getMaybeMePnUser?.(), me.getMaybeMeLidUser?.(), me.getMaybeMeUser?.()]
+                    .map(id => typeof id === "string" ? id : id?._serialized).filter(Boolean));
+            }
+            globalThis[${selectedChatsKey}].update(${JSON.stringify(directory.watches())}, own);
+        }
         return {ladybirdToDot:true, message:{installed}};
     `,
         })
@@ -499,6 +509,7 @@ let nextDirectoryRead = 0;
 const socketEnabled = process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === "1";
 if (socketEnabled) await directory.start();
 const target = callback();
+const selfPdfs = createSelfPdfForwarder({ db, config, subscriptionId: target, tool, extract, encrypt, decrypt, status });
 while (Date.now() < deadline) {
     try {
         tabId ??= await connect();
@@ -550,6 +561,13 @@ while (Date.now() < deadline) {
             await queueWhatsAppLinks();
         } catch {
             status("La consulta de vinculaciones de WhatsApp se reintentará.");
+        }
+        if (tabId !== undefined && selfPdfs) {
+            try {
+                if ((await selfPdfs.run(tabId)) === "refresh") break;
+            } catch {
+                status("La consulta de PDFs nuevos se reintentará.");
+            }
         }
         if ((await deliver(target)) === "refresh") break;
     }

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { createPdfEvents } from "./dot-pdf-event.ts";
 import express from "express";
 import { z } from "zod";
 import { eventName, initializeEventSubscriptions, postSigned } from "./mcp-events.ts";
@@ -22,11 +23,17 @@ export function createEventDelivery(db: DatabaseSync, send: typeof postSigned = 
         WHERE id = ? AND owner = ? AND topic = ? AND expires_at > ?
     `);
     const remove = db.prepare("DELETE FROM demo_subscriptions WHERE id = ? AND owner = ?");
+    const removeStart = db.prepare("DELETE FROM demo_subscription_starts WHERE id = ?");
     const inFlight = new Map<string, Set<AbortController>>();
 
     return {
+        isActive(id: string, owner: string, topic: string) {
+            return active.get(id, owner, topic, Date.now()) !== undefined;
+        },
+
         revoke(id: string, owner: string) {
             if (!remove.run(id, owner).changes) return;
+            removeStart.run(id);
             for (const attempt of inFlight.get(id) ?? []) attempt.abort();
         },
 
@@ -72,9 +79,13 @@ export function createEventDelivery(db: DatabaseSync, send: typeof postSigned = 
     };
 }
 
-export function createEventDeliveryApp(delivery: ReturnType<typeof createEventDelivery>) {
+export function createEventDeliveryApp(
+    delivery: ReturnType<typeof createEventDelivery>,
+    pdfEvents?: ReturnType<typeof createPdfEvents>
+) {
     const app = express();
     app.disable("x-powered-by");
+    pdfEvents?.registerPrivate(app);
     app.post("/deliver", express.json({ limit: "8kb" }), async (req, res) => {
         const input = deliveryRequest.safeParse(req.body);
         if (!input.success) {

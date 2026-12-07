@@ -46,10 +46,13 @@ Usa los usuarios de servicio `ladybird-ui` y `codex-webhook`, cada uno con un gr
 Desde la raíz de una copia del repo, instala los archivos de referencia y las dependencias de Node con un comando:
 
 ```sh
-sudo bash Tools/PrivateMcpDot/install-reference
+sudo bash Tools/PrivateMcpDot/install-reference \
+  --origin https://ladybird.example.com --owner mi-cuenta --topic whatsapp --auto-self-pdfs
 ```
 
-El instalador está pensado para instalaciones nuevas. Coloca los componentes de Ladybird, Unkernel y Artifact Bus, las unidades systemd y los fragmentos de Nginx. El operador configura las cuentas de servicio, las credenciales y el host HTTPS antes de arrancarlos. Para revisar el contenido a instalar, crea un directorio vacío y ejecuta `bash Tools/PrivateMcpDot/install-reference --stage DIRECTORIO`. Esa opción prepara la estructura de archivos.
+El instalador está pensado para instalaciones nuevas. Usa tu dominio y un identificador local estable para tu cuenta operadora en `--owner`. El identificador no es el número de WhatsApp ni una credencial de ChatGPT. El instalador escribe la configuración local y deja `/usr/local/libexec/ladybird-private-ui/DOT-TASK.md` con ese dominio y tema. Usa `--stage DIRECTORIO_VACÍO` junto con los mismos argumentos para inspeccionar los archivos sin instalar. También se puede ejecutar sin argumentos y configurar la instancia manualmente.
+
+`--auto-self-pdfs` autoriza el envío automático a tu Dot de los **PDFs nuevos de tu chat contigo mismo en Personal**. Omite la opción si prefieres activar únicamente las herramientas y avisos existentes. El operador todavía configura las cuentas de servicio de Linux, las credenciales y el host HTTPS antes de arrancar.
 
 Ejecuta [la preparación de Alpine para datos](../UnkernelSandboxMCP/README.md#one-time-offline-python-3--datadocs-provisioning-alpine) y coloca la imagen resultante con Poppler en `/var/lib/ladybird-unkernel/alpine-data.img`, con acceso de lectura para el lector. Conserva el caché de Unkernel en `/var/lib/ladybird-unkernel/cache` si la preparación lo requiere. El lector se ejecuta con la descarga deshabilitada.
 
@@ -59,15 +62,16 @@ Usa archivos de configuración administrados por root. Crea y conserva los secre
 
 | Archivo                                            | Valor                                                                                                                                                        |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/etc/ladybird-private-ui/instance.env` | El instalador escribe `LADYBIRD_PUBLIC_ORIGIN`, `LADYBIRD_DOT_OWNER` y `LADYBIRD_DOT_SELF_PDF_NOT_BEFORE`. Conserva el identificador de operador al actualizar una instancia. El último valor indica el momento de activación en segundos Unix, o cero para desactivar los PDFs automáticos. |
 | `/etc/ladybird-private-ui/gateway.env`             | `LADYBIRD_PUBLIC_ORIGIN=https://ladybird.example.com`, con el host DNS real y sin barra final. `LADYBIRD_EXECUTABLE` con la ruta al ejecutable o a `AppRun`. |
 | `/etc/ladybird-private-ui/connector.env`           | `MCP_DEMO_PASSWORD` con 32 bytes aleatorios codificados en base64url, sin relleno. Conserva ese valor para que siga disponible el alta de Authenticator.     |
 | `/etc/ladybird-private-ui/document-approval-token` | 32 bytes aleatorios en hexadecimal. systemd entrega este secreto al conector y al gateway.                                                                   |
 | `/var/lib/ladybird-ui/mcp-gateway-token`           | Otro valor aleatorio de 32 bytes en hexadecimal, propiedad de `ladybird-ui` y con modo `0600`.                                                               |
-| `/etc/ladybird-private-ui/dot-forwarder.json`      | Un objeto con `owner` igual a `demo-user`, un `topic` elegido por el operador y `notBefore` con la hora Unix en segundos desde la que corresponde notificar. |
+| `/etc/ladybird-private-ui/dot-forwarder.json`      | El instalador escribe `topic` y `notBefore`. Este último indica desde cuándo enviar los avisos de actividad, en segundos Unix. |
 
 La lectura de mensajes de texto en Dot se habilita con el ajuste descrito en [Lectura de mensajes recientes en Dot](#lectura-de-mensajes-recientes-en-dot).
 
-Por ejemplo, el archivo del forwarder puede usar `{"owner":"demo-user","topic":"whatsapp-work","notBefore":0}` en una instalación nueva y vacía. Al migrar datos existentes, usa como `notBefore` el momento de activación.
+Para configurar una instalación anterior a mano, conserva su tema y su `notBefore`. El identificador del conector y del forwarder proviene de `LADYBIRD_DOT_OWNER` en `instance.env` y vale `demo-user` por defecto en instalaciones anteriores. Si `dot-forwarder.json` lleva un `owner` explícito, debe coincidir con ese valor. Para activar los PDFs automáticos, fija `LADYBIRD_DOT_SELF_PDF_NOT_BEFORE` en `instance.env` a los segundos Unix del momento de activación.
 
 Incluye `/etc/nginx/snippets/ladybird-private-mcp.nginx.conf` en el servidor TLS del dominio configurado. Ese archivo publica el conector, las vistas acotadas y la descarga por enlace privado; el MCP nativo y el gateway siguen en loopback. Valida Nginx y arranca los servicios:
 
@@ -100,7 +104,11 @@ with sqlite3.connect("/var/lib/codex-webhook/events.sqlite", timeout=5) as datab
 PY
 ```
 
-Vuelve al formulario, escanea el QR de alta y autoriza con el código de tu app. Para renovar el catálogo del plugin, usa **Refresh tools**. Suscribe a Dot a `demo.message.created` con el `topic` del forwarder. La entrega firma el cuerpo por HTTPS y deduplica cada evento por su identificador. El forwarder pide cada envío al conector por un socket Unix privado. El conector comprueba la suscripción vigente antes de entregar y cancela los intentos en curso cuando procesa la baja. Configura en Dot estas respuestas al JSON de `data.text`:
+Vuelve al formulario, escanea el QR de alta y autoriza con el código de tu app. Para renovar el catálogo del plugin, usa **Refresh tools**. Suscribe a Dot a `demo.message.created` con el `topic` del forwarder. La entrega firma el cuerpo por HTTPS y deduplica cada evento por su identificador. El forwarder pide cada envío al conector por un socket Unix privado. El conector comprueba la suscripción vigente antes de entregar y cancela los intentos en curso cuando procesa la baja. Activa una sola vez la regla para PDFs de la [plantilla de Dot](DOT-TASK.md). Usa la copia que personalizó el instalador o reemplaza `<ORIGEN_HTTPS>` y `<TOPIC>` en la plantilla. Si ya tienes una tarea en el mismo tema, agrega la regla a esa tarea. El forwarder selecciona una suscripción vigente por operador y tema.
+
+El forwarder obtiene la identidad del chat propio de la sesión vinculada de WhatsApp Web en Personal. Solo prepara PDFs nuevos que ya estén disponibles para esa sesión. El conector conserva temporalmente el PDF de hasta 32 MiB y verifica que la suscripción siga activa. El primer evento incluye `tipo: whatsapp_attachment`, `nombre`, `mime`, `enlace` y `expires_at` en `data.text`. No se emite un aviso previo ni se requiere otro evento para abrir el enlace. Si el envío falla, el servicio reintenta con el mismo identificador. La cola guarda un descriptor cifrado y deduplica los documentos que ya entregó. El enlace vence a los diez minutos y deja de servir si se revoca la suscripción. La lectura de otros PDFs en Personal sigue usando Google Authenticator.
+
+Puedes conservar en la misma tarea las reglas de los eventos existentes.
 
 - `source: "ladybird", tipo: "whatsapp_linked"`. Avisa del perfil indicado por `containerId` y conserva `linkRequestId` para correlación.
 - `source: "ladybird", tipo: "whatsapp_pdf_approved"`. Si la aprobación sigue vigente, llama a `read_whatsapp_shared_pdf` con los campos `chatId`, `filename` y `approvalId` del evento. Informa del estado, las páginas y la extracción parcial.
@@ -110,6 +118,8 @@ Vuelve al formulario, escanea el QR de alta y autoriza con el código de tu app.
 La herramienta que emite el enlace de Work pertenece al gateway privado. El ID de solicitud permite que una futura integración de Dot vincule el evento al enlace que emita. La extensión del catálogo público de Dot para generar enlaces queda como paso siguiente.
 
 ## Actualizar una instalación de referencia
+
+Para actualizar a una versión con PDFs automáticos, prepara un staging con el mismo dominio, operador y tema del despliegue. Respalda el código y las unidades activas. Actualiza juntos `server.ts`, `mcp-events.ts`, `event-delivery.ts`, `dot-demo-auth.ts`, `dot-event-delivery.mjs`, `dot-forwarder.mjs`, `dot-pdf-event.ts`, `dot-self-pdf-forwarder.mjs`, `whatsapp-self-pdfs.js`, `whatsapp-selected-chats.js`, `prepare-dot-subscription.py` y la plantilla. Copia también las unidades y el fragmento Nginx de la referencia o integra sus cambios en tus archivos activos. Si habilitas el envío, configura `LADYBIRD_DOT_SELF_PDF_NOT_BEFORE` en `instance.env`. Valida Nginx, ejecuta `systemctl daemon-reload` y reinicia el conector y el forwarder. Conserva tus bases y credenciales.
 
 Si tu instalación ya tiene el servicio `ladybird-event-delivery.socket` y el lector de PDFs con identidad verificada, puedes añadir la lectura de mensajes actualizando cuatro archivos. Usa la copia del repo que contiene esta versión. Este comando corresponde a la disposición que crea el instalador.
 

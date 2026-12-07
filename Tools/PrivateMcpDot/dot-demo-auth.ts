@@ -46,7 +46,7 @@ function isChatGptRedirect(uri: string) {
     );
 }
 
-export function createDemoAuth(db: DatabaseSync, resource: URL, password: string) {
+export function createDemoAuth(db: DatabaseSync, resource: URL, password: string, accountId = demoAccount) {
     db.exec(`CREATE TABLE IF NOT EXISTS demo_oauth_clients (
     id TEXT NOT NULL, resource TEXT NOT NULL, metadata TEXT NOT NULL,
     PRIMARY KEY (id, resource)
@@ -236,7 +236,7 @@ export function createDemoAuth(db: DatabaseSync, resource: URL, password: string
                 token,
                 resource,
                 scopes: [demoScope],
-                extra: { accountId: demoAccount },
+                extra: { accountId },
             };
         },
         async revokeToken(client, { token }) {

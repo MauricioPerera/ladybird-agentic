@@ -14,6 +14,7 @@ StateDirectoryMode=0700
 RuntimeDirectory=ladybird-dot-forwarder
 RuntimeDirectoryMode=0700
 Sockets=ladybird-whatsapp-tools.socket
+EnvironmentFile=-/etc/ladybird-private-ui/instance.env
 ExecStartPre=+/usr/bin/python3 -I -B /usr/local/libexec/ladybird-private-ui/prepare-dot-subscription.py
 ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning /usr/local/libexec/ladybird-private-ui/dot-forwarder.mjs
 Restart=always
