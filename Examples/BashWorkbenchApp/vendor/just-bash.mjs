@@ -23302,10 +23302,7 @@ var mf,
                 ["[:lower:]", "abcdefghijklmnopqrstuvwxyz"],
                 ["[:print:]", Array.from({ length: 95 }, (e, t) => String.fromCharCode(32 + t)).join("")],
                 ["[:punct:]", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"],
-                [
-                    "[:space:]",
-                    ` \t\n\r\f\v`,
-                ],
+                ["[:space:]", ` \t\n\r\f\v`],
                 ["[:upper:]", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"],
                 ["[:xdigit:]", "0123456789ABCDEFabcdef"],
             ])),
@@ -29871,14 +29868,12 @@ function _E(e, t, r, i, n) {
                         offset: l.index,
                         length: l[0].length,
                         string: l[0],
-                        captures: l
-                            .slice(1)
-                            .map((c, p) => ({
-                                offset: u?.[p + 1]?.[0] ?? null,
-                                length: c?.length ?? 0,
-                                string: c ?? "",
-                                name: null,
-                            })),
+                        captures: l.slice(1).map((c, p) => ({
+                            offset: u?.[p + 1]?.[0] ?? null,
+                            length: c?.length ?? 0,
+                            string: c ?? "",
+                            name: null,
+                        })),
                     },
                 ];
             } catch {
@@ -54592,9 +54587,7 @@ async function lT(e, t) {
     return await Xe(e, te.word(r.parts.map(Q4)));
 }
 function uT(e, t, r, i) {
-    let n =
-        e.state.env.get("IFS") ??
-        ` \t\n`;
+    let n = e.state.env.get("IFS") ?? ` \t\n`;
     if (n.length === 0) {
         if (i !== null && !t.startsWith(i)) return [];
         if (r === 0)
@@ -61907,10 +61900,7 @@ var R0 = "/usr/bin:/bin",
                 i = new Map([
                     ["HOME", this.useDefaultLayout ? "/home/user" : "/"],
                     ["PATH", R0],
-                    [
-                        "IFS",
-                        ` \t\n`,
-                    ],
+                    ["IFS", ` \t\n`],
                     ...P0,
                     ["PWD", r],
                     ["OLDPWD", r],
@@ -62111,10 +62101,7 @@ var R0 = "/usr/bin:/bin",
                 if (c.newShell) {
                     m.has("PATH") || m.set("PATH", R0);
                     for (let [E, I] of P0) m.has(E) || m.set(E, I);
-                    (m.set(
-                        "IFS",
-                        ` \t\n`
-                    ),
+                    (m.set("IFS", ` \t\n`),
                         m.set("OPTIND", "1"),
                         m.set("SHELLOPTS", yc(this.state.options)),
                         m.set("BASHOPTS", xc(this.state.shoptOptions)));

@@ -157,7 +157,10 @@ export function createChatDirectory(
                 ) {
                     return { error: "El identificador de aprobación no es válido." };
                 }
-                return readSharedPdf(chat, filename, request.approvalId);
+                if (request.mode !== undefined && !["text", "visual"].includes(request.mode)) {
+                    return { error: "Modo de lectura no válido." };
+                }
+                return readSharedPdf(chat, filename, request.approvalId, request.mode);
             }
             if (typeof request.query !== "string" || !request.query.trim() || request.query.length > 240) {
                 return { error: "Indica el nombre completo o parcial de un archivo." };

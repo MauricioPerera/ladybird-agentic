@@ -417,6 +417,7 @@ TOOLS = [
                 },
                 "container_id": CONTAINER_ID,
                 "chat_identity": {"type": "string", "maxLength": 160},
+                "mode": {"type": "string", "enum": ["text", "visual"]},
                 "approval_id": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_-]{43}$",
@@ -593,13 +594,15 @@ def shared_document_name(label):
     return title if 3 <= len(title) <= 240 and DOCUMENT_EXTENSION.search(title) else None
 
 
-def extract_pdf_in_unkernel(data):
+def extract_pdf_in_unkernel(data, *, visual=False):
     if not data.startswith(b"%PDF-"):
         raise ToolError("El adjunto descargado no es un PDF.")
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(90)
             connection.connect(PDF_SOCKET)
+            if visual:
+                connection.sendall(b"VPDF")
             connection.sendall(struct.pack("!I", len(data)))
             connection.sendall(data)
             with connection.makefile("rb") as response:
@@ -607,7 +610,8 @@ def extract_pdf_in_unkernel(data):
                 if len(header) != 4:
                     raise ValueError("missing PDF response header")
                 (length,) = struct.unpack("!I", header)
-                if not 0 < length <= 256 * 1024:
+                limit = 2 * 1024 * 1024 if visual else 256 * 1024
+                if not 0 < length <= limit:
                     raise ValueError("invalid PDF response length")
                 payload = response.read(length)
                 if len(payload) != length:
@@ -1763,6 +1767,9 @@ class Gateway:
             return self.browser_result(method, args, container_id=container_id, timeout=38, wait=False)
         if method == PDF_TOOL:
             approval_id = args.pop("approval_id", None)
+            mode = args.pop("mode", "text")
+            if mode not in ("text", "visual"):
+                raise ToolError("Modo de PDF no válido.")
             if set(args) not in ({"chat_name", "filename"}, {"chat_name", "filename", "chat_identity"}):
                 raise ToolError("Indica el nombre exacto del chat y del PDF.")
             name, filename = chat_name(args["chat_name"]), pdf_filename(args["filename"])
@@ -1781,7 +1788,9 @@ class Gateway:
             try:
                 browser_deadline = time.monotonic() + 80
                 selection = {"chat_name": name, "filename": filename, "chat_identity": identity}
-                challenge = self.prepare_pdf_approval(container_id, selection, approval_id, "read_pdf")
+                challenge = self.prepare_pdf_approval(
+                    container_id, selection, approval_id, "view_pdf" if mode == "visual" else "read_pdf"
+                )
                 if challenge is not None:
                     return challenge
                 document = selection["document"]
@@ -1794,7 +1803,11 @@ class Gateway:
                     "container_id": container_id,
                     "chat": name,
                     "filename": filename,
-                    **extract_pdf_in_unkernel(data),
+                    **(
+                        extract_pdf_in_unkernel(data, visual=True)
+                        if mode == "visual"
+                        else extract_pdf_in_unkernel(data)
+                    ),
                 }
             finally:
                 self.pdf_slot.release()
@@ -2298,7 +2311,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(name, str) or not isinstance(args, dict):
                     raise ToolError("Solicitud de herramienta inválida.")
                 output = self.gateway.use_tool(name, args)
+                images = output.pop("page_images", []) if name == PDF_TOOL else []
                 result = json_result(output)
+                result["content"].extend({"type": "image", "mimeType": "image/jpeg", "data": image} for image in images)
                 if name == "read_whatsapp_attachment":
                     result["content"].append(
                         {

@@ -1,3 +1,4 @@
+import { pdfToolResult } from "./pdf-tool-result.mjs";
 import { readPermissions, effectivePermission, permissionChangeEvent } from "./browser-permissions.mjs";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -362,9 +363,7 @@ async function callPrivateGateway(name, args, timeout) {
     });
     if (!result.ok) return { error: "El MCP privado de Ladybird no está disponible." };
     const reply = await result.json();
-    const details = reply.result?.structuredContent;
-    if (reply.result?.isError && typeof details?.error === "string") return { error: details.error };
-    return details ?? { error: "Ladybird no devolvió una respuesta válida." };
+    return pdfToolResult(reply, name, args);
 }
 
 async function readMessages(chat, limit) {
@@ -390,7 +389,7 @@ async function findSharedFiles(chat, query) {
     };
 }
 
-async function readSharedPdf(chat, filename, approvalId) {
+async function readSharedPdf(chat, filename, approvalId, mode = "text") {
     const details = await callPrivateGateway(
         "read_whatsapp_pdf",
         {
@@ -399,6 +398,7 @@ async function readSharedPdf(chat, filename, approvalId) {
             chat_identity: chat.remote,
             filename,
             approval_id: approvalId,
+            mode,
         },
         174_000
     );
@@ -422,13 +422,37 @@ async function readSharedPdf(chat, filename, approvalId) {
                 "Muestra el enlace al usuario para que autorice la lectura. Cuando confirme, repite la llamada con approvalId.",
         };
     }
-    if (details.processing !== "unkernel" || details.filename !== filename || typeof details.text !== "string") {
+    if (
+        mode === "visual" &&
+        details.processing === "unkernel" &&
+        details.filename === filename &&
+        details.mode === "visual" &&
+        Array.isArray(details.page_images) &&
+        details.page_images.length > 0
+    ) {
+        return {
+            filename,
+            pages: details.pages,
+            partial: details.truncated === true,
+            recovered: details.recovered === true,
+            processing: "unkernel",
+            mode,
+            page_images: details.page_images,
+        };
+    }
+    if (
+        mode === "visual" ||
+        details.processing !== "unkernel" ||
+        details.filename !== filename ||
+        typeof details.text !== "string"
+    ) {
         return { error: "No se pudo verificar que Unkernel leyó el PDF solicitado." };
     }
     return {
         filename,
         pages: details.pages,
         partial: details.truncated === true,
+        recovered: details.recovered === true,
         processing: "unkernel",
         text: details.text,
     };

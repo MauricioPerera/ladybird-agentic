@@ -28,6 +28,41 @@ gateway_module = load("whatsapp-read-mcp")
 
 
 class DeploymentPolicyTests(unittest.TestCase):
+    def test_continuous_document_grant_reads_different_pdfs_without_per_file_approval(self):
+        fixture = b"%PDF-test"
+        gateway = gateway_module.Gateway.__new__(gateway_module.Gateway)
+        gateway.pdf_slot = threading.BoundedSemaphore()
+        gateway.document_policy = policy
+        gateway.document_approvals = policy.DocumentApprovals("https://ladybird.example.test")
+        resolved = []
+
+        def browser_result(method, args, **kwargs):
+            self.assertEqual(kwargs["container_id"], "personal")
+            if method == "resolve_pdf_identity":
+                resolved.append(args["filename"])
+                return {
+                    "chat_id": "42@lid",
+                    "message_id": args["filename"],
+                    "sha256": hashlib.sha256(fixture).hexdigest(),
+                }
+            self.assertEqual(args["document"]["message_id"], args["filename"])
+            return fixture
+
+        gateway.browser_result = browser_result
+        with (
+            patch.object(gateway_module.agent_permission_policy, "documents_allowed", return_value=True),
+            patch.object(
+                gateway.document_approvals, "request", side_effect=AssertionError("Unexpected per-file approval")
+            ),
+            patch.object(gateway_module, "extract_pdf_in_unkernel", return_value={"pages": 2}),
+        ):
+            for filename in ("first.pdf", "second.pdf"):
+                result = gateway.use_tool(
+                    gateway_module.PDF_TOOL, {"container_id": "personal", "chat_name": "Fixture", "filename": filename}
+                )
+                self.assertEqual(result["pages"], 2)
+        self.assertEqual(resolved, ["first.pdf", "second.pdf"])
+
     def test_skill_requires_work_on_whatsapp(self):
         skills = policy.ScopedSkills(ROOT / "skills")
         tab = {"url": "https://web.whatsapp.com/", "mcp_access_mode": "same_origin"}

@@ -226,3 +226,28 @@ WhatsApp conservando su fecha de inicio. No conviertas los PDFs automaticos en
 aprobaciones por archivo. Antes de sustituir el paquete prueba un perfil separado,
 y guarda una copia en frio del perfil real, unidades, aplicacion y bases SQLite
 con un procedimiento de vuelta atras. La prueba no debe abrir chats ni publicar.
+
+
+## Recuperación de PDFs y lectura visual
+
+El lector conserva el hash del original y procesa únicamente una copia dentro de
+Unkernel. Si Poppler no puede leer su estructura, intenta reconstruirla con qpdf;
+no corta el archivo por el último marcador EOF ni omite páginas silenciosamente.
+La respuesta indica `recovered` cuando se utilizó esa recuperación. Los PDFs con
+contraseña siguen requiriendo su desbloqueo por el usuario.
+
+`read_whatsapp_shared_pdf(mode="visual")` devuelve hasta seis páginas JPEG como
+bloques de imagen MCP para que Dot use visión. El broker conserva esos bloques,
+además de los metadatos estructurados. El límite y `partial` siguen siendo explícitos.
+La autorización de documentos es la misma; cambiar el modo no pide un código por
+cada archivo. El texto vacío se identifica con `has_text=false` y `needs_vision=true`.
+
+Recrea el disco de datos con la versión actual de
+`Tools/UnkernelSandboxMCP/setup-alpine-python.mjs --profile data --out <disco-nuevo>`:
+incluye qpdf, Poppler y Pillow. La red solo se usa al preparar ese disco, sin cargar
+sesiones ni documentos. El servicio de lectura permanece sin red, sin acceso al
+perfil y con el disco en snapshot. No reemplaces una imagen en uso al prepararla.
+
+El worker admite `LADYBIRD_UNKERNEL_INSTALL`, `LADYBIRD_UNKERNEL_SIDECAR` y
+`LADYBIRD_UNKERNEL_NODE` para los directorios y el ejecutable de una instalación
+existente. Los valores predeterminados conservan el diseño de esta referencia.

@@ -49,8 +49,9 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
     const legacyId = "chat_" + createHmac("sha256", legacyKey).update("42@lid").digest("hex").slice(0, 36);
     db.prepare("INSERT INTO chat_subscriptions VALUES (?, ?, ?, ?, ?)").run(legacyId, "42@lid", "Fixture", "direct", 1);
     const archive = t.mock.fn(request => ({ selected: request.containerId }));
-    const directory = createChatDirectory(db, key, "owner", null, null, archive, read);
-    const otherProfile = createChatDirectory(db, key, "owner", null, null, archive, read, "work");
+    const pdf = t.mock.fn((chat, filename, approvalId, mode) => ({ profile: chat.containerId, filename, mode }));
+    const directory = createChatDirectory(db, key, "owner", null, pdf, archive, read);
+    const otherProfile = createChatDirectory(db, key, "owner", null, pdf, archive, read, "work");
     const nativeCall = t.mock.fn((method, args) => {
         if (method === "list_containers") return { containers: [{ id: "personal" }, { id: "work" }, { id: "other" }] };
         return { method, args };
@@ -115,6 +116,13 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
         chats: [chat],
     } = await ask("list");
     assert.equal(chat.id, legacyId);
+    assert.deepEqual(await ask("read_pdf", { chatId: chat.id, filename: "fixture.pdf", mode: "visual" }), {
+        profile: "personal",
+        filename: "fixture.pdf",
+        mode: "visual",
+    });
+    assert.ok((await ask("read_pdf", { chatId: chat.id, filename: "fixture.pdf", mode: "invalid" })).error);
+    assert.equal(pdf.mock.callCount(), 1);
     assert.equal(chat.subscribed, true);
     assert.equal(otherProfile.watches().length, 0);
     await ask("unsubscribe", { chatId: chat.id });
