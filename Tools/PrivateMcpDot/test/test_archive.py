@@ -21,6 +21,30 @@ gateway_module = importlib.import_module("whatsapp-read-mcp")
 PDF = b"%PDF-1.4 synthetic archive fixture"
 
 
+class RecentMessagesTests(unittest.TestCase):
+    def test_reader_revalidates_chat_before_returning_loaded_messages(self):
+        browser = Mock()
+        browser.whatsapp_tab.return_value = 7
+        browser.header_matches.return_value = True
+        browser.read_recent.return_value = {"mensajes": [{"tipo": "texto", "texto": "fixture"}]}
+        with patch.object(gateway_module.time, "sleep"):
+            result = gateway_module.Browser.read_chat(browser, "Fixture", 5, "42@lid")
+        self.assertEqual(result, browser.read_recent.return_value)
+        self.assertEqual(browser.check_shared_chat_identity.call_count, 2)
+        browser.read_recent.assert_called_once_with(7, "Fixture", 5)
+        browser.select_chat.assert_not_called()
+
+    def test_reader_rejects_content_when_active_chat_changes(self):
+        browser = Mock()
+        browser.whatsapp_tab.return_value = 7
+        browser.header_matches.return_value = True
+        changed = gateway_module.ViewChanged("fixture")
+        browser.check_shared_chat_identity.side_effect = [None, changed, changed, changed]
+        with patch.object(gateway_module.time, "sleep"), self.assertRaises(gateway_module.ToolError):
+            gateway_module.Browser.read_chat(browser, "Fixture", 5, "42@lid")
+        browser.read_recent.assert_called_once_with(7, "Fixture", 5)
+
+
 class ArchiveTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

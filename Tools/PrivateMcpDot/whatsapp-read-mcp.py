@@ -376,6 +376,7 @@ TOOLS = [
                     "description": "Nombre visible exacto del contacto o grupo.",
                 },
                 "container_id": CONTAINER_ID,
+                "chat_identity": {"type": "string", "maxLength": 160},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
             },
             ("chat_name",),
@@ -1041,13 +1042,20 @@ class Browser:
                 break
         raise ViewChanged("La lista cambió durante la consulta.")
 
-    def read_chat(self, name, limit):
+    def read_chat(self, name, limit, identity=None):
         tab = self.whatsapp_tab()
-        self.select_chat(tab, name)
+        if identity is None or not self.header_matches(tab, name):
+            search = name[1:] if identity is not None and name.startswith("@") else None
+            self.select_chat(tab, name, search_text=search)
         for _ in range(3):
             time.sleep(0.55)
             try:
-                return self.read_recent(tab, name, limit)
+                if identity is not None:
+                    self.check_shared_chat_identity(tab, name, identity)
+                result = self.read_recent(tab, name, limit)
+                if identity is not None:
+                    self.check_shared_chat_identity(tab, name, identity)
+                return result
             except ViewChanged:
                 continue
         raise ToolError("La lista de mensajes cambió durante la consulta.")
@@ -1388,7 +1396,7 @@ class Browser:
 
     def check_shared_chat_identity(self, tab, name, identity):
         if not self.header_matches(tab, name):
-            raise ViewChanged("El chat cambió durante la búsqueda de archivos.")
+            raise ViewChanged("El chat cambió durante la consulta.")
         if identity is None:
             return
         result = self.call(
@@ -1795,11 +1803,14 @@ class Gateway:
             not isinstance(approval_id, str) or not re.fullmatch(self.document_policy.ID_PATTERN, approval_id)
         ):
             raise ToolError("El identificador de aprobación no es válido.")
-        document = self.browser_result(
-            "resolve_pdf_identity", selection, container_id=DEFAULT_CONTAINER, timeout=38
-        )
+        document = self.browser_result("resolve_pdf_identity", selection, container_id=DEFAULT_CONTAINER, timeout=38)
         target = (
-            DEFAULT_CONTAINER, selection["chat_name"], document["chat_id"], selection["filename"], operation, document
+            DEFAULT_CONTAINER,
+            selection["chat_name"],
+            document["chat_id"],
+            selection["filename"],
+            operation,
+            document,
         )
         if approval_id is None:
             challenge = self.document_approvals.request(target)
@@ -2024,14 +2035,28 @@ class Gateway:
             ):
                 raise ToolError("Indica un nombre de archivo válido.")
             return {**browser.find_shared_files(chat_name(name), identity, query), "container_id": browser.container_id}
-        if method in {"read_whatsapp_messages", "read_whatsapp_attachment"}:
+        if method == "read_whatsapp_messages":
             name = chat_name(args.get("chat_name"))
-            key = "limit" if method == "read_whatsapp_messages" else "position"
-            count = args.get("limit", 5) if key == "limit" else args.get("position")
-            if set(args) - {"chat_name", key} or type(count) is not int or not 1 <= count <= 10:
+            count, identity = args.get("limit", 5), args.get("chat_identity")
+            if (
+                set(args) - {"chat_name", "chat_identity", "limit"}
+                or type(count) is not int
+                or not 1 <= count <= 10
+                or (
+                    "chat_identity" in args
+                    and (
+                        not isinstance(identity, str)
+                        or not re.fullmatch(r"[0-9-]{1,100}@(g\.us|c\.us|lid|s\.whatsapp\.net)", identity)
+                    )
+                )
+            ):
+                raise ToolError("Indica un chat válido y un límite de 1 a 10 mensajes.")
+            return {**browser.read_chat(name, count, identity), "container_id": browser.container_id}
+        if method == "read_whatsapp_attachment":
+            name = chat_name(args.get("chat_name"))
+            count = args.get("position")
+            if set(args) - {"chat_name", "position"} or type(count) is not int or not 1 <= count <= 10:
                 raise ToolError("Indica el nombre visible exacto y un número de mensaje entre 1 y 10.")
-            if method == "read_whatsapp_messages":
-                return {**browser.read_chat(name, count), "container_id": browser.container_id}
             data, mime, _ = browser.read_attachment(name, count)
             return {**self.publish_attachment(data, mime), "container_id": browser.container_id}
 

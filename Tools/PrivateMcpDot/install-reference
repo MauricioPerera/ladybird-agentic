@@ -1,0 +1,78 @@
+#!/bin/bash
+set -euo pipefail
+
+source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+prefix=
+case "$#" in
+    0)
+        if (( EUID != 0 )); then
+            printf '%s\n' "Run with sudo to install the reference files." >&2
+            exit 1
+        fi
+        /usr/bin/node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 24 || (major === 24 && minor < 2)) process.exit(1)' ||
+            { printf '%s\n' "Install Node.js 24.2 or later at /usr/bin/node." >&2; exit 1; }
+        command -v npm >/dev/null
+        ;;
+    2)
+        if [[ $1 != --stage || ! -d $2 ]]; then
+            printf '%s\n' "Usage: install-reference [--stage EMPTY_DIRECTORY]" >&2
+            exit 2
+        fi
+        prefix=$(cd -- "$2" && pwd)
+        if [[ -n $(find "$prefix" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
+            printf '%s\n' "The staging directory must be empty." >&2
+            exit 2
+        fi
+        ;;
+    *)
+        printf '%s\n' "Usage: install-reference [--stage EMPTY_DIRECTORY]" >&2
+        exit 2
+        ;;
+esac
+
+dest="$prefix/usr/local/libexec/ladybird-private-ui"
+units="$prefix/etc/systemd/system"
+nginx="$prefix/etc/nginx/snippets"
+if [[ -z $prefix ]]; then
+    for existing in "$dest" "$units"/{ladybird-private-*,ladybird-*-pdf*,ladybird-dot-forwarder*,ladybird-whatsapp-tools*,ladybird-event-delivery*,codex-webhook*}; do
+        if [[ -e $existing || -L $existing ]]; then
+            printf 'An installation already exists at %s. Use the update instructions in README.md.\n' "$existing" >&2
+            exit 1
+        fi
+    done
+    for snippet in "$source_dir/nginx/"*; do
+        if [[ -e "$nginx/${snippet##*/}" || -L "$nginx/${snippet##*/}" ]]; then
+            printf 'An Nginx snippet already exists at %s. Keep the existing host configuration.\n' "$nginx/${snippet##*/}" >&2
+            exit 1
+        fi
+    done
+    staging=$(mktemp -d)
+    trap 'rm -rf -- "$staging"' EXIT
+    dest="$staging$dest"
+    units="$staging$units"
+    nginx="$staging$nginx"
+fi
+
+sidecar="$source_dir/../UnkernelSandboxMCP"
+artifact_bus="$source_dir/../ArtifactBus"
+install -d -m 0755 "$dest/unkernel-pdf" "$dest/UnkernelSandboxMCP" "$dest/ArtifactBus" "$units" "$nginx"
+install -m 0755 "$source_dir/start-browser" "$source_dir/start-display" "$dest/"
+install -m 0644 "$source_dir/"*.{py,ts,mjs,js} "$source_dir/"package*.json "$dest/"
+cp -R -- "$source_dir/skills" "$dest/"
+install -m 0644 "$source_dir/unkernel-pdf/worker.py" "$dest/unkernel-pdf/"
+install -m 0644 "$sidecar/"*.mjs "$sidecar/"package*.json "$dest/UnkernelSandboxMCP/"
+install -m 0644 "$artifact_bus/"*.mjs "$dest/ArtifactBus/"
+install -m 0644 "$source_dir/systemd/"* "$units/"
+install -m 0644 "$source_dir/nginx/"* "$nginx/"
+
+if [[ -z $prefix ]]; then
+    npm --prefix "$dest" ci --omit=dev --ignore-scripts
+    npm --prefix "$dest/UnkernelSandboxMCP" ci --omit=dev --ignore-scripts
+    install -d -m 0755 /usr/local/libexec /etc/systemd/system /etc/nginx/snippets
+    cp -a -- "$dest" /usr/local/libexec/
+    install -m 0644 "$units/"* /etc/systemd/system/
+    install -m 0644 "$nginx/"* /etc/nginx/snippets/
+    printf '%s\n' "Reference files installed. Configure the service accounts, credentials and TLS as described in README.md."
+else
+    printf 'Reference files staged in %s.\n' "$prefix"
+fi

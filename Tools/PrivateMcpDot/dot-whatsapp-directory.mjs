@@ -11,7 +11,7 @@ const cleanName = (name, kind) =>
               .slice(0, 140)
         : "") || (kind === "group" ? "Grupo sin nombre" : "Chat sin nombre");
 
-export function createChatDirectory(db, key, owner, findSharedFiles, readSharedPdf, archive) {
+export function createChatDirectory(db, key, owner, findSharedFiles, readSharedPdf, archive, readMessages) {
     db.exec(
         "CREATE TABLE IF NOT EXISTS chat_subscriptions (id TEXT PRIMARY KEY, remote TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, since INTEGER NOT NULL)"
     );
@@ -87,7 +87,7 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
         if (request.action === "archive_list" || request.action === "archive_read") return archive(request);
         if (!snapshot)
             return { error: "La sesión de WhatsApp de Ladybird está cargando sus chats. Reintenta en unos segundos." };
-        if (["files", "read_pdf", "archive_save"].includes(request.action)) {
+        if (["files", "read_pdf", "archive_save", "read_messages"].includes(request.action)) {
             const chat = snapshot.get(request.chatId);
             if (!chat) return { error: "Ese chat ya no está disponible en el listado actual." };
             if (
@@ -98,6 +98,13 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
                 return { error: "Hay más de una conversación con el mismo nombre visible." };
             }
             if (request.action === "archive_save") return archive(request, chat);
+            if (request.action === "read_messages") {
+                const limit = request.limit === undefined ? 5 : request.limit;
+                if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10) {
+                    return { error: "Indica un límite de 1 a 10 mensajes." };
+                }
+                return readMessages(chat, limit);
+            }
             if (request.action === "read_pdf") {
                 const filename = request.filename;
                 if (
@@ -167,6 +174,7 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
             try {
                 const input = JSON.parse(request.slice(0, end));
                 if (input.action === "files") socket.setTimeout(46_000);
+                if (input.action === "read_messages") socket.setTimeout(42_000);
                 if (input.action === "read_pdf") socket.setTimeout(175_000);
                 if (input.action === "archive_save") socket.setTimeout(405_000);
                 if (input.action === "archive_read") socket.setTimeout(310_000);

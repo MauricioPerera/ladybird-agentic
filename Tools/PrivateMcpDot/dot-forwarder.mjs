@@ -67,7 +67,15 @@ if (
 ) {
     db.exec("ALTER TABLE events ADD COLUMN watch_id TEXT");
 }
-const directory = createChatDirectory(db, key, config.owner, findSharedFiles, readSharedPdf, archiveRequest);
+const directory = createChatDirectory(
+    db,
+    key,
+    config.owner,
+    findSharedFiles,
+    readSharedPdf,
+    archiveRequest,
+    readMessages
+);
 const schedule = db.prepare(
     "INSERT OR IGNORE INTO events(id, received, payload, due, watch_id) VALUES (?, ?, ?, ?, ?)"
 );
@@ -252,6 +260,14 @@ async function callPrivateGateway(name, args, timeout) {
     const details = reply.result?.structuredContent;
     if (reply.result?.isError && typeof details?.error === "string") return { error: details.error };
     return details ?? { error: "Ladybird no devolvió una respuesta válida." };
+}
+
+async function readMessages(chat, limit) {
+    return callPrivateGateway(
+        "read_whatsapp_messages",
+        { container_id: "personal", chat_name: chat.name, chat_identity: chat.remote, limit },
+        40_000
+    );
 }
 
 async function findSharedFiles(chat, query) {

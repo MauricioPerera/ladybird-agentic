@@ -15,7 +15,15 @@ Esta referencia despliega el navegador, el gateway privado y un conector HTTPS p
 
 El MCP nativo y el gateway escuchan en loopback. El gateway verifica la pertenencia de cada pestaña al perfil y la sesión exacta del chat antes de usar Documentos. La aprobación para leer o archivar un PDF de Personal vincula el perfil, el chat, el identificador del mensaje y el SHA-256 del archivo. El gateway exige metadatos que identifiquen un único PDF y comprueba el SHA-256 descargado antes de extraer el texto. La aprobación vence a los cinco minutos y se consume una vez. Un fallo posterior al consumo requiere una aprobación nueva. Un reinicio del gateway invalida las solicitudes de lectura que quedaron pendientes.
 
-OAuth conserva los hashes de tokens en SQLite. Los tokens de acceso duran una hora y los de renovación duran 24 horas desde su emisión. El reinicio del conector conserva autorizaciones vigentes. El segundo factor sigue siendo independiente para cada lectura de Personal.
+OAuth conserva los hashes de tokens en SQLite. Los tokens de acceso duran una hora y los de renovación duran 24 horas desde su emisión. El reinicio del conector conserva autorizaciones vigentes. El segundo factor se aplica a la lectura de PDFs y a las operaciones de contenido del archivo privado en Personal.
+
+## Lectura de mensajes recientes en Dot
+
+La herramienta opcional `read_whatsapp_messages` usa la sesión de WhatsApp Web de **Personal**. Ante un pedido explícito, Dot selecciona el chat con `list_whatsapp_chats` y llama al lector con su `chatId`. El gateway comprueba el identificador real de la conversación antes y después de la lectura. Si el nombre es ambiguo, la consulta se detiene.
+
+La herramienta usa la autorización OAuth vigente y devuelve hasta diez mensajes que WhatsApp ya cargó, con cinco por defecto y el más reciente primero. Abrir el chat puede marcarlo como leído. El lector toma el texto del DOM sin desplazarse por el historial. Dot recibe los resultados como contenido de la consulta, sin guardar un historial en Ladybird ni crear una suscripción. Google Authenticator interviene en el alta, y ChatGPT aplica los permisos del plugin al ejecutar la herramienta.
+
+Para habilitar esta capacidad una vez, añade `LADYBIRD_DOT_READ_MESSAGES=1` a `/etc/ladybird-private-ui/connector.env`. Si el conector ya está en ejecución, reinicia solo `codex-webhook.service` después de guardar el ajuste y usa **Refresh tools** en el plugin conectado. Para probar, pide «Resume los últimos cinco mensajes cargados de [nombre del chat]». Para retirar la herramienta, elimina el ajuste y repite el reinicio y la recarga.
 
 ## Archivo privado de adjuntos
 
@@ -31,24 +39,17 @@ Usa Linux con systemd, Python 3, Node.js 24.2 o posterior en `/usr/bin/node`, Ng
 
 ### 1. Archivos y cuentas de servicio
 
-Instala las unidades de [systemd](systemd/) en `/etc/systemd/system/`. Usa los usuarios de servicio `ladybird-ui` y `codex-webhook`, cada uno con un grupo homónimo y sin acceso de shell. El primero necesita escritura en `/var/lib/ladybird-ui`, con el subdirectorio privado `Downloads`. La aplicación y el lector de PDF usan los permisos de sus unidades.
+Usa los usuarios de servicio `ladybird-ui` y `codex-webhook`, cada uno con un grupo homónimo y sin acceso de shell. El primero necesita escritura en `/var/lib/ladybird-ui`, con el subdirectorio privado `Downloads`. La aplicación y el lector de PDF usan los permisos de sus unidades.
 
-Desde una copia del repo, instala los scripts con propietario root. Los comandos siguientes corresponden a una instalación nueva.
+Desde la raíz de una copia del repo, instala los archivos de referencia y las dependencias de Node con un comando:
 
 ```sh
-src=Tools/PrivateMcpDot
-dest=/usr/local/libexec/ladybird-private-ui
-sudo install -d -m 0755 "$dest" "$dest/unkernel-pdf"
-sudo install -m 0755 "$src/start-browser" "$src/start-display" "$dest/"
-sudo install -m 0644 "$src"/*.py "$src"/*.ts "$src"/*.mjs "$src"/*.js "$src"/package*.json "$dest/"
-sudo cp -R "$src/skills" "$dest/"
-sudo install -m 0644 "$src/unkernel-pdf/worker.py" "$dest/unkernel-pdf/"
-sudo install -m 0644 "$src"/systemd/* /etc/systemd/system/
-sudo install -m 0644 "$src"/nginx/* /etc/nginx/snippets/
-sudo npm --prefix "$dest" ci --omit=dev --ignore-scripts
+sudo bash Tools/PrivateMcpDot/install-reference
 ```
 
-Copia `Tools/UnkernelSandboxMCP` y `Tools/ArtifactBus` del mismo checkout a `$dest/`, de modo que sean directorios hermanos. Instala las dependencias del sidecar con `npm ci`. Ejecuta [la preparación de Alpine para datos](../UnkernelSandboxMCP/README.md#one-time-offline-python-3--datadocs-provisioning-alpine) y coloca la imagen resultante con Poppler en `/var/lib/ladybird-unkernel/alpine-data.img`, con acceso de lectura para el lector. Conserva el caché de Unkernel en `/var/lib/ladybird-unkernel/cache` si la preparación lo requiere. El lector se ejecuta con la descarga deshabilitada.
+El instalador está pensado para instalaciones nuevas. Coloca los componentes de Ladybird, Unkernel y Artifact Bus, las unidades systemd y los fragmentos de Nginx. El operador configura las cuentas de servicio, las credenciales y el host HTTPS antes de arrancarlos. Para revisar el contenido a instalar, crea un directorio vacío y ejecuta `bash Tools/PrivateMcpDot/install-reference --stage DIRECTORIO`. Esa opción prepara la estructura de archivos.
+
+Ejecuta [la preparación de Alpine para datos](../UnkernelSandboxMCP/README.md#one-time-offline-python-3--datadocs-provisioning-alpine) y coloca la imagen resultante con Poppler en `/var/lib/ladybird-unkernel/alpine-data.img`, con acceso de lectura para el lector. Conserva el caché de Unkernel en `/var/lib/ladybird-unkernel/cache` si la preparación lo requiere. El lector se ejecuta con la descarga deshabilitada.
 
 ### 2. Configuración y credenciales
 
@@ -62,12 +63,15 @@ Usa archivos de configuración administrados por root. Crea y conserva los secre
 | `/var/lib/ladybird-ui/mcp-gateway-token`           | Otro valor aleatorio de 32 bytes en hexadecimal, propiedad de `ladybird-ui` y con modo `0600`.                                                               |
 | `/etc/ladybird-private-ui/dot-forwarder.json`      | Un objeto con `owner` igual a `demo-user`, un `topic` elegido por el operador y `notBefore` con la hora Unix en segundos desde la que corresponde notificar. |
 
+La lectura de mensajes de texto en Dot se habilita con el ajuste descrito en [Lectura de mensajes recientes en Dot](#lectura-de-mensajes-recientes-en-dot).
+
 Por ejemplo, el archivo del forwarder puede usar `{"owner":"demo-user","topic":"whatsapp-work","notBefore":0}` en una instalación nueva y vacía. Al migrar datos existentes, usa como `notBefore` el momento de activación.
 
 Incluye `/etc/nginx/snippets/ladybird-private-mcp.nginx.conf` en el servidor TLS del dominio configurado. Ese archivo publica el conector, las vistas acotadas y la descarga por enlace privado; el MCP nativo y el gateway siguen en loopback. Valida Nginx y arranca los servicios:
 
 ```sh
 sudo nginx -t
+sudo systemctl reload-or-restart nginx
 sudo systemctl daemon-reload
 sudo systemctl enable --now ladybird-event-delivery.socket ladybird-private-mcp-gateway.service codex-webhook.service ladybird-unkernel-pdf.socket ladybird-whatsapp-tools.socket ladybird-dot-forwarder.service
 ```
@@ -103,6 +107,32 @@ Vuelve al formulario, escanea el QR de alta y autoriza con el código de tu app.
 
 La herramienta que emite el enlace de Work pertenece al gateway privado. El ID de solicitud permite que una futura integración de Dot vincule el evento al enlace que emita. La extensión del catálogo público de Dot para generar enlaces queda como paso siguiente.
 
+## Actualizar una instalación de referencia
+
+Si tu instalación ya tiene el servicio `ladybird-event-delivery.socket` y el lector de PDFs con identidad verificada, puedes añadir la lectura de mensajes actualizando cuatro archivos. Usa la copia del repo que contiene esta versión. Este comando corresponde a la disposición que crea el instalador.
+
+```sh
+src=Tools/PrivateMcpDot
+dest=/usr/local/libexec/ladybird-private-ui
+backup=$(sudo mktemp -d /var/backups/ladybird-recent-messages.XXXXXXXX)
+sudo cp -a "$dest"/whatsapp-read-mcp.py "$dest"/dot-forwarder.mjs \
+    "$dest"/dot-whatsapp-directory.mjs "$dest"/dot-whatsapp-tools.ts "$backup/"
+sudo install -m 0644 "$src"/whatsapp-read-mcp.py "$src"/dot-forwarder.mjs \
+    "$src"/dot-whatsapp-directory.mjs "$src"/dot-whatsapp-tools.ts "$dest/"
+sudo systemctl restart ladybird-private-mcp-gateway.service ladybird-dot-forwarder.service codex-webhook.service
+curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8791/healthz
+printf 'Respaldo de los archivos anteriores en %s\n' "$backup"
+```
+
+En una VPS con rutas o scripts propios, integra los cambios en los componentes de la instalación activa y conserva sus personalizaciones. La copia de estos archivos no requiere mover perfiles, bases ni credenciales. Habilita la herramienta con el ajuste de lectura cuando quieras publicarla en el catálogo de Dot.
+
+Para volver a la versión anterior en la instalación de referencia, restaura los cuatro archivos:
+
+```sh
+sudo cp -a "$backup/." "$dest/"
+sudo systemctl restart ladybird-private-mcp-gateway.service ladybird-dot-forwarder.service codex-webhook.service
+```
+
 ## Verificación
 
 ```sh
@@ -111,4 +141,4 @@ npm test
 python3 -B -m unittest discover -s test -p 'test_*.py'
 ```
 
-El despliegue de referencia documenta pruebas previas en una VPS con una compilación de Ladybird que incluía la corrección de la PR #96. Allí se comprobó que Dot conservó OAuth tras reiniciar el conector, retomó automáticamente un PDF autorizado de una página y publicó el aviso real de vinculación en Work. Se verificaron dos perfiles activos vinculados a la misma cuenta. Sigue pendiente validar una segunda cuenta distinta. Esta rama usa configuración parametrizada y no se instaló sobre esa VPS.
+El despliegue de referencia documenta pruebas previas en una VPS con una compilación de Ladybird que incluía la corrección de la PR #96. Allí se comprobó que Dot conservó OAuth tras reiniciar el conector, retomó automáticamente un PDF autorizado de una página y publicó el aviso real de vinculación en Work. Se verificaron dos perfiles activos vinculados a la misma cuenta. Sigue pendiente validar una segunda cuenta distinta. La rama incluye configuración parametrizada para instalaciones nuevas. Las personalizaciones de una instalación anterior se integran en el lugar.
