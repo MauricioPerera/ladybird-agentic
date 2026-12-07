@@ -8,9 +8,11 @@ function observeSelfPdfs(Msg, own, notBefore) {
     if (!Msg?.on || !Msg?.off || !own.size) return null;
 
     const serialize = id =>
-        typeof id === "string" ? id :
-            (id?._serialized ?? (typeof id?.$1 === "string" ? id.$1 : null) ??
-            (id?.user && id?.server ? id.user + "@" + id.server : null));
+        typeof id === "string"
+            ? id
+            : (id?._serialized ??
+              (typeof id?.$1 === "string" ? id.$1 : null) ??
+              (id?.user && id?.server ? id.user + "@" + id.server : null));
     const pending = new Map();
     const prepared = new Map();
     const seen = new Set();
@@ -19,15 +21,21 @@ function observeSelfPdfs(Msg, own, notBefore) {
 
     function eligible(message) {
         const id = serialize(message?.id);
-        return typeof id === "string" && id.length <= 256 &&
+        return (
+            typeof id === "string" &&
+            id.length <= 256 &&
             own.has(serialize(message.id.remote)) &&
             typeof message.id.fromMe === "boolean" &&
             (message.id.fromMe === false || message.ack > 0) &&
             message.type === "document" &&
             (message.mimetype === "application/pdf" || /\.pdf$/i.test(message.filename ?? "")) &&
-            Number.isSafeInteger(message.t) && message.t >= notBefore &&
-            !message.isViewOnce && !message.isViewOnceV2 &&
-            !message.isEphemeral && !(Number(message.ephemeralDuration) > 0);
+            Number.isSafeInteger(message.t) &&
+            message.t >= notBefore &&
+            !message.isViewOnce &&
+            !message.isViewOnceV2 &&
+            !message.isEphemeral &&
+            !(Number(message.ephemeralDuration) > 0)
+        );
     }
 
     function collect(message) {
@@ -69,15 +77,20 @@ function observeSelfPdfs(Msg, own, notBefore) {
             if (!media) return null;
             let blob;
             try {
-                blob = window.require("WAWebMediaInMemoryBlobCache").InMemoryMediaBlobCache
-                    .get(media.filehash ?? message.filehash);
+                blob = window
+                    .require("WAWebMediaInMemoryBlobCache")
+                    .InMemoryMediaBlobCache.get(media.filehash ?? message.filehash);
             } catch {
                 // Some versions only expose the blob on the message model.
             }
             blob ??= await media.mediaBlob?.forceToBlob?.();
             blob ??= media.mediaBlob;
-            if (!(blob instanceof Blob) || !blob.size ||
-                (Number(message.size) > 0 && Number(message.size) !== blob.size)) return null;
+            if (
+                !(blob instanceof Blob) ||
+                !blob.size ||
+                (Number(message.size) > 0 && Number(message.size) !== blob.size)
+            )
+                return null;
             if (blob.size > limit) return { tooLarge: true };
             prepared.set(id, { blob, message });
             return { size: blob.size, hash: message.filehash ?? media.filehash };

@@ -71,20 +71,37 @@ if (
 ) {
     db.exec("ALTER TABLE events ADD COLUMN watch_id TEXT");
 }
-if (!db.prepare("PRAGMA table_info(events)").all().some(column => column.name === "generation")) {
+if (
+    !db
+        .prepare("PRAGMA table_info(events)")
+        .all()
+        .some(column => column.name === "generation")
+) {
     db.exec("ALTER TABLE events ADD COLUMN generation TEXT");
 }
 const settings = whatsappProfiles();
-const profiles = new Map([...settings].map(([containerId, selfPdfNotBefore]) => [
-    containerId, {
+const profiles = new Map(
+    [...settings].map(([containerId, selfPdfNotBefore]) => [
         containerId,
-        selfPdfNotBefore,
-        directory: createChatDirectory(db, key, config.owner, findSharedFiles, readSharedPdf, archiveRequest, readMessages, containerId),
-        tabId: undefined,
-        watchedVersion: -1,
-        nextDirectoryRead: 0,
-    },
-]));
+        {
+            containerId,
+            selfPdfNotBefore,
+            directory: createChatDirectory(
+                db,
+                key,
+                config.owner,
+                findSharedFiles,
+                readSharedPdf,
+                archiveRequest,
+                readMessages,
+                containerId
+            ),
+            tabId: undefined,
+            watchedVersion: -1,
+            nextDirectoryRead: 0,
+        },
+    ])
+);
 const schedule = db.prepare(
     "INSERT OR IGNORE INTO events(id, received, payload, due, watch_id, generation) VALUES (?, ?, ?, ?, ?, ?)"
 );
@@ -104,15 +121,20 @@ const prunePdfs = db.prepare("DELETE FROM pending_pdf_approvals WHERE deadline <
 const bufferedIds = new Set();
 const eventSubscription = callback();
 if (eventSubscription) {
-    db.prepare(`UPDATE events SET payload = NULL
-        WHERE payload IS NOT NULL AND (generation IS NULL OR generation <> ?)`).run(eventSubscription.generation);
+    db.prepare(
+        `UPDATE events SET payload = NULL
+        WHERE payload IS NOT NULL AND (generation IS NULL OR generation <> ?)`
+    ).run(eventSubscription.generation);
 }
 
 function callback() {
     const subscription = config.subscription;
     if (!subscription || subscription.expires <= Date.now()) return null;
-    if (!/^[a-f0-9]{64}$/.test(subscription.id) || !/^[a-f0-9]{32}$/.test(subscription.generation) ||
-        !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(config.topic)) {
+    if (
+        !/^[a-f0-9]{64}$/.test(subscription.id) ||
+        !/^[a-f0-9]{32}$/.test(subscription.generation) ||
+        !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(config.topic)
+    ) {
         throw new Error("Suscripción de Dot inválida");
     }
     return subscription;
@@ -121,15 +143,30 @@ function callback() {
 function eventPermission(containerId, timestamp) {
     if (!process.env.LADYBIRD_PERMISSIONS_FILE) return true;
     try {
-        const permission = effectivePermission(readPermissions(process.env.LADYBIRD_PERMISSIONS_FILE), containerId, "https://web.whatsapp.com/");
-        return permission.mode !== "blocked" && permission.events === true && (timestamp === undefined || timestamp >= (permission.events_since ?? 0));
-    } catch { return false; }
+        const permission = effectivePermission(
+            readPermissions(process.env.LADYBIRD_PERMISSIONS_FILE),
+            containerId,
+            "https://web.whatsapp.com/"
+        );
+        return (
+            permission.mode !== "blocked" &&
+            permission.events === true &&
+            (timestamp === undefined || timestamp >= (permission.events_since ?? 0))
+        );
+    } catch {
+        return false;
+    }
 }
 
 function enqueue(id, timestamp, envelope, watchId = null) {
-    if (envelope.source === "whatsapp" && envelope.tipo !== "whatsapp_linked" && !eventPermission(envelope.containerId ?? "personal", timestamp)) return;
-    if (!eventSubscription || bufferedIds.has(id) ||
-        timestamp < Math.floor((eventSubscription.startedAt ?? 0) / 1000)) return;
+    if (
+        envelope.source === "whatsapp" &&
+        envelope.tipo !== "whatsapp_linked" &&
+        !eventPermission(envelope.containerId ?? "personal", timestamp)
+    )
+        return;
+    if (!eventSubscription || bufferedIds.has(id) || timestamp < Math.floor((eventSubscription.startedAt ?? 0) / 1000))
+        return;
     const event = {
         eventId: id,
         name: eventName,
@@ -142,7 +179,9 @@ function enqueue(id, timestamp, envelope, watchId = null) {
     if (bufferedIds.size > 512) bufferedIds.delete(bufferedIds.values().next().value);
 }
 
-db.exec("CREATE TABLE IF NOT EXISTS browser_permission_cursor (slot INTEGER PRIMARY KEY CHECK(slot=1), revision INTEGER NOT NULL)");
+db.exec(
+    "CREATE TABLE IF NOT EXISTS browser_permission_cursor (slot INTEGER PRIMARY KEY CHECK(slot=1), revision INTEGER NOT NULL)"
+);
 const permissionCursor = db.prepare("SELECT revision FROM browser_permission_cursor WHERE slot=1");
 const advancePermissionCursor = db.prepare("INSERT OR REPLACE INTO browser_permission_cursor VALUES (1,?)");
 function queuePermissionChanges() {
@@ -189,10 +228,18 @@ function queueChatEvent({ directory, containerId }, event) {
     )
         return;
     directory.markNew(event.type === "group_joined" ? event.id.split(":", 1)[0] : event.id, event.timestamp);
-    const id = "wa_" + sha256(JSON.stringify(["ladybird-chat-events", ...profileEventParts(containerId), event.type, event.id]));
+    const id =
+        "wa_" +
+        sha256(JSON.stringify(["ladybird-chat-events", ...profileEventParts(containerId), event.type, event.id]));
     const title = typeof event.title === "string" ? event.title.trim().slice(0, 140) : "";
     const safeTitle = /^(?:\+?[\d\s().-]{5,}|\S+@\S+)$/u.test(title) ? "" : title;
-    enqueue(id, event.timestamp, { source: "whatsapp", tipo: event.type, containerId, nombre: safeTitle, wa_message_id: id });
+    enqueue(id, event.timestamp, {
+        source: "whatsapp",
+        tipo: event.type,
+        containerId,
+        nombre: safeTitle,
+        wa_message_id: id,
+    });
 }
 
 async function deliver(subscription) {
@@ -203,13 +250,20 @@ async function deliver(subscription) {
         try {
             const event = JSON.parse(decrypt(row.payload));
             const envelope = JSON.parse(event.data.text);
-            if (envelope.source === "whatsapp" && envelope.tipo !== "whatsapp_linked" && !eventPermission(envelope.containerId ?? "personal", Math.floor(Date.parse(event.timestamp) / 1000))) {
-                finish.run(row.id); continue;
+            if (
+                envelope.source === "whatsapp" &&
+                envelope.tipo !== "whatsapp_linked" &&
+                !eventPermission(envelope.containerId ?? "personal", Math.floor(Date.parse(event.timestamp) / 1000))
+            ) {
+                finish.run(row.id);
+                continue;
             }
             const directory = profiles.get(envelope.containerId ?? "personal")?.directory;
-            if ((envelope.source === "whatsapp" && envelope.tipo !== "whatsapp_linked" && !directory) ||
+            if (
+                (envelope.source === "whatsapp" && envelope.tipo !== "whatsapp_linked" && !directory) ||
                 (row.watch_id && !directory?.active(row.watch_id)) ||
-                (row.id.startsWith("pdf_") && envelope.expires_at <= Date.now())) {
+                (row.id.startsWith("pdf_") && envelope.expires_at <= Date.now())
+            ) {
                 finish.run(row.id);
                 continue;
             }
@@ -238,7 +292,12 @@ const headers = {
 let nextId = 0;
 async function rpc(method, params, notification = false, native = false) {
     const service = !native && process.env.LADYBIRD_PERMISSIONS_FILE;
-    const token = readFileSync(service ? join(process.env.CREDENTIALS_DIRECTORY, "ladybird-native-service") : "/run/ladybird-private-mcp/token", "ascii").trim();
+    const token = readFileSync(
+        service
+            ? join(process.env.CREDENTIALS_DIRECTORY, "ladybird-native-service")
+            : "/run/ladybird-private-mcp/token",
+        "ascii"
+    ).trim();
     headers.Authorization = "Bearer " + token;
     const call = { jsonrpc: "2.0", method, params };
     if (!notification) call.id = ++nextId;
@@ -346,7 +405,12 @@ async function readSharedPdf(chat, filename, approvalId) {
     if (details.error) return details;
     if (details.status === "approval_required") {
         if (eventSubscription && /^[A-Za-z0-9_-]{43}$/.test(details.approval_id)) {
-            const target = { containerId: chat.containerId, chatId: chat.id, filename, generation: eventSubscription.generation };
+            const target = {
+                containerId: chat.containerId,
+                chatId: chat.id,
+                filename,
+                generation: eventSubscription.generation,
+            };
             rememberPdf.run(details.approval_id, encrypt(JSON.stringify(target)), Date.now() + 600_000);
         }
         return {
@@ -576,8 +640,15 @@ if (socketEnabled) await directoryServer.start();
 const target = eventSubscription;
 for (const profile of profiles.values()) {
     profile.selfPdfs = createSelfPdfForwarder({
-        db, config: { ...config, selfPdfNotBefore: profile.selfPdfNotBefore }, containerId: profile.containerId,
-        subscriptionId: target?.id, tool, extract, encrypt, decrypt, status,
+        db,
+        config: { ...config, selfPdfNotBefore: profile.selfPdfNotBefore },
+        containerId: profile.containerId,
+        subscriptionId: target?.id,
+        tool,
+        extract,
+        encrypt,
+        decrypt,
+        status,
     });
 }
 
@@ -597,19 +668,23 @@ async function observe(profile, tabs) {
     if (tabId === undefined) return;
     if (!eventPermission(profile.containerId)) {
         if (profile.monitoringDisabled !== true) {
-            await tool("eval_js", { tab_id: tabId, script: `
+            await tool("eval_js", {
+                tab_id: tabId,
+                script: `
                 for (const key of [${chatEventsKey}, ${selectedChatsKey}, Symbol.for('ladybird.whatsapp.self-signal-observer.v2'), Symbol.for('ladybird.whatsapp.self-pdfs.v2'), Symbol.for('ladybird.whatsapp.attachment-links.v3')])
                     globalThis[key]?.stop?.();
                 return { stopped: true };
-            ` });
+            `,
+            });
         }
         profile.monitoringDisabled = true;
         return;
     }
     profile.monitoringDisabled = false;
-    const result = extract(await tool("eval_js", {
-        tab_id: tabId,
-        script: `
+    const result = extract(
+        await tool("eval_js", {
+            tab_id: tabId,
+            script: `
             if (location.origin !== "https://web.whatsapp.com") return null;
             const chatEvents = globalThis[${chatEventsKey}];
             const watched = globalThis[${selectedChatsKey}];
@@ -618,7 +693,8 @@ async function observe(profile, tabs) {
                 watchedActive:Boolean(watched?.active), watched:watched?.read() ?? [],
             } };
         `,
-    }));
+        })
+    );
     if (!result) throw new Error("La pestaña de WhatsApp no está disponible");
     if (!result.chatEventsActive) await tool("eval_js", { tab_id: tabId, script: installChatEvents });
     for (const change of result.changes) queueChatEvent(profile, change);
@@ -640,9 +716,12 @@ while (Date.now() < deadline) {
     try {
         if (!connected) await connect();
         const [{ tabs }, { containers }] = await Promise.all([tool("list_tabs"), tool("list_containers")]);
-        browser = { tabs, allowed: new Set(containers.filter(item =>
-            item.ephemeral !== true && item.mcp_allowed !== false
-        ).map(item => item.id)) };
+        browser = {
+            tabs,
+            allowed: new Set(
+                containers.filter(item => item.ephemeral !== true && item.mcp_allowed !== false).map(item => item.id)
+            ),
+        };
         connected = true;
     } catch {
         connected = false;
@@ -650,20 +729,26 @@ while (Date.now() < deadline) {
         status("Esperando el MCP nativo de Ladybird.");
     }
     if (browser) {
-        await Promise.all([...profiles.values()].map(async profile => {
-            if (!browser.allowed.has(profile.containerId)) {
-                invalidate(profile);
-                return;
-            }
-            try {
-                await observe(profile, browser.tabs);
-            } catch {
-                invalidate(profile);
-            }
-        }));
+        await Promise.all(
+            [...profiles.values()].map(async profile => {
+                if (!browser.allowed.has(profile.containerId)) {
+                    invalidate(profile);
+                    return;
+                }
+                try {
+                    await observe(profile, browser.tabs);
+                } catch {
+                    invalidate(profile);
+                }
+            })
+        );
     }
     if (target) {
-        try { queuePermissionChanges(); } catch { status("La consulta de permisos se reintentará."); }
+        try {
+            queuePermissionChanges();
+        } catch {
+            status("La consulta de permisos se reintentará.");
+        }
         try {
             await queueApprovedPdfs();
         } catch {
@@ -674,14 +759,16 @@ while (Date.now() < deadline) {
         } catch {
             status("La consulta de vinculaciones de WhatsApp se reintentará.");
         }
-        const batches = await Promise.all([...profiles.values()].map(async ({ tabId, selfPdfs, containerId }) => {
-            if (tabId === undefined || !selfPdfs || !eventPermission(containerId)) return;
-            try {
-                return await selfPdfs.run(tabId);
-            } catch {
-                status("La consulta de PDFs nuevos se reintentará.");
-            }
-        }));
+        const batches = await Promise.all(
+            [...profiles.values()].map(async ({ tabId, selfPdfs, containerId }) => {
+                if (tabId === undefined || !selfPdfs || !eventPermission(containerId)) return;
+                try {
+                    return await selfPdfs.run(tabId);
+                } catch {
+                    status("La consulta de PDFs nuevos se reintentará.");
+                }
+            })
+        );
         if (batches.includes("refresh") || (await deliver(target)) === "refresh") break;
     }
     await sleep(browser ? 1500 : 4000);

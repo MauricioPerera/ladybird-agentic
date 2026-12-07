@@ -39,8 +39,10 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
         process.platform === "win32" ? "\\\\.\\pipe\\ladybird-recent-" + randomUUID() : join(temporary, "wa.sock");
     const db = new DatabaseSync(":memory:");
     db.exec("CREATE TABLE events (watch_id TEXT, payload BLOB)");
-    db.exec("CREATE TABLE chat_subscriptions (" +
-        "id TEXT PRIMARY KEY, remote TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, since INTEGER NOT NULL)");
+    db.exec(
+        "CREATE TABLE chat_subscriptions (" +
+            "id TEXT PRIMARY KEY, remote TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, since INTEGER NOT NULL)"
+    );
     const read = t.mock.fn((chat, limit) => ({ chat: chat.name, limit }));
     const key = Buffer.alloc(32, 1);
     const legacyKey = createHmac("sha256", key).update("ladybird-whatsapp-directory-v1").digest();
@@ -53,7 +55,14 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
         if (method === "list_containers") return { containers: [{ id: "personal" }, { id: "work" }, { id: "other" }] };
         return { method, args };
     });
-    const server = createChatDirectoryServer(new Map([["personal", directory], ["work", otherProfile]]), "owner", nativeCall);
+    const server = createChatDirectoryServer(
+        new Map([
+            ["personal", directory],
+            ["work", otherProfile],
+        ]),
+        "owner",
+        nativeCall
+    );
     const listen = Server.prototype.listen;
     t.mock.method(Server.prototype, "listen", function (options, callback) {
         return listen.call(this, options.fd === 3 ? { path: socketPath } : options, callback);
@@ -68,7 +77,9 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
             const socket = createConnection(socketPath);
             socket.setEncoding("utf8");
             socket.on("error", reject);
-            socket.on("connect", () => socket.write(JSON.stringify({ owner: "owner", containerId: "personal", action, ...args }) + "\n"));
+            socket.on("connect", () =>
+                socket.write(JSON.stringify({ owner: "owner", containerId: "personal", action, ...args }) + "\n")
+            );
             let reply = "";
             socket.on("data", data => (reply += data));
             socket.on("end", () => resolve(JSON.parse(reply)));
@@ -78,7 +89,10 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
     otherProfile.update([{ remote: "42@lid", name: "Fixture" }]);
     await server.start();
     assert.deepEqual(await ask("profiles"), {
-        profiles: [{ containerId: "personal", ready: true }, { containerId: "work", ready: true }],
+        profiles: [
+            { containerId: "personal", ready: true },
+            { containerId: "work", ready: true },
+        ],
     });
     assert.ok((await ask("profiles", { owner: "other" })).error);
     assert.ok((await ask("list", { containerId: "missing" })).error);
@@ -90,10 +104,12 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
     assert.ok((await ask("eval_js", { containerId: "work", script: "ignored" })).error);
     assert.equal(nativeCall.mock.callCount(), 1);
     assert.deepEqual(await ask("list_tabs", { containerId: "work" }), {
-        method: "list_tabs", args: { container_id: "work" },
+        method: "list_tabs",
+        args: { container_id: "work" },
     });
     assert.deepEqual(await ask("open_tab", { url, activate: false }), {
-        method: "open_tab", args: { container_id: "personal", url, activate: false },
+        method: "open_tab",
+        args: { container_id: "personal", url, activate: false },
     });
     const {
         chats: [chat],
@@ -116,7 +132,9 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
     assert.equal(read.mock.callCount(), 1);
 
     otherProfile.markNew("42@lid", 1730000000);
-    const { chats: [workChat] } = await ask("list", { containerId: "work" });
+    const {
+        chats: [workChat],
+    } = await ask("list", { containerId: "work" });
     assert.notEqual(workChat.id, chat.id);
     assert.equal((await ask("resolve_chat", { containerId: "work", remoteId: "42@lid" })).subscription.id, workChat.id);
     assert.equal((await ask("resolve_chat", { remoteId: "42@lid" })).subscription.id, chat.id);
@@ -125,7 +143,10 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
     assert.equal((await ask("list")).chats.find(item => item.id === chat.id).state, "existing");
     assert.ok((await ask("read_messages", { containerId: "work", chatId: chat.id })).error);
     assert.ok((await ask("read_messages", { chatId: workChat.id })).error);
-    assert.deepEqual(await ask("read_messages", { containerId: "work", chatId: workChat.id }), { chat: "Fixture", limit: 5 });
+    assert.deepEqual(await ask("read_messages", { containerId: "work", chatId: workChat.id }), {
+        chat: "Fixture",
+        limit: 5,
+    });
     assert.equal(read.mock.calls[1].arguments[0].containerId, "work");
     assert.deepEqual(await ask("archive_list", { containerId: "work" }), { selected: "work" });
     assert.ok((await ask("archive_read", { containerId: "missing" })).error);
@@ -141,13 +162,21 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
     assert.deepEqual(otherProfile.watches(), []);
 });
 
-
 test("automatic PDF permission is scoped and existing configuration retains Personal", () => {
     assert.deepEqual([...whatsappProfiles({ LADYBIRD_DOT_SELF_PDF_NOT_BEFORE: "123" })], [["personal", 123]]);
-    assert.deepEqual([...whatsappProfiles({
-        LADYBIRD_DOT_SELF_PDF_NOT_BEFORE: "123",
-        LADYBIRD_DOT_WHATSAPP_PROFILES: JSON.stringify({ personal: 123, work: 0, "my-profile": 456 }),
-    })], [["personal", 123], ["work", 0], ["my-profile", 456]]);
+    assert.deepEqual(
+        [
+            ...whatsappProfiles({
+                LADYBIRD_DOT_SELF_PDF_NOT_BEFORE: "123",
+                LADYBIRD_DOT_WHATSAPP_PROFILES: JSON.stringify({ personal: 123, work: 0, "my-profile": 456 }),
+            }),
+        ],
+        [
+            ["personal", 123],
+            ["work", 0],
+            ["my-profile", 456],
+        ]
+    );
     assert.throws(() => whatsappProfiles({ LADYBIRD_DOT_WHATSAPP_PROFILES: '{"work":"123"}' }));
     assert.throws(() => whatsappProfiles({ LADYBIRD_DOT_WHATSAPP_PROFILES: '{"/work":123}' }));
 });

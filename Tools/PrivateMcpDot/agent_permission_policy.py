@@ -1,6 +1,8 @@
 """Read the operator-owned policy; integrations never write or grant permissions."""
+
 import json
 import os
+
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -38,6 +40,8 @@ def permission(profile, url):
 
 def documents_allowed(profile):
     current = permission(profile, "https://web.whatsapp.com/")
-    return current is not None and current["mode"] != "blocked" and (
-        current["mode"] == "full" or current.get("documents") is True
+    return (
+        current is not None
+        and current["mode"] != "blocked"
+        and (current["mode"] == "full" or current.get("documents") is True)
     )

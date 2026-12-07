@@ -10,7 +10,9 @@ export function requestNative(owner, method, params = {}) {
         socket.setTimeout(135_000);
         socket.on("timeout", () => socket.destroy(new Error("Ladybird agotó el tiempo de espera.")));
         socket.on("error", reject);
-        socket.on("connect", () => socket.write(JSON.stringify({ owner, action: "native_mcp", method, params }) + "\n"));
+        socket.on("connect", () =>
+            socket.write(JSON.stringify({ owner, action: "native_mcp", method, params }) + "\n")
+        );
         socket.on("data", chunk => {
             response += chunk;
             if (Buffer.byteLength(response) > 32 * 1024 * 1024) {
@@ -22,8 +24,13 @@ export function requestNative(owner, method, params = {}) {
             try {
                 const reply = JSON.parse(response.slice(0, end));
                 if (reply.error) {
-                    reject(new McpError(reply.error.code ?? ErrorCode.InternalError,
-                        typeof reply.error === "string" ? reply.error : reply.error.message, reply.error.data));
+                    reject(
+                        new McpError(
+                            reply.error.code ?? ErrorCode.InternalError,
+                            typeof reply.error === "string" ? reply.error : reply.error.message,
+                            reply.error.data
+                        )
+                    );
                 } else {
                     resolve(reply.result);
                 }
@@ -61,17 +68,29 @@ export function registerNativeTools(mcp, accountFromAuth, registerExisting, requ
     server.setRequestHandler(ListToolsRequestSchema, async (input, ctx) => {
         const owner = authorized(ctx);
         let native;
-        try { native = await request(owner, "tools/list", {}); }
-        catch { native = { tools: [] }; }
+        try {
+            native = await request(owner, "tools/list", {});
+        } catch {
+            native = { tools: [] };
+        }
         const existing = handlers.has("tools/list") ? await handlers.get("tools/list")(input, ctx) : { tools: [] };
         const names = new Set(native.tools.map(tool => tool.name));
-        return { tools: [...native.tools, ...existing.tools.filter(tool => !names.has(tool.name) && !workflowSkills.has(tool.name))] };
+        return {
+            tools: [
+                ...native.tools,
+                ...existing.tools.filter(tool => !names.has(tool.name) && !workflowSkills.has(tool.name)),
+            ],
+        };
     });
     server.setRequestHandler(CallToolRequestSchema, async (input, ctx) => {
         const owner = authorized(ctx);
         if (workflowSkills.has(input.params.name)) {
-            throw new McpError(ErrorCode.InvalidParams,
-                "Esta operación se realiza con read_skill(name: '" + workflowSkills.get(input.params.name) + "') y las herramientas nativas.");
+            throw new McpError(
+                ErrorCode.InvalidParams,
+                "Esta operación se realiza con read_skill(name: '" +
+                    workflowSkills.get(input.params.name) +
+                    "') y las herramientas nativas."
+            );
         }
         if (input.params.name === "manage_browser_permissions" && handlers.has("tools/call"))
             return handlers.get("tools/call")(input, ctx);

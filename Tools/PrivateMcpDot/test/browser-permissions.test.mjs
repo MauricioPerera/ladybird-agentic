@@ -5,7 +5,14 @@ import { mkdtempSync, writeFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import express from "express";
-import { createBrowserPermissions, permissionChangeEvent, effectivePermission, permissionScope, readPermissions, writePermissions } from "../browser-permissions.mjs";
+import {
+    createBrowserPermissions,
+    permissionChangeEvent,
+    effectivePermission,
+    permissionScope,
+    readPermissions,
+    writePermissions,
+} from "../browser-permissions.mjs";
 import { browserPermissionsRouter, registerBrowserPermissions } from "../browser-permissions-router.ts";
 
 function fixture() {
@@ -14,7 +21,16 @@ function fixture() {
     writePermissions(path, { version: 1, revision: 0, administration: false, rules: [] });
     const db = new DatabaseSync(":memory:");
     const store = createBrowserPermissions(db, { path, origin: "https://browser.example", owner: "owner" });
-    return { dir, path, db, store, close() { db.close(); rmSync(dir, { recursive: true }); } };
+    return {
+        dir,
+        path,
+        db,
+        store,
+        close() {
+            db.close();
+            rmSync(dir, { recursive: true });
+        },
+    };
 }
 const idOf = row => new URL(row.settings_url).pathname.split("/").pop();
 const grant = { mode: "full", documents: true, events: false, administration: false };
@@ -32,10 +48,16 @@ test("new sites inherit navigation/read while grants are bound to profile, origi
         assert.equal(f.store.current("personal", "https://one.example/editor/123").mode, "read_only");
         assert.equal(f.store.current("work", "https://one.example/editorial").mode, "read_only");
         assert.equal(f.store.current("work", "https://elsewhere.example/editor").mode, "read_only");
-        const reopened = createBrowserPermissions(f.db, { path: f.path, origin: "https://browser.example", owner: "owner" });
+        const reopened = createBrowserPermissions(f.db, {
+            path: f.path,
+            origin: "https://browser.example",
+            owner: "owner",
+        });
         assert.equal(reopened.current("work", "https://one.example/editor/123").mode, "approval");
         assert.equal(reopened.lookup(idOf(request)), undefined);
-    } finally { f.close(); }
+    } finally {
+        f.close();
+    }
 });
 
 test("requests freeze scope/revision, reject stale forms and more specific revocations win", () => {
@@ -54,7 +76,9 @@ test("requests freeze scope/revision, reject stale forms and more specific revoc
         assert.throws(() => permissionScope("work", "https://one.example", "//elsewhere.example/"));
         writeFileSync(f.path, "{}");
         assert.throws(() => f.store.current("work", "https://one.example"));
-    } finally { f.close(); }
+    } finally {
+        f.close();
+    }
 });
 
 test("HTTP permission changes need same-origin A2F, never caller-supplied scope or approval", async () => {
@@ -62,15 +86,27 @@ test("HTTP permission changes need same-origin A2F, never caller-supplied scope 
     let verifications = 0;
     const app = express();
     app.set("trust proxy", "loopback");
-    app.use(browserPermissionsRouter("https://browser.example", f.store, code => {
-        verifications++; return code === "654321" ? "accepted" : "invalid";
-    }));
-    const server = await new Promise(resolve => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+    app.use(
+        browserPermissionsRouter("https://browser.example", f.store, code => {
+            verifications++;
+            return code === "654321" ? "accepted" : "invalid";
+        })
+    );
+    const server = await new Promise(resolve => {
+        const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
     const url = "http://127.0.0.1:" + server.address().port;
     const path = new URL(f.store.request("work", "https://one.example").settings_url).pathname;
-    const post = (body, origin = "https://browser.example") => fetch(url + path, { method: "POST",
-        headers: { "X-Forwarded-Proto": "https", "Content-Type": "application/x-www-form-urlencoded", Origin: origin },
-        body: new URLSearchParams(body) });
+    const post = (body, origin = "https://browser.example") =>
+        fetch(url + path, {
+            method: "POST",
+            headers: {
+                "X-Forwarded-Proto": "https",
+                "Content-Type": "application/x-www-form-urlencoded",
+                Origin: origin,
+            },
+            body: new URLSearchParams(body),
+        });
     try {
         const form = await fetch(url + path, { headers: { "X-Forwarded-Proto": "https" } });
         assert.equal(form.headers.get("referrer-policy"), "same-origin");
@@ -86,35 +122,65 @@ test("HTTP permission changes need same-origin A2F, never caller-supplied scope 
         assert.equal(f.store.current("work", "https://one.example").mode, "full");
         assert.equal((await post({ mode: "full", otp: "654321" })).status, 410);
     } finally {
-        await new Promise(resolve => server.close(resolve)); f.close();
+        await new Promise(resolve => server.close(resolve));
+        f.close();
     }
 });
 
 test("MCP only queries permissions or creates a form; authenticated calls cannot save them", async () => {
     const f = fixture();
     let registration;
-    registerBrowserPermissions({ registerTool(name, definition, handler) { registration = { name, definition, handler }; } },
-        auth => auth.account === "owner" ? "owner" : undefined, f.store);
+    registerBrowserPermissions(
+        {
+            registerTool(name, definition, handler) {
+                registration = { name, definition, handler };
+            },
+        },
+        auth => (auth.account === "owner" ? "owner" : undefined),
+        f.store
+    );
     try {
         assert.equal(registration.name, "manage_browser_permissions");
-        const args = { containerId: "work", url: "https://one.example", settingsLink: true, mode: "full", verified: "accepted" };
+        const args = {
+            containerId: "work",
+            url: "https://one.example",
+            settingsLink: true,
+            mode: "full",
+            verified: "accepted",
+        };
         assert.equal((await registration.handler(args, {})).isError, true);
         const result = await registration.handler(args, { authInfo: { account: "owner" } });
         assert.ok(JSON.parse(result.content[0].text).settings_url);
         assert.equal(f.store.current("work", args.url).mode, "read_only");
         assert.equal(Object.hasOwn(registration.definition.inputSchema, "mode"), false);
-    } finally { f.close(); }
+    } finally {
+        f.close();
+    }
 });
 
 test("standing documents resume and policy remains readable with private umask", () => {
- const old = process.umask(0o077), f = fixture();
- try {
-  const req = f.store.request("personal", "https://web.whatsapp.com/", "/", {documents:true, continuation:{tool:"read_whatsapp_shared_pdf",containerId:"personal",chatId:"opaque-chat",filename:"sample.pdf"}});
-  assert.equal(f.store.lookup(idOf(req)).requested_documents,true);
-  f.store.save(idOf(req), {...grant,mode:"read_only",documents:true}, "accepted");
-  assert.equal(f.store.current("personal","https://web.whatsapp.com/").documents,true);
-  const event=permissionChangeEvent(readPermissions(f.path));
-  assert.equal(event.tipo,"whatsapp_pdf_approved"); assert.equal(event.authorization,"standing_permission"); assert.equal(event.filename,"sample.pdf");
-  if(process.platform!=="win32") assert.equal(statSync(f.path).mode & 0o777,0o640);
- } finally { f.close(); process.umask(old); }
+    const old = process.umask(0o077),
+        f = fixture();
+    try {
+        const req = f.store.request("personal", "https://web.whatsapp.com/", "/", {
+            documents: true,
+            continuation: {
+                tool: "read_whatsapp_shared_pdf",
+                containerId: "personal",
+                chatId: "opaque-chat",
+                filename: "sample.pdf",
+            },
+        });
+        assert.equal(f.store.lookup(idOf(req)).requested_documents, true);
+        f.store.save(idOf(req), { ...grant, mode: "read_only", documents: true }, "accepted");
+        assert.equal(f.store.current("personal", "https://web.whatsapp.com/").documents, true);
+        const event = permissionChangeEvent(readPermissions(f.path));
+        assert.equal(event.tipo, "whatsapp_pdf_approved");
+        assert.equal(event.authorization, "standing_permission");
+        assert.equal(event.filename, "sample.pdf");
+        if (process.platform !== "win32") assert.equal(statSync(f.path).mode & 0o777, 0o640);
+    } finally {
+        f.close();
+        process.umask(old);
+    }
 });

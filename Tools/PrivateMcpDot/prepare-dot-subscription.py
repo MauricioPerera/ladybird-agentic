@@ -19,10 +19,13 @@ rows = []
 if database_path.is_file():
     with closing(sqlite3.connect(database_path.as_uri() + "?mode=ro", uri=True)) as database:
         database.row_factory = sqlite3.Row
-        tables = {row["name"] for row in database.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN "
-            "('demo_subscriptions', 'demo_subscription_starts', 'demo_subscription_grants')"
-        )}
+        tables = {
+            row["name"]
+            for row in database.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN "
+                "('demo_subscriptions', 'demo_subscription_starts', 'demo_subscription_grants')"
+            )
+        }
         if len(tables) == 3:
             rows = database.execute(
                 "SELECT sub.id, sub.expires_at AS expires, started.started_at AS startedAt, grant.generation "

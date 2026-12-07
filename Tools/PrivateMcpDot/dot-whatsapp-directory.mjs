@@ -11,15 +11,31 @@ const cleanName = (name, kind) =>
               .slice(0, 140)
         : "") || (kind === "group" ? "Grupo sin nombre" : "Chat sin nombre");
 
-export function createChatDirectory(db, key, owner, findSharedFiles, readSharedPdf, archive, readMessages, containerId = "personal") {
+export function createChatDirectory(
+    db,
+    key,
+    owner,
+    findSharedFiles,
+    readSharedPdf,
+    archive,
+    readMessages,
+    containerId = "personal"
+) {
     db.exec(
         "CREATE TABLE IF NOT EXISTS chat_subscriptions (id TEXT PRIMARY KEY, remote TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, since INTEGER NOT NULL, profile TEXT NOT NULL DEFAULT 'personal')"
     );
     db.exec("CREATE TABLE IF NOT EXISTS new_directory_chats (remote TEXT PRIMARY KEY, discovered INTEGER NOT NULL)");
-    if (!db.prepare("PRAGMA table_info(chat_subscriptions)").all().some(column => column.name === "profile")) {
+    if (
+        !db
+            .prepare("PRAGMA table_info(chat_subscriptions)")
+            .all()
+            .some(column => column.name === "profile")
+    ) {
         db.exec("ALTER TABLE chat_subscriptions ADD COLUMN profile TEXT NOT NULL DEFAULT 'personal'");
     }
-    const all = db.prepare("SELECT id, remote, name, kind, since FROM chat_subscriptions WHERE profile=? ORDER BY since, id");
+    const all = db.prepare(
+        "SELECT id, remote, name, kind, since FROM chat_subscriptions WHERE profile=? ORDER BY since, id"
+    );
     const find = db.prepare("SELECT id, remote, name, kind, since FROM chat_subscriptions WHERE profile=? AND id=?");
     const save = db.prepare(
         "INSERT OR IGNORE INTO chat_subscriptions(id, remote, name, kind, since, profile) VALUES (?, ?, ?, ?, ?, ?)"
@@ -30,9 +46,10 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
     const foundNew = db.prepare("SELECT discovered FROM new_directory_chats WHERE remote=?");
     // Keep the old Personal IDs so that existing subscriptions carry over.
     const legacyKey = createHmac("sha256", key).update("ladybird-whatsapp-directory-v1").digest();
-    const selectionKey = containerId === "personal" ? legacyKey : createHmac("sha256", legacyKey).update(containerId).digest();
+    const selectionKey =
+        containerId === "personal" ? legacyKey : createHmac("sha256", legacyKey).update(containerId).digest();
     const idFor = id => "chat_" + createHmac("sha256", selectionKey).update(id).digest("hex").slice(0, 36);
-    const directoryKey = remote => containerId === "personal" ? remote : idFor(remote);
+    const directoryKey = remote => (containerId === "personal" ? remote : idFor(remote));
     let snapshot = null;
     let version = 0;
     let appliedVersion = -1;
@@ -98,8 +115,11 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
         if (!snapshot)
             return { error: "La sesión de WhatsApp de Ladybird está cargando sus chats. Reintenta en unos segundos." };
         if (request.action === "resolve_chat") {
-            const chat = [...snapshot.values()].find(item => item.remote === request.remoteId || item.alias === request.remoteId);
-            return chat ? { subscription: publicEntry(chat, Boolean(find.get(containerId, chat.id))) }
+            const chat = [...snapshot.values()].find(
+                item => item.remote === request.remoteId || item.alias === request.remoteId
+            );
+            return chat
+                ? { subscription: publicEntry(chat, Boolean(find.get(containerId, chat.id))) }
                 : { error: "El chat no figura en el catálogo del perfil seleccionado." };
         }
         if (["files", "read_pdf", "archive_save", "read_messages"].includes(request.action)) {
@@ -174,7 +194,6 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
         };
     }
 
-
     return {
         update,
         invalidate() {
@@ -239,23 +258,33 @@ export function createChatDirectoryServer(profiles, owner, callBrowser, callNati
                     response = { error: "No autorizado para este perfil." };
                 } else if (input.action === "native_mcp") {
                     socket.setTimeout(132_000);
-                    if (!["tools/list", "tools/call"].includes(input.method) ||
-                        !input.params || typeof input.params !== "object" || Array.isArray(input.params)) {
+                    if (
+                        !["tools/list", "tools/call"].includes(input.method) ||
+                        !input.params ||
+                        typeof input.params !== "object" ||
+                        Array.isArray(input.params)
+                    ) {
                         response = { error: { code: -32602, message: "Solicitud nativa inválida." } };
                     } else {
                         response = await callNative(input.method, input.params);
                     }
                 } else if (input.action === "list_containers") {
                     const result = await callBrowser("list_containers", {});
-                    response = result.error ? result : {
-                        containers: result.containers.filter(profile => profiles.has(profile.id)),
-                    };
+                    response = result.error
+                        ? result
+                        : {
+                              containers: result.containers.filter(profile => profiles.has(profile.id)),
+                          };
                 } else if (input.action === "profiles") {
-                    response = { profiles: [...profiles].map(([containerId, directory]) => ({
-                        containerId, ready: directory.ready,
-                    })) };
+                    response = {
+                        profiles: [...profiles].map(([containerId, directory]) => ({
+                            containerId,
+                            ready: directory.ready,
+                        })),
+                    };
                 } else {
-                    const containerId = input.containerId ?? (profiles.size === 1 && profiles.has("personal") ? "personal" : null);
+                    const containerId =
+                        input.containerId ?? (profiles.size === 1 && profiles.has("personal") ? "personal" : null);
                     const directory = profiles.get(containerId);
                     if (!directory) {
                         response = { error: "Selecciona un perfil autorizado con list_containers." };
@@ -278,10 +307,11 @@ export function createChatDirectoryServer(profiles, owner, callBrowser, callNati
     });
 
     return {
-        start: () => new Promise((resolve, reject) => {
-            server.once("error", reject);
-            server.listen({ fd: 3 }, resolve);
-        }),
+        start: () =>
+            new Promise((resolve, reject) => {
+                server.once("error", reject);
+                server.listen({ fd: 3 }, resolve);
+            }),
         close: () => new Promise(resolve => server.close(resolve)),
     };
 }

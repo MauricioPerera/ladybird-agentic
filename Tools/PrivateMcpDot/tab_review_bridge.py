@@ -1,7 +1,9 @@
 """Reuse the existing one-tab review surface for a tab already prepared by MCP."""
+
 import hashlib
 import threading
 import time
+
 from urllib.parse import urlsplit
 
 
@@ -33,10 +35,13 @@ def linkedin_surface(gateway, browser, tab, current_browser, allow_input):
                 and " ".join(item.get("text", "").split()) == "Mauricio Perera Automatiza y Potencia"
                 for item in elements
             )
-            modal = any(item.get("role") == "button" and item.get("text", "").strip() in ("Publicar", "Publish")
-                        for item in elements)
-            if not identity and not (modal and self.editor_verified and self.next_requested
-                                     and self.path == address.path.rstrip("/")):
+            modal = any(
+                item.get("role") == "button" and item.get("text", "").strip() in ("Publicar", "Publish")
+                for item in elements
+            )
+            if not identity and not (
+                modal and self.editor_verified and self.next_requested and self.path == address.path.rstrip("/")
+            ):
                 return None
             fields = [item for item in elements if item.get("role") == "textbox"]
             # Snapshot handles carry same-origin iframe provenance and viewport bounds.
@@ -54,13 +59,19 @@ def linkedin_surface(gateway, browser, tab, current_browser, allow_input):
                     bounds = item.get("bounds", {})
                     if not all(key in bounds for key in ("x", "y", "width", "height")):
                         continue
-                    if not (bounds["x"] <= point[0] < bounds["x"] + bounds["width"]
-                            and bounds["y"] <= point[1] < bounds["y"] + bounds["height"]):
+                    if not (
+                        bounds["x"] <= point[0] < bounds["x"] + bounds["width"]
+                        and bounds["y"] <= point[1] < bounds["y"] + bounds["height"]
+                    ):
                         continue
-                    if item.get("role") == "textbox" or item.get("tag") == "p" and any(
-                        field["bounds"]["x"] <= point[0] < field["bounds"]["x"] + field["bounds"]["width"]
-                        and field["bounds"]["y"] <= point[1] < field["bounds"]["y"] + field["bounds"]["height"]
-                        for field in fields
+                    if (
+                        item.get("role") == "textbox"
+                        or item.get("tag") == "p"
+                        and any(
+                            field["bounds"]["x"] <= point[0] < field["bounds"]["x"] + field["bounds"]["width"]
+                            and field["bounds"]["y"] <= point[1] < field["bounds"]["y"] + field["bounds"]["height"]
+                            for field in fields
+                        )
                     ):
                         action = "edit"
                     elif item.get("role") == "button" and not item.get("disabled"):
@@ -76,11 +87,16 @@ def linkedin_surface(gateway, browser, tab, current_browser, allow_input):
                 self.editing = action == "edit"
             self.path = address.path.rstrip("/")
             self.viewport = (width, height)
-            return {"identity": True, "width": width, "height": height,
-                    "editable": self.editing, "modal": modal, "action": action}
+            return {
+                "identity": True,
+                "width": width,
+                "height": height,
+                "editable": self.editing,
+                "modal": modal,
+                "action": action,
+            }
 
     return NativeEditorSurface(browser, tab, current_browser, allow_input)
-
 
 
 def open_tab_review(gateway, browser, container, tab, current_browser):
@@ -91,7 +107,9 @@ def open_tab_review(gateway, browser, container, tab, current_browser):
     if not any(profile["id"] == container for profile in browser.containers()):
         raise error("El perfil no está autorizado.")
     browser.container_id = container
-    selected = next((item for item in browser.tabs() if item["id"] == tab and item.get("container_id") == container), None)
+    selected = next(
+        (item for item in browser.tabs() if item["id"] == tab and item.get("container_id") == container), None
+    )
     if not selected or selected.get("mcp_access_mode") not in ("same_origin", "full"):
         raise error("La pestaña no permite revisión interactiva en ese perfil.")
     origin = "https://" + selected["url"].split("/")[2]
@@ -102,12 +120,18 @@ def open_tab_review(gateway, browser, container, tab, current_browser):
         if existing and existing.get("review_state") == "ready":
             return {**existing, "container_id": container, "tab_id": tab}
         lease = None
-        allowed = lambda: bool(lease and view.phase(lease) == "ready" and not lease["closed"].is_set())
+
+        def allowed():
+            return bool(lease and view.phase(lease) == "ready" and not lease["closed"].is_set())
+
         if origin == "https://www.linkedin.com" and container == "personal":
             if gateway.linkedin_publication.settings()["mode"] == "read_only":
                 raise error("LinkedIn está en solo lectura.")
             surface = linkedin_surface(
-                gateway, browser, tab, current_browser,
+                gateway,
+                browser,
+                tab,
+                current_browser,
                 lambda: allowed() and gateway.linkedin_publication.settings()["mode"] != "read_only",
             )
         elif origin == "https://web.whatsapp.com":

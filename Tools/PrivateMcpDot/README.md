@@ -6,23 +6,23 @@ Para encargar la instalación a Codex u otro agente, copia el [prompt de desplie
 
 El [modelo acordado de permisos y A2F](PERMISSIONS.md) establece navegación y
 lectura por defecto para webs nuevas, y A2F para administrar las facultades del
-agente por perfil y página. Ese documento distingue el comportamiento requerido
-de las diferencias todavía presentes en el despliegue de referencia.
+agente por perfil y página. La política se aplica en el navegador y en el gateway; los permisos guardados
+se conservan entre acciones.
 
 ## Permisos y flujos
 
 | Operación                | Comportamiento                                                                                                                                                                                                                                            |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Descubrir skills         | `list_skills` y `read_skill` comprueban el perfil y la URL real de la pestaña. La skill `documentos-whatsapp` se publica en WhatsApp Web de Work.                                                                                                         |
+| Descubrir skills         | `list_skills` y `read_skill` comprueban el perfil y la URL real de la pestaña. Las capacidades de documentos dependen del permiso guardado para ese perfil y página.                                                                                                         |
 | Vincular Work            | `open_whatsapp_link_view` devuelve un enlace HTTPS de un solo canje, válido durante diez minutos, y un `link_request_id`. El usuario escanea el QR en la vista temporal. La vista cierra la captura al confirmarse la sesión.                             |
 | Confirmar la vinculación | Ladybird requiere una identidad autenticada y la lista de chats visible durante varios segundos. El registro persistente de confirmación alimenta el evento `whatsapp_linked`. La solicitud se puede correlacionar con el aviso mediante `linkRequestId`. |
 | Explorar WhatsApp por perfil        | `list_whatsapp_profiles` descubre los perfiles habilitados en Dot. Las skills `whatsapp-chats-native` y `whatsapp-files-native` consultan el perfil seleccionado con las herramientas nativas. `set_whatsapp_chat_subscription` habilita avisos de actividad por conversación. Abrir un chat para buscar archivos puede marcarlo como leído.        |
-| Leer un PDF bajo pedido  | `read_whatsapp_shared_pdf` exige una aprobación por Google Authenticator incluso al llamar directo. Después del formulario, Dot recibe `whatsapp_pdf_approved` y retoma la lectura exacta con `approvalId`.                                               |
-| Extraer el texto         | El PDF pasa por un socket Unix a Poppler dentro de un invitado de Unkernel aislado. La lectura acepta 8 MiB, procesa hasta 50 páginas y devuelve texto y estado de truncamiento. Un PDF escaneado necesita una etapa adicional de OCR.                    |
+| Leer un PDF bajo pedido  | `read_whatsapp_shared_pdf` comprueba el permiso de documentos del perfil y página, incluso al llamar directo. Si falta, solicita el formulario A2F; una concesión continua evita códigos por cada PDF.                                               |
+| Extraer el texto         | El PDF pasa por un socket Unix a Poppler dentro de un invitado de Unkernel aislado. La lectura acepta 8 MiB, procesa hasta 50 páginas y devuelve texto y estado de truncamiento. Un escaneo requiere lectura visual; la ausencia de texto extraíble no significa que el documento esté vacío.                    |
 
-El MCP nativo y el gateway escuchan en loopback. El gateway verifica la pertenencia de cada pestaña al perfil y la sesión exacta del chat antes de usar Documentos. La aprobación para leer o archivar un PDF vincula el perfil, el chat, el identificador del mensaje y el SHA-256 del archivo. El gateway exige metadatos que identifiquen un único PDF y comprueba el SHA-256 descargado antes de extraer el texto. La aprobación vence a los cinco minutos y se consume una vez. Un fallo posterior al consumo requiere una aprobación nueva. Un reinicio del gateway invalida las solicitudes de lectura que quedaron pendientes.
+El MCP nativo y el gateway escuchan en loopback. El gateway verifica la pertenencia de cada pestaña al perfil y la sesión exacta del chat antes de usar Documentos. El permiso continuo de documentos se vincula al perfil y origen/ruta. El gateway exige metadatos que identifiquen un único PDF y comprueba el SHA-256 descargado antes de extraer el texto. Las aprobaciones antiguas por archivo siguen disponibles como compatibilidad: vinculan también chat y mensaje, vencen a los cinco minutos y se consumen una vez. Esas solicitudes pendientes no sobreviven al reinicio del gateway; los permisos continuos guardados sí se conservan.
 
-OAuth conserva los hashes de tokens en SQLite. Los tokens de acceso duran una hora y los de renovación duran 24 horas desde su emisión. El reinicio del conector conserva autorizaciones vigentes. El segundo factor se aplica a la lectura de PDFs y a las operaciones de contenido del archivo privado en cada perfil.
+OAuth conserva los hashes de tokens en SQLite. Los tokens de acceso duran una hora y los de renovación duran 24 horas desde su emisión. El reinicio del conector conserva autorizaciones vigentes. El segundo factor permite cambiar las facultades del agente por perfil y página. Una acción cubierta por un permiso continuo vigente no vuelve a pedir un código.
 
 ## Herramientas nativas de Ladybird desde Dot
 

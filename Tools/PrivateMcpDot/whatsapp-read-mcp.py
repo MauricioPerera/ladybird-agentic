@@ -766,7 +766,9 @@ class Browser:
         if not notification:
             self.sequence += 1
             query["id"] = self.sequence
-        request = urllib.request.Request(BACKEND_URL + ("/service" if self.service_token else ""), data=json.dumps(query).encode(), headers=headers)
+        request = urllib.request.Request(
+            BACKEND_URL + ("/service" if self.service_token else ""), data=json.dumps(query).encode(), headers=headers
+        )
         try:
             with LOCAL_HTTP.open(request, timeout=remaining) as response:
                 self.session = response.headers.get("Mcp-Session-Id") or self.session
@@ -1741,9 +1743,17 @@ class Gateway:
         container_id = args.pop("container_id", PAIRING_CONTAINER if method == PAIRING_TOOL else DEFAULT_CONTAINER)
         if not persistent_container(container_id):
             raise ToolError("Indica el ID exacto de un perfil persistente de list_containers.")
-        policy_url = "https://www.linkedin.com/" if method.startswith("read_linkedin") or method.startswith("rank_linkedin") else "https://web.whatsapp.com/"
+        policy_url = (
+            "https://www.linkedin.com/"
+            if method.startswith("read_linkedin") or method.startswith("rank_linkedin")
+            else "https://web.whatsapp.com/"
+        )
         current_permission = agent_permission_policy.permission(container_id, policy_url)
-        if current_permission is not None and current_permission["mode"] == "blocked" and method not in (PAIRING_TOOL, "list_containers"):
+        if (
+            current_permission is not None
+            and current_permission["mode"] == "blocked"
+            and method not in (PAIRING_TOOL, "list_containers")
+        ):
             raise ToolError("Esta página está bloqueada para el agente. Cambia el permiso con A2F.")
         if method == PAIRING_TOOL and (container_id != PAIRING_CONTAINER or args):
             raise ToolError("La vista de vinculación está disponible solo para WhatsApp en Work.")
@@ -2047,8 +2057,7 @@ class Gateway:
                 tab_id = browser.whatsapp_tab()
                 tab = next((item for item in browser.tabs() if item["id"] == tab_id), None)
                 if tab is None or not any(
-                    skill["id"] == "documentos-whatsapp"
-                    for skill in self.skills.matching(browser.container_id, tab)
+                    skill["id"] == "documentos-whatsapp" for skill in self.skills.matching(browser.container_id, tab)
                 ):
                     raise ToolError("Selecciona el chat por su identificador.")
             if (

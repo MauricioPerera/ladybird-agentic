@@ -1,5 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, openSync, writeFileSync, fsyncSync, fchmodSync, closeSync, renameSync, unlinkSync } from "node:fs";
+import {
+    readFileSync,
+    openSync,
+    writeFileSync,
+    fsyncSync,
+    fchmodSync,
+    closeSync,
+    renameSync,
+    unlinkSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 
 export const permissionModes = ["read_only", "approval", "full", "blocked"];
@@ -12,9 +21,15 @@ export function permissionScope(containerId, url, path = "/") {
     const address = new URL(url);
     if (!["https:", "http:"].includes(address.protocol) || address.username || address.password)
         throw failure("Indica una página HTTP o HTTPS sin credenciales.");
-    if (typeof path !== "string" || !path.startsWith("/") || path.includes("?") || path.includes("#") ||
-        path.length > 2048 || new URL(path, address.origin).origin !== address.origin ||
-        new URL(path, address.origin).pathname !== path)
+    if (
+        typeof path !== "string" ||
+        !path.startsWith("/") ||
+        path.includes("?") ||
+        path.includes("#") ||
+        path.length > 2048 ||
+        new URL(path, address.origin).origin !== address.origin ||
+        new URL(path, address.origin).pathname !== path
+    )
         throw failure("Ámbito de página no válido.");
     return { container_id: containerId, origin: address.origin, path };
 }
@@ -23,14 +38,24 @@ export function readPermissions(path) {
     const bytes = readFileSync(path);
     if (bytes.length > 1024 * 1024) throw failure("El archivo de permisos supera el límite.", 503);
     const policy = JSON.parse(bytes.toString("utf8"));
-    if (policy.version !== 1 || !Number.isSafeInteger(policy.revision) || policy.revision < 0 ||
-        typeof policy.administration !== "boolean" || !Array.isArray(policy.rules) || policy.rules.length > 512)
+    if (
+        policy.version !== 1 ||
+        !Number.isSafeInteger(policy.revision) ||
+        policy.revision < 0 ||
+        typeof policy.administration !== "boolean" ||
+        !Array.isArray(policy.rules) ||
+        policy.rules.length > 512
+    )
         throw failure("El archivo de permisos no es válido.", 503);
     const scopes = new Set();
     for (const rule of policy.rules) {
         const scope = permissionScope(rule.container_id, rule.origin, rule.path);
-        if (scope.origin !== rule.origin || !permissionModes.includes(rule.mode) ||
-            typeof rule.documents !== "boolean" || typeof rule.events !== "boolean")
+        if (
+            scope.origin !== rule.origin ||
+            !permissionModes.includes(rule.mode) ||
+            typeof rule.documents !== "boolean" ||
+            typeof rule.events !== "boolean"
+        )
             throw failure("Regla de permisos no válida.", 503);
         if (rule.events_since !== undefined && (!Number.isSafeInteger(rule.events_since) || rule.events_since < 0))
             throw failure("Fecha de autorización de eventos no válida.", 503);
@@ -43,10 +68,24 @@ export function readPermissions(path) {
 
 export function effectivePermission(policy, containerId, url) {
     const address = new URL(url);
-    const matches = policy.rules.filter(rule => rule.container_id === containerId && rule.origin === address.origin &&
-        (address.pathname === rule.path || address.pathname.startsWith(rule.path.endsWith("/") ? rule.path : rule.path + "/")));
+    const matches = policy.rules.filter(
+        rule =>
+            rule.container_id === containerId &&
+            rule.origin === address.origin &&
+            (address.pathname === rule.path ||
+                address.pathname.startsWith(rule.path.endsWith("/") ? rule.path : rule.path + "/"))
+    );
     matches.sort((a, b) => b.path.length - a.path.length);
-    return matches[0] ?? { container_id: containerId, origin: address.origin, path: "/", mode: "read_only", documents: false, events: false };
+    return (
+        matches[0] ?? {
+            container_id: containerId,
+            origin: address.origin,
+            path: "/",
+            mode: "read_only",
+            documents: false,
+            events: false,
+        }
+    );
 }
 
 export function writePermissions(path, policy) {
@@ -57,39 +96,62 @@ export function writePermissions(path, policy) {
         fchmodSync(descriptor, 0o640);
         writeFileSync(descriptor, JSON.stringify(policy, null, 2) + "\n");
         fsyncSync(descriptor);
-        closeSync(descriptor); descriptor = undefined;
+        closeSync(descriptor);
+        descriptor = undefined;
         renameSync(temporary, path);
         if (process.platform !== "win32") {
             const directory = openSync(dirname(path), "r");
-            try { fsyncSync(directory); } finally { closeSync(directory); }
+            try {
+                fsyncSync(directory);
+            } finally {
+                closeSync(directory);
+            }
         }
         // The JSON is the authority, including after a restart between publication
         // and the ancillary SQLite audit transaction. Requests bind its revision.
     } finally {
         if (descriptor !== undefined) closeSync(descriptor);
-        try { unlinkSync(temporary); } catch (error) { if (error.code !== "ENOENT") throw error; }
+        try {
+            unlinkSync(temporary);
+        } catch (error) {
+            if (error.code !== "ENOENT") throw error;
+        }
     }
 }
 
 function continuationFor(value, profile) {
-    if (!value || value.containerId !== profile || !["read_whatsapp_shared_pdf", "archive_whatsapp_attachment", "read_archived_attachment"].includes(value.tool)) return undefined;
+    if (
+        !value ||
+        value.containerId !== profile ||
+        !["read_whatsapp_shared_pdf", "archive_whatsapp_attachment", "read_archived_attachment"].includes(value.tool)
+    )
+        return undefined;
     const result = { tool: value.tool, containerId: profile };
     for (const key of ["chatId", "filename", "archiveId", "kind", "mode"]) {
         if (typeof value[key] === "string" && value[key].length <= 300) result[key] = value[key];
     }
-    if (Number.isInteger(value.position) && value.position >= 1 && value.position <= 10) result.position = value.position;
+    if (Number.isInteger(value.position) && value.position >= 1 && value.position <= 10)
+        result.position = value.position;
     return Buffer.byteLength(JSON.stringify(result)) <= 700 ? result : undefined;
 }
 
 export function permissionChangeEvent(policy) {
     const change = policy.change;
-    const base = { source: "ladybird", tipo: "browser_permissions_changed", containerId: change.containerId,
-        origin: change.origin, path: change.path.slice(0, 160), mode: change.mode, revision: policy.revision };
+    const base = {
+        source: "ladybird",
+        tipo: "browser_permissions_changed",
+        containerId: change.containerId,
+        origin: change.origin,
+        path: change.path.slice(0, 160),
+        mode: change.mode,
+        revision: policy.revision,
+    };
     const target = continuationFor(change.continuation, change.containerId);
     if (!target) return base;
     const { tool, ...args } = target;
     const resume = { source: "ladybird", revision: policy.revision, authorization: "standing_permission" };
-    return tool === "read_whatsapp_shared_pdf" ? { ...resume, tipo: "whatsapp_pdf_approved", ...args }
+    return tool === "read_whatsapp_shared_pdf"
+        ? { ...resume, tipo: "whatsapp_pdf_approved", ...args }
         : { ...resume, tipo: "whatsapp_archive_approved", containerId: change.containerId, tool, tool_args: args };
 }
 
@@ -115,32 +177,57 @@ export function createBrowserPermissions(db, { path, origin, owner, now = () => 
         const policy = readPermissions(path);
         if (row.revision !== policy.revision) throw failure("Los permisos cambiaron. Pide un enlace nuevo.", 409);
         const scope = JSON.parse(row.scope);
-        return { ...scope, revision: policy.revision, administration: policy.administration,
+        return {
+            ...scope,
+            revision: policy.revision,
+            administration: policy.administration,
             ...effectivePermission(policy, scope.container_id, scope.origin + scope.path),
             // A more general inherited rule must never change the frozen target.
-            ...scope };
+            ...scope,
+        };
     }
     return {
         current(containerId, url) {
             const policy = readPermissions(path);
-            return { revision: policy.revision, administration: policy.administration,
-                ...effectivePermission(policy, containerId, url) };
+            return {
+                revision: policy.revision,
+                administration: policy.administration,
+                ...effectivePermission(policy, containerId, url),
+            };
         },
         request(containerId, url, page = "/", requested = {}) {
             const scope = permissionScope(containerId, url, page);
             const policy = readPermissions(path);
             const id = randomBytes(32).toString("base64url");
             prune.run(now());
-            insert.run(digest(id), owner, JSON.stringify({ ...scope, requested_documents: requested.documents === true, requested_events: requested.events === true, continuation: continuationFor(requested.continuation, containerId) }), policy.revision, now() + 600_000);
-            return { ...this.current(containerId, scope.origin + scope.path), ...scope,
-                settings_url: publicOrigin + "/ladybird/permissions/" + id, expires_in_seconds: 600 };
+            insert.run(
+                digest(id),
+                owner,
+                JSON.stringify({
+                    ...scope,
+                    requested_documents: requested.documents === true,
+                    requested_events: requested.events === true,
+                    continuation: continuationFor(requested.continuation, containerId),
+                }),
+                policy.revision,
+                now() + 600_000
+            );
+            return {
+                ...this.current(containerId, scope.origin + scope.path),
+                ...scope,
+                settings_url: publicOrigin + "/ladybird/permissions/" + id,
+                expires_in_seconds: 600,
+            };
         },
         lookup,
         save(id, choices, verification) {
             // Only the server-side TOTP verifier can produce this result; no MCP
             // tool or form field is wired to this argument.
             if (verification !== "accepted") throw failure("Se requiere A2F para cambiar permisos.", 403);
-            if (!permissionModes.includes(choices.mode) || ["documents", "events", "administration"].some(key => typeof choices[key] !== "boolean"))
+            if (
+                !permissionModes.includes(choices.mode) ||
+                ["documents", "events", "administration"].some(key => typeof choices[key] !== "boolean")
+            )
                 throw failure("Selecciona permisos válidos.");
             db.exec("BEGIN IMMEDIATE");
             try {
@@ -148,19 +235,62 @@ export function createBrowserPermissions(db, { path, origin, owner, now = () => 
                 if (!scope) throw failure("El enlace venció o ya fue utilizado.", 410);
                 const policy = readPermissions(path);
                 if (choices.mode === "full" && scope.path !== "/")
-                    throw failure("El acceso completo, incluido JavaScript, se concede al sitio completo. Pide un enlace con ámbito /.");
-                const siblingRules = policy.rules.filter(item => item.container_id === scope.container_id && item.origin === scope.origin && item.path !== scope.path);
-                if ((choices.mode === "full" && siblingRules.length) || (scope.path !== "/" && siblingRules.some(item => item.mode === "full")))
-                    throw failure("El acceso completo del sitio y las restricciones de rutas no se pueden combinar. Ajusta primero el permiso del sitio.", 409);
-                const rule = { container_id: scope.container_id, origin: scope.origin, path: scope.path,
-                    mode: choices.mode, documents: choices.mode === "full" || choices.documents, events: choices.events,
-                    events_since: choices.events && scope.mode !== "blocked" && scope.events === true ? (scope.events_since ?? 0) : Math.floor(now() / 1000) };
-                const rules = policy.rules.filter(item => !(item.container_id === rule.container_id && item.origin === rule.origin && item.path === rule.path));
+                    throw failure(
+                        "El acceso completo, incluido JavaScript, se concede al sitio completo. Pide un enlace con ámbito /."
+                    );
+                const siblingRules = policy.rules.filter(
+                    item =>
+                        item.container_id === scope.container_id &&
+                        item.origin === scope.origin &&
+                        item.path !== scope.path
+                );
+                if (
+                    (choices.mode === "full" && siblingRules.length) ||
+                    (scope.path !== "/" && siblingRules.some(item => item.mode === "full"))
+                )
+                    throw failure(
+                        "El acceso completo del sitio y las restricciones de rutas no se pueden combinar. Ajusta primero el permiso del sitio.",
+                        409
+                    );
+                const rule = {
+                    container_id: scope.container_id,
+                    origin: scope.origin,
+                    path: scope.path,
+                    mode: choices.mode,
+                    documents: choices.mode === "full" || choices.documents,
+                    events: choices.events,
+                    events_since:
+                        choices.events && scope.mode !== "blocked" && scope.events === true
+                            ? (scope.events_since ?? 0)
+                            : Math.floor(now() / 1000),
+                };
+                const rules = policy.rules.filter(
+                    item =>
+                        !(
+                            item.container_id === rule.container_id &&
+                            item.origin === rule.origin &&
+                            item.path === rule.path
+                        )
+                );
                 if (rules.length >= 512) throw failure("Se alcanzó el límite de ámbitos de permisos.");
                 rules.push(rule);
-                const next = { version: 1, revision: policy.revision + 1, administration: choices.administration, control_origin: publicOrigin, rules,
-                    change: { containerId: rule.container_id, origin: rule.origin, path: rule.path, mode: rule.mode, changedAt: now(),
-                        ...(rule.documents && rule.mode !== "blocked" && scope.continuation ? { continuation: scope.continuation } : {}) } };
+                const next = {
+                    version: 1,
+                    revision: policy.revision + 1,
+                    administration: choices.administration,
+                    control_origin: publicOrigin,
+                    rules,
+                    change: {
+                        containerId: rule.container_id,
+                        origin: rule.origin,
+                        path: rule.path,
+                        mode: rule.mode,
+                        changedAt: now(),
+                        ...(rule.documents && rule.mode !== "blocked" && scope.continuation
+                            ? { continuation: scope.continuation }
+                            : {}),
+                    },
+                };
                 writePermissions(path, next);
                 consume.run(digest(id));
                 audit.run(next.revision, owner, JSON.stringify(rule), JSON.stringify(choices), now());

@@ -32,8 +32,12 @@ function observeSelectedChats(Msg) {
     function collect(message, match, observed) {
         if (typeof message.type !== "string" || excluded.has(message.type)) return;
         const remote = serialize(message.id.remote) ?? serialize(message.from);
-        if (pdfOwn.has(remote) && message.type === "document" &&
-            (message.mimetype === "application/pdf" || /\.pdf$/i.test(message.filename ?? ""))) return;
+        if (
+            pdfOwn.has(remote) &&
+            message.type === "document" &&
+            (message.mimetype === "application/pdf" || /\.pdf$/i.test(message.filename ?? ""))
+        )
+            return;
         const { watch, messageId } = match;
         if (observed < watch.since) return;
         const identity = watch.id + ":" + messageId;

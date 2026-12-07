@@ -1,21 +1,35 @@
 import importlib.util
-import threading
 import re
+import threading
 import unittest
+
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import SimpleNamespace
 
-spec = importlib.util.spec_from_file_location("tab_review_bridge", Path(__file__).resolve().parents[1] / "tab_review_bridge.py")
+spec = importlib.util.spec_from_file_location(
+    "tab_review_bridge", Path(__file__).resolve().parents[1] / "tab_review_bridge.py"
+)
+assert spec is not None and isinstance(spec.loader, SourceFileLoader)
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
+
 
 class ReviewTests(unittest.TestCase):
     def test_requires_matching_profile_tab_and_page_permission(self):
         error = RuntimeError
         gateway = SimpleNamespace(linkedin_publication_module=SimpleNamespace(PublicationError=error))
-        browser = SimpleNamespace(containers=lambda: [{"id": "personal"}, {"id": "work"}], tabs=lambda: [
-            {"id": 7, "container_id": "personal", "url": "https://www.linkedin.com/article/new/", "mcp_access_mode": "read_only"},
-        ])
+        browser = SimpleNamespace(
+            containers=lambda: [{"id": "personal"}, {"id": "work"}],
+            tabs=lambda: [
+                {
+                    "id": 7,
+                    "container_id": "personal",
+                    "url": "https://www.linkedin.com/article/new/",
+                    "mcp_access_mode": "read_only",
+                },
+            ],
+        )
         with self.assertRaisesRegex(error, "perfil no está autorizado"):
             bridge.open_tab_review(gateway, browser, "missing", 7, lambda: True)
         with self.assertRaisesRegex(error, "no permite revisión"):
@@ -29,13 +43,26 @@ class ReviewTests(unittest.TestCase):
         calls = []
         gateway = SimpleNamespace(
             linkedin_publication_module=SimpleNamespace(PublicationError=RuntimeError),
-            live_forms=SimpleNamespace(issue_lock=threading.RLock(), status=lambda _: {
-                "review_state": "ready", "review_url": "https://example.test/review#fixture",
-            }),
+            live_forms=SimpleNamespace(
+                issue_lock=threading.RLock(),
+                status=lambda _: {
+                    "review_state": "ready",
+                    "review_url": "https://example.test/review#fixture",
+                },
+            ),
         )
-        browser = SimpleNamespace(containers=lambda: [{"id": "personal"}], tabs=lambda: [
-            {"id": 7, "container_id": "personal", "url": "https://www.linkedin.com/article/new/", "mcp_access_mode": "same_origin"},
-        ], call=lambda *a, **kw: calls.append((a,kw)))
+        browser = SimpleNamespace(
+            containers=lambda: [{"id": "personal"}],
+            tabs=lambda: [
+                {
+                    "id": 7,
+                    "container_id": "personal",
+                    "url": "https://www.linkedin.com/article/new/",
+                    "mcp_access_mode": "same_origin",
+                },
+            ],
+            call=lambda *a, **kw: calls.append((a, kw)),
+        )
         result = bridge.open_tab_review(gateway, browser, "personal", 7, lambda: True)
         self.assertEqual(result["tab_id"], 7)
         self.assertEqual(result["container_id"], "personal")
@@ -48,8 +75,12 @@ class ReviewTests(unittest.TestCase):
                 self.current_browser, self.allow_input = current_browser, allow_input
 
         def element(role, text, x=0, y=0, width=100, height=40):
-            return {"role": role, "text": text, "bounds": {"x": x, "y": y, "width": width, "height": height},
-                    "iframe": True}
+            return {
+                "role": role,
+                "text": text,
+                "bounds": {"x": x, "y": y, "width": width, "height": height},
+                "iframe": True,
+            }
 
         editor = [
             element("button", "Mauricio Perera Automatiza y Potencia"),
