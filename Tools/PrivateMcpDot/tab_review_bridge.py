@@ -92,7 +92,7 @@ def open_tab_review(gateway, browser, container, tab, current_browser):
         raise error("El perfil no está autorizado.")
     browser.container_id = container
     selected = next((item for item in browser.tabs() if item["id"] == tab and item.get("container_id") == container), None)
-    if not selected or selected.get("mcp_access_mode") != "same_origin":
+    if not selected or selected.get("mcp_access_mode") not in ("same_origin", "full"):
         raise error("La pestaña no permite revisión interactiva en ese perfil.")
     origin = "https://" + selected["url"].split("/")[2]
     reference = hashlib.sha256(f"native-tab:{container}:{tab}".encode()).hexdigest()

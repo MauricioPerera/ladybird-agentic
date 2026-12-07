@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { registerBrowserPermissions } from "./browser-permissions-router.ts";
 import { registerNativeTools } from "./dot-native-tools.mjs";
 import { registerTabReview } from "./dot-tab-review.ts";
 import { createPdfEvents } from "./dot-pdf-event.ts";
@@ -27,7 +28,7 @@ export function createConnector(
     app.disable("x-powered-by");
     app.set("trust proxy", "loopback");
     const resource = new URL("/mcp", origin);
-    const { provider, consent } = createDemoAuth(db, resource, password, accountId);
+    const { provider, consent, permissions } = createDemoAuth(db, resource, password, accountId);
     const owner = (auth: AuthInfo) => (auth.extra?.accountId === accountId ? accountId : undefined);
     pdfEvents?.registerPublic(app);
 
@@ -58,8 +59,9 @@ export function createConnector(
     app.post("/mcp", express.json({ limit: "4mb" }), async (req, res) => {
         const mcp = new McpServer({ name: "ladybird-private-mcp", version: "0.1.0" });
         registerNativeTools(mcp, owner, () => {
+            if (permissions) registerBrowserPermissions(mcp, owner, permissions);
             registerMcpEvents(mcp, db, owner, delivery);
-            registerLadybirdChatTools(mcp, owner);
+            registerLadybirdChatTools(mcp, owner, permissions);
             if (process.env.LADYBIRD_TAB_REVIEW === "1") registerTabReview(mcp, owner);
         });
         const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });

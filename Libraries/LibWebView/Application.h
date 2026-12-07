@@ -505,6 +505,10 @@ public:
     ExtensionManager& extension_manager();
     SkillStore& skill_store();
     VaultStore& vault_store();
+    Optional<String> authorize_agent_tool(StringView, JsonObject const&) const override;
+    Function<void()> enter_agent_tool_context(bool, StringView, JsonObject const&) override;
+    bool agent_page_blocked(StringView, URL::URL const&) const;
+    bool scoped_agent_permissions_enabled() const { return m_browser_options.mcp_permissions_file.has_value(); }
     MCPSecurityPolicy mcp_security_policy() const;
     Web::HTML::NavigationURLPolicy mcp_navigation_url_policy_for(ViewImplementation const&, URL::URL const& initial_url) const;
     Optional<MCPAccessMode> effective_container_mcp_policy(StringView container_id) const;
@@ -1059,6 +1063,7 @@ private:
     u64 m_next_mcp_command_id { 0x8000'0000'0000'0001ULL };
     u64 m_next_mcp_wait_id { 1 };
 
+    Optional<JsonObject> m_agent_tool_context;
     struct PendingMCPContentCommand {
         String name;
         JsonValue payload;
@@ -1072,6 +1077,7 @@ private:
         Optional<String> expected_container;
         Optional<AppServiceAutomationCapability> app_service_capability;
         Optional<MCPUploadAuthorization> upload_authorization;
+        Optional<JsonObject> agent_context;
     };
     struct MCPViewQueue {
         AK_ALLOC_WITH_KMALLOC;

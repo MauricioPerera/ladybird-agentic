@@ -29,7 +29,7 @@ class ScopedSkills:
         url = urlsplit(tab["url"])
         origin = f"{url.scheme}://{url.netloc}"
         path = url.path or "/"
-        if tab.get("mcp_access_mode") != "same_origin":
+        if tab.get("mcp_access_mode") not in ("same_origin", "full"):
             return []
         return [
             binding

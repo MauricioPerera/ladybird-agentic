@@ -4,6 +4,11 @@ Esta referencia despliega el navegador, el gateway privado y un conector HTTPS p
 
 Para encargar la instalación a Codex u otro agente, copia el [prompt de despliegue para VPS](DEPLOY-VPS.prompt.md) y completa el servidor, el dominio y las funciones que quieras habilitar.
 
+El [modelo acordado de permisos y A2F](PERMISSIONS.md) establece navegación y
+lectura por defecto para webs nuevas, y A2F para administrar las facultades del
+agente por perfil y página. Ese documento distingue el comportamiento requerido
+de las diferencias todavía presentes en el despliegue de referencia.
+
 ## Permisos y flujos
 
 | Operación                | Comportamiento                                                                                                                                                                                                                                            |
@@ -53,7 +58,7 @@ Para habilitar esta capacidad una vez, añade `LADYBIRD_DOT_READ_MESSAGES=1` a `
 
 `list_archived_attachments` busca por nombre, chat y tipo sin consultar WhatsApp. `read_archived_attachment` recupera por identificador el texto o la transcripción guardados y genera, en modo descarga, un enlace HTTPS de un solo uso válido durante dos minutos. Las imágenes, GIF y videos se guardan en el formato entregado por WhatsApp. Su recuperación entrega el original.
 
-El gateway conserva originales y derivados por perfil en `/var/lib/ladybird-archives/archive.sqlite3`. El servicio crea el directorio privado y el sidecar de PDFs recibe únicamente los bytes del trabajo en curso. Cada operación de guardado, lectura de contenido o emisión de un enlace necesita aprobación de Google Authenticator en el perfil seleccionado. Para listar los metadatos de ese perfil basta la sesión OAuth vigente de Dot. El respaldo utiliza el mecanismo de copia en línea de SQLite. Cifra la copia antes de transferirla a un destino autorizado.
+El gateway conserva originales y derivados por perfil en `/var/lib/ladybird-archives/archive.sqlite3`. El servicio crea el directorio privado y el sidecar de PDFs recibe únicamente los bytes del trabajo en curso. El acceso a documentos se concede una vez con Google Authenticator por perfil y página y persiste entre reinicios; las operaciones ya autorizadas no piden códigos por archivo. Para listar los metadatos de ese perfil basta la sesión OAuth vigente de Dot. El respaldo utiliza el mecanismo de copia en línea de SQLite. Cifra la copia antes de transferirla a un destino autorizado.
 
 ## Despliegue de referencia
 
@@ -61,7 +66,7 @@ Usa Linux con systemd, Python 3, Node.js 24.2 o posterior en `/usr/bin/node`, Ng
 
 ### 1. Archivos y cuentas de servicio
 
-Usa los usuarios de servicio `ladybird-ui` y `codex-webhook`, cada uno con un grupo homónimo y sin acceso de shell. El primero necesita escritura en `/var/lib/ladybird-ui`, con el subdirectorio privado `Downloads`. La aplicación y el lector de PDF usan los permisos de sus unidades.
+Usa los usuarios de servicio `ladybird-ui`, `ladybird-auth` y, si ejecutas Codex, `codex-webhook`, cada uno con un grupo homónimo y sin acceso de shell. El primero necesita escritura en `/var/lib/ladybird-ui`, con el subdirectorio privado `Downloads`. La aplicación y el lector de PDF usan los permisos de sus unidades.
 
 Desde la raíz de una copia del repo, instala los archivos de referencia y las dependencias de Node con un comando:
 
@@ -184,3 +189,40 @@ python3 -B -m unittest discover -s test -p 'test_*.py'
 ```
 
 El despliegue de referencia documenta pruebas previas en una VPS con una compilación de Ladybird que incluía la corrección de la PR #96. Allí se comprobó que Dot conservó OAuth tras reiniciar el conector, retomó automáticamente un PDF autorizado de una página y publicó el aviso real de vinculación en Work. Se verificaron dos perfiles activos vinculados a la misma cuenta. Sigue pendiente validar una segunda cuenta distinta. La rama incluye configuración parametrizada para instalaciones nuevas. Las personalizaciones de una instalación anterior se integran en el lugar.
+
+
+## Politica general de permisos con A2F
+
+La implementacion de [PERMISSIONS.md](PERMISSIONS.md) requiere una compilacion de
+Ladybird que incluya `--mcp-permissions-file` y `--mcp-service-token-file`.
+`start-browser` ya no fija dominios. La politica inicial admite navegacion y
+lectura en webs publicas; las herramientas nativas conservan sus esquemas.
+`manage_browser_permissions` devuelve el estado o un formulario HTTPS temporal.
+Solo Google Authenticator permite guardar facultades persistentes por perfil y
+origen/ruta. Las acciones ya concedidas no necesitan nuevos codigos.
+
+Antes de iniciar las unidades, crea el usuario de servicio `ladybird-auth` sin
+shell. Usa `/var/lib/ladybird-auth` con propietario ladybird-auth y modo 0700
+para identity.sqlite. Usa `/var/lib/ladybird-permissions` con propietario
+ladybird-auth, grupo ladybird-ui y modo 2750; permissions.json debe ser 0640,
+version 1, revision 0, administration false y rules []. El instalador deja la
+plantilla en `/etc/ladybird-private-ui/permissions.initial.json`; copiala una
+sola vez al iniciar una instalacion nueva. Nunca sobrescribas permisos existentes.
+Genera native-service-token (64 caracteres hexadecimales) en la configuracion
+root 0600 y entregalo con LoadCredential a navegador, gateway y forwarder.
+El frontend recibe los paths LADYBIRD_IDENTITY_DB y LADYBIRD_PERMISSIONS_FILE.
+
+Si existe un trabajador Codex, mantenlo en otro usuario (`codex-webhook`). Solo
+comparte su base de trabajos/OAuth mediante el grupo, no identity.sqlite ni la
+escritura de permissions.json. Al actualizar, respalda la base y mueve las tres
+tablas demo_totp_* al almacen privado conservando el seed cifrado y su contador;
+retiralas del almacen compartido con secure_delete, checkpoint y VACUUM. Conserva
+las tablas OAuth/suscripciones y sus credenciales: no se requiere revincular Dot.
+No uses StateDirectory=codex-webhook en la unidad del nuevo usuario, porque
+systemd cambiaria recursivamente los propietarios del estado de Codex.
+
+Importa el permiso LinkedIn ya aprobado y los consentimientos continuos de eventos
+WhatsApp conservando su fecha de inicio. No conviertas los PDFs automaticos en
+aprobaciones por archivo. Antes de sustituir el paquete prueba un perfil separado,
+y guarda una copia en frio del perfil real, unidades, aplicacion y bases SQLite
+con un procedimiento de vuelta atras. La prueba no debe abrir chats ni publicar.

@@ -7,6 +7,7 @@ import hmac
 import importlib.util
 import io
 import json
+import os
 import re
 import secrets
 import socket
@@ -516,6 +517,9 @@ def load_local_module(name):
     return module
 
 
+agent_permission_policy = load_local_module("agent_permission_policy")
+
+
 def json_result(value, error=False):
     return {
         "content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}],
@@ -726,6 +730,10 @@ def attachment_mime(data):
 class Browser:
     def __init__(self, token):
         self.token = token
+        self.service_token = None
+        if os.environ.get("LADYBIRD_PERMISSIONS_FILE"):
+            directory = os.environ.get("CREDENTIALS_DIRECTORY", "")
+            self.service_token = read_credential(Path(directory) / "ladybird-native-service")
         self.session = None
         self.sequence = 0
         self.deadline: Optional[float] = None
@@ -747,7 +755,7 @@ class Browser:
         if remaining <= 0:
             raise ToolError("El navegador tardó demasiado en responder.")
         headers = {
-            "Authorization": f"Bearer {self.token}",
+            "Authorization": f"Bearer {self.service_token or self.token}",
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
             "MCP-Protocol-Version": "2025-03-26",
@@ -758,7 +766,7 @@ class Browser:
         if not notification:
             self.sequence += 1
             query["id"] = self.sequence
-        request = urllib.request.Request(BACKEND_URL, data=json.dumps(query).encode(), headers=headers)
+        request = urllib.request.Request(BACKEND_URL + ("/service" if self.service_token else ""), data=json.dumps(query).encode(), headers=headers)
         try:
             with LOCAL_HTTP.open(request, timeout=remaining) as response:
                 self.session = response.headers.get("Mcp-Session-Id") or self.session
@@ -858,7 +866,7 @@ class Browser:
         tabs = [
             tab
             for tab in self.tabs()
-            if site_of(tab["url"]) == "web.whatsapp.com" and tab.get("mcp_access_mode") == "same_origin"
+            if site_of(tab["url"]) == "web.whatsapp.com" and tab.get("mcp_access_mode") in ("same_origin", "full")
         ]
         if len(tabs) != 1:
             raise ToolError("Abre una sola pestaña de WhatsApp en el perfil seleccionado para poder usarla.")
@@ -1733,6 +1741,10 @@ class Gateway:
         container_id = args.pop("container_id", PAIRING_CONTAINER if method == PAIRING_TOOL else DEFAULT_CONTAINER)
         if not persistent_container(container_id):
             raise ToolError("Indica el ID exacto de un perfil persistente de list_containers.")
+        policy_url = "https://www.linkedin.com/" if method.startswith("read_linkedin") or method.startswith("rank_linkedin") else "https://web.whatsapp.com/"
+        current_permission = agent_permission_policy.permission(container_id, policy_url)
+        if current_permission is not None and current_permission["mode"] == "blocked" and method not in (PAIRING_TOOL, "list_containers"):
+            raise ToolError("Esta página está bloqueada para el agente. Cambia el permiso con A2F.")
         if method == PAIRING_TOOL and (container_id != PAIRING_CONTAINER or args):
             raise ToolError("La vista de vinculación está disponible solo para WhatsApp en Work.")
         if method in ARCHIVE_TOOLS:
@@ -1810,6 +1822,9 @@ class Gateway:
             operation,
             document,
         )
+        if agent_permission_policy.documents_allowed(profile):
+            selection.update(chat_identity=document["chat_id"], document=document)
+            return None
         if approval_id is None:
             challenge = self.document_approvals.request(target)
             if challenge is None:
@@ -1826,6 +1841,8 @@ class Gateway:
             raise ToolError("El archivo descargado no corresponde al PDF aprobado.")
 
     def archive_approval(self, target, approval_id):
+        if agent_permission_policy.documents_allowed(target[0]):
+            return None
         if approval_id is not None and (
             not isinstance(approval_id, str) or not re.fullmatch(self.document_policy.ID_PATTERN, approval_id)
         ):

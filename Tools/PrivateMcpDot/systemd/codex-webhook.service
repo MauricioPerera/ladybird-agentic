@@ -7,14 +7,17 @@ Wants=network-online.target
 [Service]
 Type=exec
 Sockets=ladybird-event-delivery.socket
-User=codex-webhook
+User=ladybird-auth
 Group=codex-webhook
-UMask=0077
+UMask=0007
+Environment=LADYBIRD_PERMISSIONS_FILE=/var/lib/ladybird-permissions/permissions.json
+Environment=LADYBIRD_IDENTITY_DB=/var/lib/ladybird-auth/identity.sqlite
+ReadWritePaths=/var/lib/codex-webhook /var/lib/ladybird-permissions
 EnvironmentFile=/etc/ladybird-private-ui/gateway.env
 EnvironmentFile=/etc/ladybird-private-ui/connector.env
 EnvironmentFile=-/etc/ladybird-private-ui/instance.env
 LoadCredential=ladybird-document-approval:/etc/ladybird-private-ui/document-approval-token
-StateDirectory=codex-webhook
+StateDirectory=ladybird-auth
 StateDirectoryMode=0700
 RuntimeDirectory=codex-webhook
 RuntimeDirectoryMode=0700

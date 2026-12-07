@@ -1,3 +1,4 @@
+import { readPermissions, effectivePermission } from "./browser-permissions.mjs";
 import { createHmac } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
@@ -48,6 +49,12 @@ export function createPdfEvents(
     }
 
     function active(entry: Receipt | z.infer<typeof item>) {
+        if (process.env.LADYBIRD_PERMISSIONS_FILE) {
+            try {
+                const permission = effectivePermission(readPermissions(process.env.LADYBIRD_PERMISSIONS_FILE), entry.containerId, "https://web.whatsapp.com/");
+                if (permission.mode === "blocked" || permission.events !== true || entry.timestamp < (permission.events_since ?? 0)) return false;
+            } catch { return false; }
+        }
         const notBefore = profiles.get(entry.containerId);
         return notBefore !== undefined && notBefore > 0 && entry.timestamp >= notBefore &&
             delivery.isActive(entry.subscriptionId, entry.owner, entry.topic, entry.generation);

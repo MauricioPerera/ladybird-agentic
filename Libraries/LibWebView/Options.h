@@ -128,6 +128,8 @@ struct BrowserOptions {
     Optional<u16> devtools_port;
     Optional<u16> mcp_port;
     Optional<String> mcp_token;
+    Optional<ByteString> mcp_permissions_file {};
+    Optional<ByteString> mcp_service_token_file {};
     Optional<ByteString> mcp_upload_root {};
     bool mcp_allow_extension_install { false };
     bool mcp_allow_skill_write { false };

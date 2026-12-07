@@ -36,14 +36,16 @@ ids = list(dict.fromkeys(
 )) if isinstance(containers, list) else []
 ids = sorted(ids or ["personal"], key=lambda name: name != "personal")
 print(",".join(ids))
-print(",".join(f"{name}=same_origin" for name in ids))
+print(",".join(f"{name}=full" for name in ids))
 print(2 * len(ids))
 PY
 )
 mapfile -t mcp_settings <<< "$settings"
 /usr/bin/dbus-run-session -- "$app" --profile-path "$profile" --mcp=7334 \
-  --mcp-allowed-containers "${mcp_settings[0]}" --mcp-container-policies "${mcp_settings[1]}" \
-  --mcp-allowed-domains web.whatsapp.com,mail.google.com --mcp-max-tabs "${mcp_settings[2]}" --mcp-allow-eval-js 2>&1 |
+  --mcp-container-policies "${mcp_settings[1]}" \
+  --mcp-permissions-file "${LADYBIRD_PERMISSIONS_FILE:?Set the operator-owned permissions file}" \
+  --mcp-service-token-file "${CREDENTIALS_DIRECTORY:?}/ladybird-native-service" \
+  --mcp-max-tabs "${mcp_settings[2]}" --mcp-allow-eval-js 2>&1 |
 while IFS= read -r line; do
   if [[ $line =~ ^MCP\ server\ listening\ on\ http://127\.0\.0\.1:7334/mcp\ \(token:\ ([0-9a-f]{64})\)$ ]]; then
     tmp=$(mktemp "$XDG_RUNTIME_DIR/token.XXXXXX")

@@ -16,4 +16,7 @@ EnvironmentFile=-/etc/ladybird-private-ui/browser-tabs.env
 ExecStart=/usr/local/libexec/ladybird-private-ui/start-browser
 ExecStartPost=/usr/bin/python3 -I -B /usr/local/libexec/ladybird-private-ui/bootstrap-browser-tabs.py
 UMask=0077
-Restart=no
+Environment=LADYBIRD_PERMISSIONS_FILE=/var/lib/ladybird-permissions/permissions.json
+LoadCredential=ladybird-native-service:/etc/ladybird-private-ui/native-service-token
+Restart=on-failure
+RestartSec=2

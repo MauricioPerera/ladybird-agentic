@@ -1,3 +1,4 @@
+import { readPermissions, effectivePermission, permissionChangeEvent } from "./browser-permissions.mjs";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -117,7 +118,16 @@ function callback() {
     return subscription;
 }
 
+function eventPermission(containerId, timestamp) {
+    if (!process.env.LADYBIRD_PERMISSIONS_FILE) return true;
+    try {
+        const permission = effectivePermission(readPermissions(process.env.LADYBIRD_PERMISSIONS_FILE), containerId, "https://web.whatsapp.com/");
+        return permission.mode !== "blocked" && permission.events === true && (timestamp === undefined || timestamp >= (permission.events_since ?? 0));
+    } catch { return false; }
+}
+
 function enqueue(id, timestamp, envelope, watchId = null) {
+    if (envelope.source === "whatsapp" && envelope.tipo !== "whatsapp_linked" && !eventPermission(envelope.containerId ?? "personal", timestamp)) return;
     if (!eventSubscription || bufferedIds.has(id) ||
         timestamp < Math.floor((eventSubscription.startedAt ?? 0) / 1000)) return;
     const event = {
@@ -130,6 +140,20 @@ function enqueue(id, timestamp, envelope, watchId = null) {
     schedule.run(id, timestamp, encrypt(JSON.stringify(event)), Date.now(), watchId, eventSubscription.generation);
     bufferedIds.add(id);
     if (bufferedIds.size > 512) bufferedIds.delete(bufferedIds.values().next().value);
+}
+
+db.exec("CREATE TABLE IF NOT EXISTS browser_permission_cursor (slot INTEGER PRIMARY KEY CHECK(slot=1), revision INTEGER NOT NULL)");
+const permissionCursor = db.prepare("SELECT revision FROM browser_permission_cursor WHERE slot=1");
+const advancePermissionCursor = db.prepare("INSERT OR REPLACE INTO browser_permission_cursor VALUES (1,?)");
+function queuePermissionChanges() {
+    if (!process.env.LADYBIRD_PERMISSIONS_FILE || !eventSubscription) return;
+    const policy = readPermissions(process.env.LADYBIRD_PERMISSIONS_FILE);
+    const previous = permissionCursor.get();
+    if (previous && policy.revision > previous.revision && policy.change) {
+        const id = "browser_permission_" + sha256(JSON.stringify([config.owner, policy.revision]));
+        enqueue(id, Math.floor(policy.change.changedAt / 1000), permissionChangeEvent(policy));
+    }
+    advancePermissionCursor.run(policy.revision);
 }
 
 function queueWatched({ directory, containerId }, message) {
@@ -179,8 +203,11 @@ async function deliver(subscription) {
         try {
             const event = JSON.parse(decrypt(row.payload));
             const envelope = JSON.parse(event.data.text);
+            if (envelope.source === "whatsapp" && envelope.tipo !== "whatsapp_linked" && !eventPermission(envelope.containerId ?? "personal", Math.floor(Date.parse(event.timestamp) / 1000))) {
+                finish.run(row.id); continue;
+            }
             const directory = profiles.get(envelope.containerId ?? "personal")?.directory;
-            if ((envelope.tipo !== "whatsapp_linked" && !directory) ||
+            if ((envelope.source === "whatsapp" && envelope.tipo !== "whatsapp_linked" && !directory) ||
                 (row.watch_id && !directory?.active(row.watch_id)) ||
                 (row.id.startsWith("pdf_") && envelope.expires_at <= Date.now())) {
                 finish.run(row.id);
@@ -210,11 +237,12 @@ const headers = {
 };
 let nextId = 0;
 async function rpc(method, params, notification = false, native = false) {
-    const token = readFileSync("/run/ladybird-private-mcp/token", "ascii").trim();
+    const service = !native && process.env.LADYBIRD_PERMISSIONS_FILE;
+    const token = readFileSync(service ? join(process.env.CREDENTIALS_DIRECTORY, "ladybird-native-service") : "/run/ladybird-private-mcp/token", "ascii").trim();
     headers.Authorization = "Bearer " + token;
     const call = { jsonrpc: "2.0", method, params };
     if (!notification) call.id = ++nextId;
-    const res = await fetch("http://127.0.0.1:7334/mcp", {
+    const res = await fetch("http://127.0.0.1:7334/mcp" + (service ? "/service" : ""), {
         method: "POST",
         headers,
         body: JSON.stringify(call),
@@ -567,6 +595,18 @@ async function observe(profile, tabs) {
         profile.tabId = tabId;
     }
     if (tabId === undefined) return;
+    if (!eventPermission(profile.containerId)) {
+        if (profile.monitoringDisabled !== true) {
+            await tool("eval_js", { tab_id: tabId, script: `
+                for (const key of [${chatEventsKey}, ${selectedChatsKey}, Symbol.for('ladybird.whatsapp.self-signal-observer.v2'), Symbol.for('ladybird.whatsapp.self-pdfs.v2'), Symbol.for('ladybird.whatsapp.attachment-links.v3')])
+                    globalThis[key]?.stop?.();
+                return { stopped: true };
+            ` });
+        }
+        profile.monitoringDisabled = true;
+        return;
+    }
+    profile.monitoringDisabled = false;
     const result = extract(await tool("eval_js", {
         tab_id: tabId,
         script: `
@@ -623,6 +663,7 @@ while (Date.now() < deadline) {
         }));
     }
     if (target) {
+        try { queuePermissionChanges(); } catch { status("La consulta de permisos se reintentará."); }
         try {
             await queueApprovedPdfs();
         } catch {
@@ -633,8 +674,8 @@ while (Date.now() < deadline) {
         } catch {
             status("La consulta de vinculaciones de WhatsApp se reintentará.");
         }
-        const batches = await Promise.all([...profiles.values()].map(async ({ tabId, selfPdfs }) => {
-            if (tabId === undefined || !selfPdfs) return;
+        const batches = await Promise.all([...profiles.values()].map(async ({ tabId, selfPdfs, containerId }) => {
+            if (tabId === undefined || !selfPdfs || !eventPermission(containerId)) return;
             try {
                 return await selfPdfs.run(tabId);
             } catch {

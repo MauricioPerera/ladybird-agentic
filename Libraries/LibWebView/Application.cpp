@@ -65,21 +65,19 @@
 #include <LibWebView/Application.h>
 #include <LibWebView/Automation/FlowRunner.h>
 #include <LibWebView/Automation/FlowStore.h>
-#include <LibWebView/ContainerStore.h>
 #include <LibWebView/Automation/FlowTypes.h>
 #include <LibWebView/BlobURLStore.h>
 #include <LibWebView/CanonicalDocument.h>
-#include <LibWebView/Extensions/ExtensionManager.h>
-#include <LibWebView/Extensions/ExtensionStore.h>
-#include <LibWebView/Extensions/ExtensionTypes.h>
 #include <LibWebView/CompositorClient.h>
 #include <LibWebView/CompositorPresentationClient.h>
-#include <LibWebView/NotificationManager.h>
-#include <LibWebView/MCPContentShield.h>
+#include <LibWebView/ContainerStore.h>
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/CrashReport.h>
 #include <LibWebView/CrashReportOutbox.h>
 #include <LibWebView/CrashReportStore.h>
+#include <LibWebView/Extensions/ExtensionManager.h>
+#include <LibWebView/Extensions/ExtensionStore.h>
+#include <LibWebView/Extensions/ExtensionTypes.h>
 #include <LibWebView/FontService.h>
 #include <LibWebView/FontServiceHost.h>
 #include <LibWebView/HSTSStore.h>
@@ -88,9 +86,12 @@
 #include <LibWebView/ImageDecoderManager.h>
 #include <LibWebView/IndexedDBRegistry.h>
 #include <LibWebView/IndexedDBStore.h>
+#include <LibWebView/MCPAgentPermissions.h>
+#include <LibWebView/MCPContentShield.h>
 #include <LibWebView/NoOpDefaultBrowser.h>
 #include <LibWebView/NoOpMicrophoneAuthorizer.h>
 #include <LibWebView/NoOpNotificationBackend.h>
+#include <LibWebView/NotificationManager.h>
 #include <LibWebView/PageTranslation.h>
 #include <LibWebView/PermissionManager.h>
 #include <LibWebView/PictureInPictureManager.h>
@@ -102,8 +103,6 @@
 #include <LibWebView/Skills/SkillStore.h>
 #include <LibWebView/Skills/SkillTypes.h>
 #include <LibWebView/SpellChecker.h>
-#include <LibWebView/Vault/VaultStore.h>
-#include <LibWebView/Vault/VaultTypes.h>
 #include <LibWebView/StorageAreaRegistry.h>
 #include <LibWebView/SystemProbeClient.h>
 #include <LibWebView/TabDiscarder.h>
@@ -113,6 +112,8 @@
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebView/UserAgent.h>
 #include <LibWebView/Utilities.h>
+#include <LibWebView/Vault/VaultStore.h>
+#include <LibWebView/Vault/VaultTypes.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
@@ -514,6 +515,8 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     bool mcp_allow_private_network = false;
     bool mcp_disable_eval_js = false;
     bool mcp_allow_eval_js = false;
+    Optional<StringView> mcp_permissions_file;
+    Optional<StringView> mcp_service_token_file;
     bool mcp_disable_webmcp = false;
     bool mcp_webmcp_only = false;
     bool mcp_disable_screenshots = false;
@@ -745,6 +748,8 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     args_parser.add_option(mcp_blocked_domains_arg, "Comma-separated domain denylist for MCP navigation (supports *.domain.com)", "mcp-blocked-domains", 0, "domains");
     args_parser.add_option(mcp_allow_private_network, "Allow MCP agents to navigate to localhost/private/LAN IP addresses (disables default SSRF protection)", "mcp-allow-private-network", 0);
     args_parser.add_option(mcp_disable_eval_js, "Keep the eval_js MCP tool disabled (default: disabled)", "mcp-disable-eval-js", 0);
+    args_parser.add_option(mcp_permissions_file, "Operator-managed agent permissions JSON", "mcp-permissions-file", 0, "path");
+    args_parser.add_option(mcp_service_token_file, "Private service credential file (never exposed to agents)", "mcp-service-token-file", 0, "path");
     args_parser.add_option(mcp_allow_eval_js, "Explicitly enable the eval_js MCP tool (disabled by default for prompt-injection hardening)", "mcp-allow-eval-js", 0);
     args_parser.add_option(mcp_disable_webmcp, "Disable WebMCP call_page_tool execution", "mcp-disable-webmcp", 0);
     args_parser.add_option(mcp_webmcp_only, "Restrict MCP server to WebMCP-only privacy mode (blocks DOM reads, screenshots, eval_js, navigation, console/network logs; allows only list_tabs, get_active_tab, list_page_tools, call_page_tool)", "mcp-webmcp-only", 0);
@@ -858,6 +863,8 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
         .devtools_port = devtools_port,
         .mcp_port = mcp_port,
         .mcp_token = mcp_token.has_value() ? Optional<String> { TRY(String::from_utf8(*mcp_token)) } : OptionalNone {},
+        .mcp_permissions_file = mcp_permissions_file.has_value() ? Optional<ByteString> { ByteString { *mcp_permissions_file } } : OptionalNone {},
+        .mcp_service_token_file = mcp_service_token_file.has_value() ? Optional<ByteString> { ByteString { *mcp_service_token_file } } : OptionalNone {},
         .mcp_upload_root = mcp_upload_dir.has_value() ? Optional<ByteString> { ByteString { *mcp_upload_dir } } : OptionalNone {},
         .mcp_allow_extension_install = mcp_allow_extension_install,
         .mcp_allow_skill_write = mcp_allow_skill_write,
@@ -1372,17 +1379,10 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                             }
                         }
                         on_complete(move(val), {});
-                    }, {}, move(service_key), expected_document_id, move(expected_origin), move(expected_container), AppServiceAutomationCapability::Eval);
-                },
-                .on_service_read_markdown = [this](StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) {
-                    app_service_read_markdown(service_id, move(root_selector), main_content_only, include_links, include_images, max_chars, move(on_complete));
-                },
-                .on_service_list_tools = [this](StringView service_id, bool include_declarative, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) {
-                    app_service_list_tools(service_id, include_declarative, move(on_complete));
-                },
-                .on_service_call_tool = [this](StringView service_id, String tool_name, JsonObject arguments, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) {
-                    app_service_call_tool(service_id, move(tool_name), move(arguments), move(on_complete));
-                },
+                    }, {}, move(service_key), expected_document_id, move(expected_origin), move(expected_container), AppServiceAutomationCapability::Eval); },
+                .on_service_read_markdown = [this](StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) { app_service_read_markdown(service_id, move(root_selector), main_content_only, include_links, include_images, max_chars, move(on_complete)); },
+                .on_service_list_tools = [this](StringView service_id, bool include_declarative, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) { app_service_list_tools(service_id, include_declarative, move(on_complete)); },
+                .on_service_call_tool = [this](StringView service_id, String tool_name, JsonObject arguments, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) { app_service_call_tool(service_id, move(tool_name), move(arguments), move(on_complete)); },
                 .on_service_register_consent = [this, app_name = app_manifest->name](AppServiceConfig const& service, Function<void(bool approved)> on_decision) {
                     if (m_browser_options.headless_mode.has_value() && m_browser_options.mcp_auto_approve) {
                         on_decision(true);
@@ -1478,8 +1478,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         perms_sb.string_view()));
                     target_view->on_request_mcp_action_approval("app_service"_string, move(summary), move(details), [state](bool approved) {
                         state->finish(approved);
-                    });
-                },
+                    }); },
                 .on_flows_list = [this]() -> Vector<FlowDefinition> {
                     return app_flow_store().list_flows();
                 },
@@ -1589,8 +1588,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         return;
                     }
                     if (!wait_for_completion)
-                        shared_done->invoke(app_flow_store().get_run(started.value()), {});
-                },
+                        shared_done->invoke(app_flow_store().get_run(started.value()), {}); },
                 .on_artifact_read = [this](StringView artifact_id) -> Optional<AppArtifactPayload> {
                     if (!m_app_mode_server)
                         return {};
@@ -5788,6 +5786,8 @@ static bool is_view_mcp_eligible(ViewImplementation const& view, bool require_mc
     if (!mcp_container_is_allowed_by_policy(view.container_id(), policy))
         return false;
     auto const* application = Application::is_initialized() ? &Application::the() : nullptr;
+    if (application && application->agent_page_blocked(view.container_id(), view.url()))
+        return false;
     bool is_same_origin_effective = view.mcp_access_mode() == MCPAccessMode::SameOrigin
         || (application && application->effective_tab_capabilities(view).pin_origin);
     if (is_same_origin_effective && !mcp_url_is_within_same_origin_boundary(view.url(), view.mcp_pinned_origin()))
@@ -6040,6 +6040,14 @@ ErrorOr<void> Application::launch_mcp_server()
 
     auto requested_port = m_browser_options.mcp_port.value_or(WebView::default_mcp_port);
     auto server = TRY(MCP::MCPServer::create(*this, requested_port, token));
+    if (m_browser_options.mcp_service_token_file.has_value()) {
+        auto service_file = TRY(Core::File::open(*m_browser_options.mcp_service_token_file, Core::File::OpenMode::Read));
+        auto bytes = TRY(service_file->read_until_eof());
+        auto service_token = TRY(String::from_utf8(StringView { bytes.bytes() }.trim_whitespace()));
+        if (service_token.bytes().size() != 64 || service_token == token)
+            return Error::from_string_literal("Invalid private MCP service credential");
+        server->set_service_token(move(service_token));
+    }
     auto actual_port = server->local_port().value_or(requested_port);
 
     m_mcp_token = move(token);
@@ -6524,6 +6532,15 @@ void Application::cancel_all_mcp_approvals()
 
 void Application::request_mcp_approval_on_view(Optional<ViewImplementation&> view, Optional<u64> tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback, Optional<Web::HTML::CrossProcessId> document_id)
 {
+    auto context = m_agent_tool_context;
+    auto original = move(callback);
+    callback = [this, context, original = move(original)](bool approved) mutable {
+        auto previous = m_agent_tool_context;
+        m_agent_tool_context = context;
+        ScopeGuard restore = [&] { m_agent_tool_context = move(previous); };
+        original(approved);
+    };
+
     ++m_mcp_audit_stats.approvals_requested;
     notify_mcp_audit_observers();
 
@@ -6546,6 +6563,111 @@ void Application::request_mcp_approval_on_view(Optional<ViewImplementation&> vie
     });
     if (!pending->completed)
         pending->dismiss_dialog = move(dismiss_dialog);
+}
+
+bool Application::agent_page_blocked(StringView container, URL::URL const& url) const
+{
+    if (!m_browser_options.mcp_permissions_file.has_value())
+        return false;
+    auto policy = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+    return policy.is_error() || mcp_agent_permission(policy.value(), container, url).mode == "blocked"sv;
+}
+
+Function<void()> Application::enter_agent_tool_context(bool service, StringView tool, JsonObject const& args)
+{
+    if (!scoped_agent_permissions_enabled())
+        return {};
+    auto previous = m_agent_tool_context;
+    JsonObject context;
+    context.set("service"sv, service);
+    context.set("tool"sv, tool);
+    context.set("arguments"sv, args);
+    if (!tool.is_one_of("open_tab"sv, "navigate"sv, "reload"sv, "go_back"sv, "go_forward"sv, "close_tab"sv, "switch_tab"sv, "run_flow"sv)) {
+        if (auto id = args.get_u64("tab_id"sv); id.has_value()) {
+            if (auto view = ViewImplementation::find_view_by_id(*id); view.has_value() && view->has_traversable()) {
+                context.set("tab_id"sv, *id);
+                context.set("container"sv, view->container_id());
+                context.set("origin"sv, view->url().origin().serialize());
+                if (!service && m_browser_options.mcp_permissions_file.has_value()) {
+                    auto policy = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+                    auto mode = policy.is_error() ? "blocked"_string : mcp_agent_permission(policy.value(), view->container_id(), view->url()).mode;
+                    context.set("requires_write"sv, mode == "full"sv && tool.is_one_of("click"sv, "type_text"sv));
+                    context.set("preparation_only"sv, mode == "approval"sv && tool == "type_text"sv);
+                    context.set("navigation_click"sv, mode != "full"sv && tool == "click"sv);
+                }
+                auto document = view->traversable().active_document().id();
+                context.set("namespace_id"sv, document.namespace_id);
+                context.set("local_id"sv, document.local_id);
+            }
+        }
+    }
+    m_agent_tool_context = move(context);
+    return [this, previous = move(previous)]() mutable { m_agent_tool_context = move(previous); };
+}
+
+Optional<String> Application::authorize_agent_tool(StringView name, JsonObject const& args) const
+{
+    if (!m_browser_options.mcp_permissions_file.has_value())
+        return {};
+    auto policy = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+    if (policy.is_error())
+        return "Agent permissions are unavailable; ask the operator to restore the policy"_string;
+    Optional<ViewImplementation&> view;
+    auto tab_id = args.get_u64("tab_id"sv);
+    if (tab_id.has_value())
+        view = find_allowed_mcp_view(*tab_id);
+    auto container = args.get_string("container_id"sv).value_or(active_ephemeral_container_id().value_or("agent"_string));
+    URL::URL url = URL::about_blank();
+    if (view.has_value()) {
+        container = view->container_id();
+        url = view->url();
+    } else if (tab_id.has_value()) {
+        return "Agent permission target tab is unavailable"_string;
+    }
+    if (name.is_one_of("open_tab"sv, "navigate"sv)) {
+        if (auto target = args.get_string("url"sv); target.has_value() && !target->is_empty()) {
+            auto parsed = URL::Parser::basic_parse(*target);
+            if (!parsed.has_value())
+                return "Invalid permission target URL"_string;
+            url = *parsed;
+        }
+    }
+    auto permission = mcp_agent_permission(policy.value(), container, url);
+    if (m_agent_tool_context.has_value() && m_agent_tool_context->get_string("tool"sv) == name
+        && m_agent_tool_context->get_u64("tab_id"sv) == args.get_u64("tab_id"sv)
+        && m_agent_tool_context->get_bool("requires_write"sv).value_or(false) && permission.mode != "full"sv)
+        return "Write permission was revoked while this operation was pending"_string;
+    if (permission.mode == "blocked"sv && (view.has_value() || name == "open_tab"sv))
+        return "This profile/page is blocked by the operator's A2F-managed permissions"_string;
+    if (mcp_agent_read_tool(name) || mcp_agent_navigation_tool(name) || name == "run_flow"sv || name == "click"sv)
+        return {};
+    if (name.is_one_of("capture_download_artifact"sv, "manage_download"sv, "capture_network_response"sv,
+            "capture_tab_artifact"sv, "clear_tab_artifacts"sv, "open_artifact_preview"sv)) {
+        if ((view.has_value() && permission.documents) || policy.value().get_bool("administration"sv).value_or(false))
+            return {};
+        return "File access requires an A2F-approved documents permission for this profile/page"_string;
+    }
+    if (name.is_one_of("create_container"sv, "migrate_tab_container"sv, "save_flow"sv, "delete_flow"sv,
+            "inject_extension"sv, "install_unpacked_extension"sv, "set_extension_enabled"sv, "reload_extension"sv, "remove_extension"sv,
+            "save_skill"sv, "delete_skill"sv, "click_guest_screen"sv, "type_guest_text"sv, "press_guest_key"sv)) {
+        if (policy.value().get_bool("administration"sv).value_or(false))
+            return {};
+        return "Browser administration requires an A2F-approved administration permission"_string;
+    }
+    if (view.has_value() && permission.mode == "full"sv)
+        return {};
+    // Preparation permits direct DOM text filling only. No buttons, keyboard
+    // submission, arbitrary scripts, or generic Flow writes inherit this grant.
+    if (view.has_value() && permission.mode == "approval"sv && name == "type_text"sv
+        && args.get_string("ref"sv).has_value() && !args.get_bool("use_keyboard"sv).value_or(false)
+        && !args.get_string("element_id"sv).has_value()) {
+        auto origin = view->url().origin().serialize();
+        auto path = view->url().serialize_path();
+        if (origin == "https://web.whatsapp.com"sv || (origin == "https://www.linkedin.com"sv && (path == "/article/new/"sv || path.starts_with("/article/edit/"sv))))
+            return {};
+        return "Protected preparation is available in the LinkedIn editor and WhatsApp self chat; other pages require an explicit full-write grant"_string;
+    }
+    return "This action requires an A2F-approved write permission for the current profile/page; preparation mode permits type_text with a textbox ref and human submission only"_string;
 }
 
 Optional<MCPAccessMode> Application::effective_container_mcp_policy(StringView container_id) const
@@ -6597,6 +6719,11 @@ Optional<String> Application::check_mcp_read_allowed(u64 tab_id, StringView acti
     if (!view.has_value())
         return String::from_utf8_without_validation(mcp_denied_message.bytes());
 
+    if (m_browser_options.mcp_permissions_file.has_value()) {
+        auto permissions = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+        if (permissions.is_error() || mcp_agent_permission(permissions.value(), view->container_id(), view->url()).mode == "blocked"sv)
+            return "Page reading is blocked by the operator's agent permissions"_string;
+    }
     auto caps = effective_tab_capabilities(*view);
     if (caps.is_blocked())
         return MUST(String::formatted("MCP access mode for tab {} (container '{}') is Blocked (cannot {})", tab_id, view->container_id(), action_description));
@@ -6624,6 +6751,12 @@ Optional<String> Application::check_mcp_mutation_allowed(u64 tab_id, StringView 
     if (!view.has_value())
         return String::from_utf8_without_validation(mcp_denied_message.bytes());
 
+    if (m_agent_tool_context.has_value() && !m_agent_tool_context->get_bool("service"sv).value_or(false)) {
+        auto tool = m_agent_tool_context->get_string("tool"sv).value_or("eval_js"_string);
+        auto args = m_agent_tool_context->get_object("arguments"sv).value_or(JsonObject {});
+        if (auto denial = authorize_agent_tool(tool, args); denial.has_value())
+            return denial;
+    }
     auto caps = effective_tab_capabilities(*view);
     if (caps.is_blocked())
         return MUST(String::formatted("MCP access mode for tab {} (container '{}') is Blocked (cannot {})", tab_id, view->container_id(), action_description));
@@ -6634,10 +6767,11 @@ Optional<String> Application::check_mcp_mutation_allowed(u64 tab_id, StringView 
             return MUST(String::formatted("MCP access mode for tab {} (container '{}') is Read-Only (cannot {})", tab_id, view->container_id(), action_description));
         return MUST(String::formatted("WebMCP tool calls are disabled or blocked for tab {} (container '{}') (cannot {})", tab_id, view->container_id(), action_description));
     }
-    if (!is_webmcp_operation && (!caps.has(MCPCapability::MutateDOM) || (target_url.has_value() && !caps.has(MCPCapability::Navigate))))
+    bool read_navigation = scoped_agent_permissions_enabled() && target_url.has_value() && caps.has(MCPCapability::ReadDOM);
+    if (!is_webmcp_operation && !read_navigation && (!caps.has(MCPCapability::MutateDOM) || (target_url.has_value() && !caps.has(MCPCapability::Navigate))))
         return MUST(String::formatted("MCP access mode for tab {} (container '{}') is Read-Only (cannot {})", tab_id, view->container_id(), action_description));
 
-    if (caps.pin_origin) {
+    if (caps.pin_origin && !(scoped_agent_permissions_enabled() && target_url.has_value())) {
         auto const& pinned = view->mcp_pinned_origin();
         auto current_origin = view->url().origin();
         if (view->url() != URL::about_blank()) {
@@ -6679,6 +6813,10 @@ void Application::authorize_mcp_navigation(u64 tab_id, String action_description
         return;
     }
 
+    if (scoped_agent_permissions_enabled()) {
+        on_complete({}, true);
+        return;
+    }
     bool needs_egress_approval = mcp_egress_requires_approval(target_url, view->url());
     bool needs_cross_origin_approval = !needs_egress_approval
         && !is_agent_isolated_container_id(view->container_id())
@@ -7043,7 +7181,38 @@ void Application::enqueue_automation_webdriver_command(u64 view_id, String name,
         return;
     }
 
+    auto agent_context = require_mcp_permission ? m_agent_tool_context : Optional<JsonObject> {};
+    auto original_callback = move(on_complete);
+    on_complete = [this, agent_context, original_callback = move(original_callback)](Web::WebDriver::Response response) mutable {
+        auto previous = m_agent_tool_context;
+        m_agent_tool_context = agent_context;
+        ScopeGuard restore = [&] { m_agent_tool_context = move(previous); };
+        if (agent_context.has_value() && !agent_context->get_bool("service"sv).value_or(false)) {
+            auto tool = agent_context->get_string("tool"sv).value_or("eval_js"_string);
+            auto args = agent_context->get_object("arguments"sv).value_or(JsonObject {});
+            if (auto denial = authorize_agent_tool(tool, args); denial.has_value()) {
+                original_callback(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Permissions changed while the request was in flight; result withheld"sv));
+                return;
+            }
+        }
+        original_callback(move(response));
+    };
     Optional<Web::HTML::CrossProcessId> payload_expected_document_id;
+    if (agent_context.has_value() && !agent_context->get_bool("service"sv).value_or(false)
+        && agent_context->get_u64("tab_id"sv) == view_id) {
+        auto view = ViewImplementation::find_view_by_id(view_id);
+        if (!view.has_value() || !view->has_traversable()) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, "Permission target disappeared"sv));
+            return;
+        }
+        auto document = view->traversable().active_document().id();
+        if (agent_context->get_u64("namespace_id"sv) != document.namespace_id || agent_context->get_u64("local_id"sv) != document.local_id
+            || agent_context->get_string("container"sv) != view->container_id() || agent_context->get_string("origin"sv) != view->url().origin().serialize()) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Page changed during the authorized operation"sv));
+            return;
+        }
+        payload_expected_document_id = document;
+    }
     if (app_service_id.has_value()) {
         if (upload_authorization.has_value()) {
             on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Conflicting automation document authorizations"sv));
@@ -7095,6 +7264,7 @@ void Application::enqueue_automation_webdriver_command(u64 view_id, String name,
         .expected_container = move(expected_container),
         .app_service_capability = app_service_capability,
         .upload_authorization = move(upload_authorization),
+        .agent_context = move(agent_context),
     });
     if (!queue->in_flight_command_id.has_value())
         dispatch_next_mcp_content_command(view_id);
@@ -7109,11 +7279,33 @@ void Application::dispatch_next_mcp_content_command(u64 view_id)
 
     while (!queue.in_flight_command_id.has_value() && !queue.queued.is_empty()) {
         auto command = queue.queued.take_first();
+        auto previous_agent_context = m_agent_tool_context;
+        m_agent_tool_context = command.agent_context;
+        ScopeGuard restore_agent_context = [&] { m_agent_tool_context = move(previous_agent_context); };
         auto view = find_automation_view(view_id, command.require_mcp_permission);
         if (!view.has_value()) {
             if (command.on_complete)
                 command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, String::from_utf8_without_validation(mcp_denied_message.bytes())));
             continue;
+        }
+        if (command.agent_context.has_value() && !command.agent_context->get_bool("service"sv).value_or(false)) {
+            auto tool = command.agent_context->get_string("tool"sv).value_or("eval_js"_string);
+            auto arguments = command.agent_context->get_object("arguments"sv).value_or(JsonObject {});
+            if (auto denial = authorize_agent_tool(tool, arguments); denial.has_value()) {
+                if (command.on_complete)
+                    command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *denial));
+                continue;
+            }
+            auto const& context = *command.agent_context;
+            if (context.get_u64("tab_id"sv) == view_id) {
+                auto document = view->traversable().active_document().id();
+                if (context.get_u64("namespace_id"sv) != document.namespace_id || context.get_u64("local_id"sv) != document.local_id
+                    || context.get_string("container"sv) != view->container_id() || context.get_string("origin"sv) != view->url().origin().serialize()) {
+                    if (command.on_complete)
+                        command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Page changed before execution"sv));
+                    continue;
+                }
+            }
         }
         if (command.app_service_id.has_value()) {
             VERIFY(command.expected_document_id.has_value());
@@ -7410,7 +7602,7 @@ Web::HTML::NavigationURLPolicy Application::mcp_navigation_url_policy_for(ViewIm
         .allow_private_network = mcp_policy.allow_private_network,
     };
 
-    navigation_policy.require_redirect_origin_approval = m_mcp_egress_tainted || !is_agent_isolated_container_id(view.container_id());
+    navigation_policy.require_redirect_origin_approval = !scoped_agent_permissions_enabled() && (m_mcp_egress_tainted || !is_agent_isolated_container_id(view.container_id()));
     if (!navigation_policy.require_redirect_origin_approval)
         return navigation_policy;
 
@@ -7693,6 +7885,10 @@ Vector<MCP::TabInfo> Application::list_allowed_tabs() const
         if (is_view_mcp_eligible(view, true, policy)) {
             auto info = view_to_mcp_tab_info(view, active_id);
             info.mcp_access_mode = effective_tab_mcp_access_mode_name(view);
+            if (m_browser_options.mcp_permissions_file.has_value()) {
+                auto permissions = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+                info.agent_permission_mode = permissions.is_error() ? "blocked"_string : mcp_agent_permission(permissions.value(), view.container_id(), view.url()).mode;
+            }
             bool hide_hints = webmcp_only
                 || view.mcp_access_mode() == MCPAccessMode::WebMCPOnly
                 || effective_container_mcp_policy(view.container_id()) == MCPAccessMode::WebMCPOnly;
@@ -7716,6 +7912,10 @@ Optional<MCP::TabInfo> Application::active_allowed_tab() const
         return {};
     auto info = view_to_mcp_tab_info(*active_view, active_view->view_id());
     info.mcp_access_mode = effective_tab_mcp_access_mode_name(*active_view);
+    if (m_browser_options.mcp_permissions_file.has_value()) {
+        auto permissions = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+        info.agent_permission_mode = permissions.is_error() ? "blocked"_string : mcp_agent_permission(permissions.value(), active_view->container_id(), active_view->url()).mode;
+    }
     bool hide_hints = m_browser_options.mcp_webmcp_only
         || active_view->mcp_access_mode() == MCPAccessMode::WebMCPOnly
         || effective_container_mcp_policy(active_view->container_id()) == MCPAccessMode::WebMCPOnly;
@@ -8050,7 +8250,7 @@ void Application::open_tab(Optional<String> url, bool activate, bool wait_for_lo
         cb(mcp_ok_json(JsonValue { move(result) }));
     };
 
-    if (parsed_url.has_value() && mcp_egress_requires_approval(*parsed_url)) {
+    if (!scoped_agent_permissions_enabled() && parsed_url.has_value() && mcp_egress_requires_approval(*parsed_url)) {
         auto target_origin = parsed_url->origin().serialize();
         auto summary = MUST(String::formatted("Open new MCP tab to external origin {}", target_origin));
         auto details = MUST(String::formatted("Target URL: {}\nNote: A sensitive non-'agent' tab was read in this MCP session. Approve opening an external origin?", parsed_url->to_string()));
@@ -8353,6 +8553,10 @@ void Application::navigate_tab(u64 tab_id, String url, bool wait_for_load, MCP::
     auto parsed_url = maybe_url.release_value();
 
     auto perform_navigate = [this, tab_id, parsed_url, wait_for_load](MCP::OnToolCallComplete cb) mutable {
+        if (scoped_agent_permissions_enabled()) {
+            if (auto target_view = find_allowed_mcp_view(tab_id); target_view.has_value())
+                target_view->set_mcp_pinned_origin(parsed_url.origin());
+        }
         if (auto err = check_mcp_mutation_allowed(tab_id, "navigate tab"sv, parsed_url); err.has_value()) {
             cb(mcp_error_result(*err));
             return;
@@ -9056,11 +9260,11 @@ void Application::record_app_service_network_started(u64 view_id, u64 request_id
     if (inflight.size() >= 256)
         inflight.clear();
     inflight.set(request_id, ServiceInFlightRequest {
-        .url = url,
-        .method = MUST(String::from_byte_string(method)),
-        .initiator_type = initiator_type,
-        .status_code = {},
-    });
+                                 .url = url,
+                                 .method = MUST(String::from_byte_string(method)),
+                                 .initiator_type = initiator_type,
+                                 .status_code = {},
+                             });
 }
 
 void Application::record_app_service_network_headers(u64 view_id, u64 request_id, u32 status_code)
@@ -10173,6 +10377,61 @@ return { cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height /
 
 void Application::click_element(u64 tab_id, Optional<String> ref, Optional<String> selector, Optional<String> element_id, String strategy, Optional<i32> x, Optional<i32> y, String button, u32 click_count, Vector<String> modifiers, MCP::OnToolCallComplete on_complete)
 {
+    if (scoped_agent_permissions_enabled() && m_agent_tool_context.has_value()
+        && !m_agent_tool_context->get_bool("service"sv).value_or(false)) {
+        auto current = ViewImplementation::find_view_by_id(tab_id);
+        auto policy = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+        if (current.has_value() && !policy.is_error() && m_agent_tool_context->get_bool("navigation_click"sv).value_or(true)) {
+            if (auto denial = check_mcp_read_allowed(tab_id, "follow a navigation link"sv); denial.has_value()) {
+                on_complete(mcp_error_result(*denial));
+                return;
+            }
+            JsonObject cfg;
+            if (ref.has_value())
+                cfg.set("ref"sv, *ref);
+            if (selector.has_value())
+                cfg.set("selector"sv, *selector);
+            if (x.has_value())
+                cfg.set("x"sv, *x);
+            if (y.has_value())
+                cfg.set("y"sv, *y);
+            StringBuilder script;
+            script.append("const cfg = arguments[0] || {};\n"sv);
+            script.append(mcp_target_resolver_js);
+            script.append(R"JS(
+let el;
+if (cfg.ref || cfg.selector) { const resolved = resolveTarget(cfg); if (resolved.error) return { error: resolved.error }; el = resolved.el; }
+else if (Number.isInteger(cfg.x) && Number.isInteger(cfg.y)) el = document.elementFromPoint(cfg.x, cfg.y);
+const link = el?.closest('a[href]');
+if (!link || !/^https?:$/.test(new URL(link.href).protocol)) return { error: 'Reading mode permits following HTTP links, not activating buttons or forms' };
+return { navigation_url: link.href };
+)JS"sv);
+            execute_mcp_js_json(*this, tab_id, MUST(script.to_string()), move(cfg), [this, tab_id, on_complete = move(on_complete)](MCP::ToolCallResult result) mutable {
+                if (result.is_error) {
+                    on_complete(move(result));
+                    return;
+                }
+                auto json = JsonValue::from_string(result.text);
+                auto url = !json.is_error() && json.value().is_object() ? json.value().as_object().get_string("navigation_url"sv) : Optional<String> {};
+                if (!url.has_value()) {
+                    on_complete(mcp_error_result("This target is not a navigation link"sv));
+                    return;
+                }
+                JsonObject args;
+                args.set("tab_id"sv, tab_id);
+                args.set("url"sv, *url);
+                if (auto denial = authorize_agent_tool("navigate"sv, args); denial.has_value()) {
+                    on_complete(mcp_error_result(*denial));
+                    return;
+                }
+                auto restore = enter_agent_tool_context(false, "navigate"sv, args);
+                ScopeGuard context_guard = [&] { if (restore) restore(); };
+                navigate_tab(tab_id, *url, true, move(on_complete));
+            });
+            return;
+        }
+    }
+
     if (auto err = check_mcp_mutation_allowed(tab_id, "click element"sv); err.has_value()) {
         on_complete(mcp_error_result(*err));
         return;
@@ -10408,6 +10667,14 @@ void Application::type_text(u64 tab_id, Optional<String> ref, Optional<String> s
             JsonObject cfg;
             cfg.set("ref"sv, *ref);
             cfg.set("text"sv, move(text));
+            bool preparation_only = false;
+            if (m_browser_options.mcp_permissions_file.has_value()) {
+                auto policy = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+                auto current_view = find_allowed_mcp_view(tab_id);
+                preparation_only = !policy.is_error() && current_view.has_value() && mcp_agent_permission(policy.value(), current_view->container_id(), current_view->url()).mode == "approval"sv;
+            }
+            preparation_only = preparation_only || (m_agent_tool_context.has_value() && m_agent_tool_context->get_bool("preparation_only"sv).value_or(false));
+            cfg.set("prepare_only"sv, preparation_only);
             cfg.set("clear"sv, clear_first);
             StringBuilder js;
             js.append("const cfg = arguments[0] || {};\n"sv);
@@ -10416,6 +10683,18 @@ void Application::type_text(u64 tab_id, Optional<String> ref, Optional<String> s
 const res = resolveTarget(cfg);
 if (res.error) return { error: res.error };
 const el = res.el;
+if (cfg.prepare_only) {
+  const win = getOwnerWindow(el);
+  if (win.location.origin === 'https://www.linkedin.com') {
+    if (!el.matches('textarea.article-editor-headline__textarea, .ProseMirror[contenteditable="true"][role="textbox"]')) return { error: 'Preparation is limited to LinkedIn editor fields' };
+  } else if (win.location.origin === 'https://web.whatsapp.com') {
+    const prefs = win.require('WAWebUserPrefsMeUser');
+    const serialize = v => typeof v === 'string' ? v : v?._serialized ?? v?.$1;
+    const own = new Set([prefs.getMaybeMePnUser?.(), prefs.getMaybeMeLidUser?.(), prefs.getMaybeMeUser?.()].map(serialize).filter(Boolean));
+    const active = win.require('WAWebCollections').Chat.getActive?.();
+    if (!own.has(serialize(active?.id)) || !el.isContentEditable || el.getAttribute('role') !== 'textbox') return { error: 'Preparation is limited to the WhatsApp self chat' };
+  } else return { error: 'This page has no protected preparation surface' };
+}
 if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', inline: 'nearest' });
 if (typeof el.focus === 'function') el.focus();
 if (el.isContentEditable) {
@@ -10891,12 +11170,12 @@ return out;
                 }
 
                 m_mcp_snapshot_baselines.set(tab_id, MCPSnapshotBaseline {
-                    .url = move(cur_url),
-                    .title = move(cur_title),
-                    .root_selector = move(root_key),
-                    .text_excerpt = move(cur_text),
-                    .elements = move(cur_elements),
-                });
+                                                         .url = move(cur_url),
+                                                         .title = move(cur_title),
+                                                         .root_selector = move(root_key),
+                                                         .text_excerpt = move(cur_text),
+                                                         .elements = move(cur_elements),
+                                                     });
 
                 obj = shield_mcp_json_object(this, "get_page_snapshot"sv, tab_id, obj);
                 res.text = JsonValue { move(obj) }.serialized();
@@ -11475,104 +11754,104 @@ void Application::drag(u64 tab_id, Optional<String> from_ref, Optional<String> f
             ensure_mcp_view_system_focus(*view);
 
         auto run_perform_actions = [this, tab_id, clamped_steps, clamped_duration_ms, modifier_values = move(modifier_values)](i32 start_x, i32 start_y, i32 end_x, i32 end_y, MCP::OnToolCallComplete inner_cb) {
-        JsonArray ptr_actions;
+            JsonArray ptr_actions;
 
-        JsonObject move_start;
-        move_start.set("type"sv, "pointerMove"sv);
-        move_start.set("origin"sv, "viewport"sv);
-        move_start.set("x"sv, static_cast<i64>(start_x));
-        move_start.set("y"sv, static_cast<i64>(start_y));
-        move_start.set("duration"sv, 0);
-        ptr_actions.must_append(move(move_start));
+            JsonObject move_start;
+            move_start.set("type"sv, "pointerMove"sv);
+            move_start.set("origin"sv, "viewport"sv);
+            move_start.set("x"sv, static_cast<i64>(start_x));
+            move_start.set("y"sv, static_cast<i64>(start_y));
+            move_start.set("duration"sv, 0);
+            ptr_actions.must_append(move(move_start));
 
-        JsonObject ptr_down;
-        ptr_down.set("type"sv, "pointerDown"sv);
-        ptr_down.set("button"sv, 0);
-        ptr_actions.must_append(move(ptr_down));
+            JsonObject ptr_down;
+            ptr_down.set("type"sv, "pointerDown"sv);
+            ptr_down.set("button"sv, 0);
+            ptr_actions.must_append(move(ptr_down));
 
-        u64 base_step_ms = clamped_duration_ms / clamped_steps;
-        u64 extra_ms = clamped_duration_ms % clamped_steps;
-        for (u32 i = 1; i <= clamped_steps; ++i) {
-            double t = static_cast<double>(i) / static_cast<double>(clamped_steps);
-            i32 x = static_cast<i32>(round(start_x + (end_x - start_x) * t));
-            i32 y = static_cast<i32>(round(start_y + (end_y - start_y) * t));
+            u64 base_step_ms = clamped_duration_ms / clamped_steps;
+            u64 extra_ms = clamped_duration_ms % clamped_steps;
+            for (u32 i = 1; i <= clamped_steps; ++i) {
+                double t = static_cast<double>(i) / static_cast<double>(clamped_steps);
+                i32 x = static_cast<i32>(round(start_x + (end_x - start_x) * t));
+                i32 y = static_cast<i32>(round(start_y + (end_y - start_y) * t));
 
-            JsonObject step_move;
-            step_move.set("type"sv, "pointerMove"sv);
-            step_move.set("origin"sv, "viewport"sv);
-            step_move.set("x"sv, static_cast<i64>(x));
-            step_move.set("y"sv, static_cast<i64>(y));
-            step_move.set("duration"sv, base_step_ms + (i == 1 ? extra_ms : 0));
-            ptr_actions.must_append(move(step_move));
+                JsonObject step_move;
+                step_move.set("type"sv, "pointerMove"sv);
+                step_move.set("origin"sv, "viewport"sv);
+                step_move.set("x"sv, static_cast<i64>(x));
+                step_move.set("y"sv, static_cast<i64>(y));
+                step_move.set("duration"sv, base_step_ms + (i == 1 ? extra_ms : 0));
+                ptr_actions.must_append(move(step_move));
+            }
+
+            JsonObject ptr_up;
+            ptr_up.set("type"sv, "pointerUp"sv);
+            ptr_up.set("button"sv, 0);
+            ptr_actions.must_append(move(ptr_up));
+
+            JsonObject ptr_params;
+            ptr_params.set("pointerType"sv, "mouse"sv);
+
+            auto payload = build_synchronized_actions_payload("pointer"sv, "mcp-mouse"sv, move(ptr_params), move(ptr_actions), modifier_values);
+
+            enqueue_mcp_webdriver_command(tab_id, "perform_actions"_string, move(payload), {}, [start_x, start_y, end_x, end_y, clamped_steps, clamped_duration_ms, inner_cb = move(inner_cb)](Web::WebDriver::Response response) {
+                if (response.is_error()) {
+                    inner_cb(format_mcp_webdriver_error(response.error()));
+                    return;
+                }
+                JsonObject result;
+                result.set("dragged"sv, true);
+                JsonObject from_obj;
+                from_obj.set("x"sv, static_cast<i64>(start_x));
+                from_obj.set("y"sv, static_cast<i64>(start_y));
+                JsonObject to_obj;
+                to_obj.set("x"sv, static_cast<i64>(end_x));
+                to_obj.set("y"sv, static_cast<i64>(end_y));
+                result.set("from"sv, move(from_obj));
+                result.set("to"sv, move(to_obj));
+                result.set("steps"sv, static_cast<u64>(clamped_steps));
+                result.set("duration_ms"sv, static_cast<u64>(clamped_duration_ms));
+                inner_cb(mcp_ok_json(JsonValue { move(result) }));
+            });
+        };
+
+        bool has_from_el = (from_ref.has_value() && !from_ref->is_empty()) || (from_selector.has_value() && !from_selector->is_empty());
+        bool has_to_el = (to_ref.has_value() && !to_ref->is_empty()) || (to_selector.has_value() && !to_selector->is_empty());
+
+        if (!has_from_el && from_x.has_value() && from_y.has_value() && !has_to_el && ((to_x.has_value() && to_y.has_value()) || delta_x.has_value() || delta_y.has_value())) {
+            i32 end_x = to_x.value_or(*from_x + delta_x.value_or(0));
+            i32 end_y = to_y.value_or(*from_y + delta_y.value_or(0));
+            run_perform_actions(*from_x, *from_y, end_x, end_y, move(cb));
+            return;
         }
 
-        JsonObject ptr_up;
-        ptr_up.set("type"sv, "pointerUp"sv);
-        ptr_up.set("button"sv, 0);
-        ptr_actions.must_append(move(ptr_up));
+        JsonObject cfg;
+        if (from_ref.has_value() && !from_ref->is_empty())
+            cfg.set("fromRef"sv, *from_ref);
+        if (from_selector.has_value() && !from_selector->is_empty())
+            cfg.set("fromSelector"sv, *from_selector);
+        if (from_x.has_value() && from_y.has_value()) {
+            cfg.set("fromX"sv, static_cast<i64>(*from_x));
+            cfg.set("fromY"sv, static_cast<i64>(*from_y));
+        }
+        if (to_ref.has_value() && !to_ref->is_empty())
+            cfg.set("toRef"sv, *to_ref);
+        if (to_selector.has_value() && !to_selector->is_empty())
+            cfg.set("toSelector"sv, *to_selector);
+        if (to_x.has_value() && to_y.has_value()) {
+            cfg.set("toX"sv, static_cast<i64>(*to_x));
+            cfg.set("toY"sv, static_cast<i64>(*to_y));
+        }
+        if (delta_x.has_value())
+            cfg.set("deltaX"sv, static_cast<i64>(*delta_x));
+        if (delta_y.has_value())
+            cfg.set("deltaY"sv, static_cast<i64>(*delta_y));
 
-        JsonObject ptr_params;
-        ptr_params.set("pointerType"sv, "mouse"sv);
-
-        auto payload = build_synchronized_actions_payload("pointer"sv, "mcp-mouse"sv, move(ptr_params), move(ptr_actions), modifier_values);
-
-        enqueue_mcp_webdriver_command(tab_id, "perform_actions"_string, move(payload), {}, [start_x, start_y, end_x, end_y, clamped_steps, clamped_duration_ms, inner_cb = move(inner_cb)](Web::WebDriver::Response response) {
-            if (response.is_error()) {
-                inner_cb(format_mcp_webdriver_error(response.error()));
-                return;
-            }
-            JsonObject result;
-            result.set("dragged"sv, true);
-            JsonObject from_obj;
-            from_obj.set("x"sv, static_cast<i64>(start_x));
-            from_obj.set("y"sv, static_cast<i64>(start_y));
-            JsonObject to_obj;
-            to_obj.set("x"sv, static_cast<i64>(end_x));
-            to_obj.set("y"sv, static_cast<i64>(end_y));
-            result.set("from"sv, move(from_obj));
-            result.set("to"sv, move(to_obj));
-            result.set("steps"sv, static_cast<u64>(clamped_steps));
-            result.set("duration_ms"sv, static_cast<u64>(clamped_duration_ms));
-            inner_cb(mcp_ok_json(JsonValue { move(result) }));
-        });
-    };
-
-    bool has_from_el = (from_ref.has_value() && !from_ref->is_empty()) || (from_selector.has_value() && !from_selector->is_empty());
-    bool has_to_el = (to_ref.has_value() && !to_ref->is_empty()) || (to_selector.has_value() && !to_selector->is_empty());
-
-    if (!has_from_el && from_x.has_value() && from_y.has_value() && !has_to_el && ((to_x.has_value() && to_y.has_value()) || delta_x.has_value() || delta_y.has_value())) {
-        i32 end_x = to_x.value_or(*from_x + delta_x.value_or(0));
-        i32 end_y = to_y.value_or(*from_y + delta_y.value_or(0));
-        run_perform_actions(*from_x, *from_y, end_x, end_y, move(cb));
-        return;
-    }
-
-    JsonObject cfg;
-    if (from_ref.has_value() && !from_ref->is_empty())
-        cfg.set("fromRef"sv, *from_ref);
-    if (from_selector.has_value() && !from_selector->is_empty())
-        cfg.set("fromSelector"sv, *from_selector);
-    if (from_x.has_value() && from_y.has_value()) {
-        cfg.set("fromX"sv, static_cast<i64>(*from_x));
-        cfg.set("fromY"sv, static_cast<i64>(*from_y));
-    }
-    if (to_ref.has_value() && !to_ref->is_empty())
-        cfg.set("toRef"sv, *to_ref);
-    if (to_selector.has_value() && !to_selector->is_empty())
-        cfg.set("toSelector"sv, *to_selector);
-    if (to_x.has_value() && to_y.has_value()) {
-        cfg.set("toX"sv, static_cast<i64>(*to_x));
-        cfg.set("toY"sv, static_cast<i64>(*to_y));
-    }
-    if (delta_x.has_value())
-        cfg.set("deltaX"sv, static_cast<i64>(*delta_x));
-    if (delta_y.has_value())
-        cfg.set("deltaY"sv, static_cast<i64>(*delta_y));
-
-    StringBuilder js;
-    js.append("const cfg = arguments[0] || {};\n"sv);
-    js.append(mcp_target_resolver_js);
-    js.append(R"JS(
+        StringBuilder js;
+        js.append("const cfg = arguments[0] || {};\n"sv);
+        js.append(mcp_target_resolver_js);
+        js.append(R"JS(
 let sx, sy;
 if (cfg.fromRef || cfg.fromSelector) {
   const src = resolveTarget({ ref: cfg.fromRef, selector: cfg.fromSelector });
@@ -11607,11 +11886,11 @@ if (cfg.toRef || cfg.toSelector) {
 return { sx, sy, ex, ey };
 )JS"sv);
 
-    JsonArray args;
-    args.must_append(move(cfg));
-    JsonObject payload;
-    payload.set("script"sv, MUST(js.to_string()));
-    payload.set("args"sv, move(args));
+        JsonArray args;
+        args.must_append(move(cfg));
+        JsonObject payload;
+        payload.set("script"sv, MUST(js.to_string()));
+        payload.set("args"sv, move(args));
 
         enqueue_mcp_webdriver_command(tab_id, "execute_script"_string, move(payload), {}, [run_perform_actions = move(run_perform_actions), cb = move(cb)](Web::WebDriver::Response response) mutable {
             if (response.is_error()) {
@@ -11926,8 +12205,7 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
                 result.set("element_id"sv, resolved_element_id);
                 result.set("file_count"sv, static_cast<u64>(file_count));
                 result.set("paths"sv, move(paths_array));
-                cb(mcp_ok_json(JsonValue { move(result) }));
-            }, move(approved_files), upload_authorization);
+                cb(mcp_ok_json(JsonValue { move(result) })); }, move(approved_files), upload_authorization);
         };
 
         if (element_id.has_value() && !element_id->is_empty()) {
@@ -11953,8 +12231,7 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
                         return;
                     }
                     send_files(move(eid), move(on_complete));
-                }, {}, upload_authorization);
-            }, {}, upload_authorization);
+                }, {}, upload_authorization); }, {}, upload_authorization);
             return;
         }
 
@@ -12031,8 +12308,7 @@ return el;
                 on_complete(mcp_error_result("Matched target response missing element handle"sv));
                 return;
             }
-            send_files(*uuid, move(on_complete));
-        }, {}, upload_authorization);
+            send_files(*uuid, move(on_complete)); }, {}, upload_authorization);
     };
     request_mcp_user_approval(tab_id, "upload_file"_string, move(summary), move(details), move(on_approval), document_id);
 }
@@ -14355,8 +14631,7 @@ return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_tic
                 make_handle_response(move(newly_granted), move(response));
             });
         });
-        return;
-    }, expected_document_id);
+        return; }, expected_document_id);
 }
 
 static JsonValue scrub_app_service_json(Application const& app, JsonValue value)
@@ -14432,8 +14707,7 @@ void Application::enqueue_app_service_document_command(AppServiceAuthorizationBi
                 return;
             }
         }
-        on_complete(move(response));
-    }, {}, binding.service_id, binding.document_id, binding.origin, binding.container, binding.capability);
+        on_complete(move(response)); }, {}, binding.service_id, binding.document_id, binding.origin, binding.container, binding.capability);
 }
 
 void Application::app_service_read_markdown(StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete)
@@ -14929,8 +15203,7 @@ void Application::capture_tab_artifact(u64 tab_id, String kind, Optional<String>
             auto content = obj.get_string(field_key).value_or(String {});
             auto scrubbed = scrub_mcp_secrets(content);
             bool truncated = obj.get_bool("truncated"sv).value_or(false);
-            store_and_finish(move(normalized_kind), move(mime_type), move(effective_label), move(src_url), move(src_origin), move(src_container), move(scrubbed), {}, {}, false, truncated, move(on_complete));
-        }, expected_document_id);
+            store_and_finish(move(normalized_kind), move(mime_type), move(effective_label), move(src_url), move(src_origin), move(src_container), move(scrubbed), {}, {}, false, truncated, move(on_complete)); }, expected_document_id);
         return;
     }
 
@@ -17255,8 +17528,7 @@ return { submitted: true, credential_id: cfg.credential_id, filled_fields: fille
                 finish_mcp_navigation_wait(wait_id, mcp_error_result("Navigation timeout"sv));
             });
             wait->timer->start();
-            m_mcp_nav_waits.set(wait_id, move(wait));
-        }, expected_document_id);
+            m_mcp_nav_waits.set(wait_id, move(wait)); }, expected_document_id);
     });
 }
 

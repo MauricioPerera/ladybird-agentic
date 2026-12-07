@@ -13,6 +13,7 @@
 #include <AK/JsonValue.h>
 #include <AK/NumericLimits.h>
 #include <AK/Random.h>
+#include <AK/ScopeGuard.h>
 #include <AK/StringBuilder.h>
 #include <AK/WeakPtr.h>
 #include <LibCore/EventLoop.h>
@@ -1440,6 +1441,8 @@ static JsonObject tab_info_to_json(TabInfo const& info)
     object.set("url"sv, info.url);
     object.set("container_id"sv, info.container_id);
     object.set("mcp_access_mode"sv, info.mcp_access_mode);
+    if (info.agent_permission_mode.has_value())
+        object.set("agent_permission_mode"sv, *info.agent_permission_mode);
     object.set("is_loading"sv, info.is_loading);
     object.set("is_active"sv, info.is_active);
     if (!info.matching_skills.is_empty()) {
@@ -1678,10 +1681,13 @@ private:
             send_http_text_error(401, "Unauthorized: Missing Bearer token"sv, "WWW-Authenticate: Bearer\r\n"sv);
             return;
         }
+        m_service_request = request.resource() == "/mcp/service"sv;
+        auto const& expected_token = m_service_request ? m_server->service_token() : m_server->auth_token();
         auto trimmed_auth = authorization->trim_whitespace();
         static constexpr auto bearer_prefix = "Bearer "sv;
         if (!trimmed_auth.starts_with(bearer_prefix)
-            || !constant_time_equals(trimmed_auth.substring_view(bearer_prefix.length()).bytes(), m_server->auth_token().bytes())) {
+            || expected_token.is_empty()
+            || !constant_time_equals(trimmed_auth.substring_view(bearer_prefix.length()).bytes(), expected_token.bytes())) {
             send_http_text_error(401, "Unauthorized: Invalid Bearer token"sv, "WWW-Authenticate: Bearer\r\n"sv);
             return;
         }
@@ -1850,11 +1856,15 @@ private:
             return;
         }
 
-        if (request.resource() != "/mcp"sv) {
+        if (request.resource() != "/mcp"sv && !m_service_request) {
             send_http_text_error(404, "Not Found"sv);
             return;
         }
 
+        if (m_service_request && request.method() != HTTP::HttpRequest::Method::POST) {
+            send_http_text_error(405, "Private service endpoint accepts POST only"sv);
+            return;
+        }
         if (request.method() == HTTP::HttpRequest::Method::GET) {
             auto accept = find_header(request, "Accept"sv);
             bool accepts_sse = accept.has_value() && accept->contains("text/event-stream"sv, CaseSensitivity::CaseInsensitive);
@@ -2168,10 +2178,14 @@ private:
     void dispatch_tool_call(JsonValue id, StringView tool_name, JsonObject const& arguments)
     {
         auto audited_tab_id = arguments.get_u64("tab_id"sv);
-        auto complete = [weak_self = make_weak_ptr(), id = move(id), tool_name = String::from_utf8_without_validation(tool_name.bytes()), audited_tab_id](ToolCallResult call_result) mutable {
+        auto complete = [weak_self = make_weak_ptr(), id = move(id), tool_name = String::from_utf8_without_validation(tool_name.bytes()), audited_tab_id, arguments = JsonObject(arguments), service = m_service_request](ToolCallResult call_result) mutable {
             if (!weak_self || weak_self->m_closed)
                 return;
 
+            if (!service && !call_result.is_error && !tool_name.is_one_of("close_tab"sv, "migrate_tab_container"sv)) {
+                if (auto denial = weak_self->m_server->m_delegate.authorize_agent_tool(tool_name, arguments); denial.has_value())
+                    call_result = { .is_error = true, .text = "Permissions changed while the operation was in flight; result withheld. Do not blindly repeat a write."_string };
+            }
             weak_self->m_server->m_delegate.on_mcp_tool_audit(tool_name, audited_tab_id, call_result.is_error, call_result.text);
 
             JsonArray content;
@@ -2198,6 +2212,15 @@ private:
         if (m_server->is_paused()) {
             complete({ .is_error = true, .text = "MCP agent is paused by user (resume via MCPBanner)"_string });
             return;
+        }
+
+        auto leave_context = m_server->m_delegate.enter_agent_tool_context(m_service_request, tool_name, arguments);
+        ScopeGuard context_guard = [&] { if (leave_context) leave_context(); };
+        if (!m_service_request) {
+            if (auto denial = m_server->m_delegate.authorize_agent_tool(tool_name, arguments); denial.has_value()) {
+                complete({ .is_error = true, .text = *denial });
+                return;
+            }
         }
 
         if (m_server->m_delegate.unkernel_desktop_control_enabled() && is_unkernel_control_tool(tool_name)) {
@@ -3414,6 +3437,7 @@ private:
     RefPtr<Core::Timer> m_sse_keepalive_timer;
     StringBuilder m_remaining_request;
     bool m_request_handled { false };
+    bool m_service_request { false };
     bool m_is_sse_stream { false };
     bool m_closed { false };
     bool m_close_scheduled { false };

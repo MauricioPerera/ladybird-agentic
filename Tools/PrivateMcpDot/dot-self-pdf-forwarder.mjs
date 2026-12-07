@@ -1,3 +1,4 @@
+import { readPermissions, effectivePermission } from "./browser-permissions.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { deliverSelfPdf } from "./dot-event-delivery.mjs";
@@ -69,6 +70,12 @@ export function createSelfPdfForwarder({
 
     return {
         async run(tabId) {
+            let effectiveSince = since;
+            if (process.env.LADYBIRD_PERMISSIONS_FILE) {
+                const permission = effectivePermission(readPermissions(process.env.LADYBIRD_PERMISSIONS_FILE), containerId, "https://web.whatsapp.com/");
+                if (permission.mode === "blocked" || permission.events !== true) return;
+                effectiveSince = Math.max(since, permission.events_since ?? 0);
+            }
             const events = await evaluate(tabId, `
                 if (location.origin !== "https://web.whatsapp.com") return null;
                 const { Msg } = window.require("WAWebCollections");
@@ -85,7 +92,7 @@ export function createSelfPdfForwarder({
             const acknowledged = [];
             for (const item of events) {
                 if (typeof item?.id !== "string" || item.id.length > 256 || !Number.isSafeInteger(item.timestamp) ||
-                    item.timestamp < since || item.timestamp * 1000 < now - retryWindowMs) continue;
+                    item.timestamp < effectiveSince || item.timestamp * 1000 < now - retryWindowMs) continue;
                 const id = "wa_" + createHash("sha256").update(JSON.stringify(["ladybird-self-pdf", ...profileEventParts(containerId), item.id])).digest("hex");
                 insert.run(id, subscriptionId, generation, encrypt(JSON.stringify(item)), now, now, containerId);
                 acknowledged.push(item.id);
@@ -96,7 +103,7 @@ export function createSelfPdfForwarder({
             const row = next.get(subscriptionId, generation, containerId, Date.now());
             if (!row) return;
             const job = JSON.parse(decrypt(row.payload));
-            if (job.timestamp < since || now - row.created >= retryWindowMs) {
+            if (job.timestamp < effectiveSince || now - row.created >= retryWindowMs) {
                 finish.run(row.id);
                 return;
             }

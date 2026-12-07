@@ -9,6 +9,7 @@
 #include <AK/LexicalPath.h>
 #include <AK/QuickSort.h>
 #include <AK/Random.h>
+#include <AK/ScopeGuard.h>
 #include <AK/Time.h>
 #include <LibCore/Directory.h>
 #include <LibCore/EventLoop.h>
@@ -544,6 +545,41 @@ void FlowRunner::run_next_step(String const& run_id)
         run.app_service_origin = move(expected_origin);
         run.app_service_container = move(expected_container);
     }
+    Function<void()> leave_agent_context;
+    ScopeGuard restore_agent_context = [&] { if (leave_agent_context) leave_agent_context(); };
+    if (run.require_mcp_permission) {
+        auto action = flow_action_name(step.action);
+        StringView tool = action;
+        if (step.action == FlowStep::Action::Open)
+            tool = "navigate"sv;
+        else if (step.action == FlowStep::Action::Reload)
+            tool = "reload"sv;
+        else if (step.action == FlowStep::Action::Back)
+            tool = "go_back"sv;
+        else if (step.action == FlowStep::Action::Forward)
+            tool = "go_forward"sv;
+        else if (step.action == FlowStep::Action::Eval || step.action == FlowStep::Action::Click)
+            tool = "eval_js"sv;
+        else if (step.action == FlowStep::Action::Press)
+            tool = "press_key"sv;
+        else if (step.action == FlowStep::Action::Screenshot)
+            tool = "take_screenshot"sv;
+        else if (step.action == FlowStep::Action::WaitFor || step.action == FlowStep::Action::AssertText
+            || step.action == FlowStep::Action::AssertVisible || step.action == FlowStep::Action::AssertUrl
+            || step.action == FlowStep::Action::Extract || step.action == FlowStep::Action::Sleep)
+            tool = "get_page_snapshot"sv;
+        // Fill deliberately remains a write; approval-mode preparation uses the
+        // guarded type_text ref path instead of arbitrary locator scripts.
+        JsonObject permission_args;
+        permission_args.set("tab_id"sv, run.tab_id);
+        if (step.url.has_value())
+            permission_args.set("url"sv, interpolate_flow_variables(*step.url, run.runtime_vars));
+        leave_agent_context = m_application.enter_agent_tool_context(false, tool, permission_args);
+        if (auto denial = m_application.authorize_agent_tool(tool, permission_args); denial.has_value()) {
+            fail_run(run_id, *denial);
+            return;
+        }
+    }
     auto const timeout_ms = step.timeout_ms.value_or(run.flow.default_timeout_ms);
     run.step_started_at = MonotonicTime::now();
     run.record.current_step_index = idx;
@@ -580,6 +616,8 @@ void FlowRunner::run_next_step(String const& run_id)
                     return;
                 }
             }
+            if (require_mcp && m_application.scoped_agent_permissions_enabled())
+                target_view.set_mcp_pinned_origin(target_url.origin());
             target_run.expected_origin = serialize_flow_web_origin(target_url);
             target_run.pending_open.clear();
             auto load_target = [&](bool track_commit) {
@@ -970,8 +1008,7 @@ void FlowRunner::run_next_step(String const& run_id)
                     weak_self->fail_run(run_id, MUST(String::formatted("JS error ({}): {}", response.error().error, response.error().message)));
                     return;
                 }
-                weak_self->complete_current_step(run_id, idx, response.value());
-            }, {}, move(app_service_id), expected_document_id, move(expected_origin), move(expected_container), app_service_capability);
+                weak_self->complete_current_step(run_id, idx, response.value()); }, {}, move(app_service_id), expected_document_id, move(expected_origin), move(expected_container), app_service_capability);
         };
         if (run.require_mcp_permission) {
             auto origin_label = view->url().origin().is_opaque() ? view->url().to_string() : view->url().origin().serialize();
@@ -1033,8 +1070,7 @@ void FlowRunner::run_next_step(String const& run_id)
                 return;
             }
             auto path_str = String::from_utf8_without_validation(full_path.bytes());
-            weak_self->complete_current_step(run_id, idx, JsonValue { path_str }, path_str);
-        }, {}, run.app_service_id, run.app_service_document_id, run.app_service_origin, run.app_service_container, run.app_service_id.has_value() ? Optional<AppServiceAutomationCapability> { AppServiceAutomationCapability::Flows } : Optional<AppServiceAutomationCapability> {});
+            weak_self->complete_current_step(run_id, idx, JsonValue { path_str }, path_str); }, {}, run.app_service_id, run.app_service_document_id, run.app_service_origin, run.app_service_container, run.app_service_id.has_value() ? Optional<AppServiceAutomationCapability> { AppServiceAutomationCapability::Flows } : Optional<AppServiceAutomationCapability> {});
         return;
     }
 
@@ -1597,8 +1633,7 @@ void FlowRunner::execute_upload_step_attempt(String const& run_id, size_t step_i
             if (weak_self)
                 weak_self->execute_upload_step_attempt(run_id, step_index, move(script), move(validated_paths), move(approved_files), timeout_ms);
         });
-        run.step_timer->start();
-    }, {}, run.app_service_id, run.app_service_document_id, run.app_service_origin, run.app_service_container, run.app_service_id.has_value() ? Optional<AppServiceAutomationCapability> { AppServiceAutomationCapability::Flows } : Optional<AppServiceAutomationCapability> {});
+        run.step_timer->start(); }, {}, run.app_service_id, run.app_service_document_id, run.app_service_origin, run.app_service_container, run.app_service_id.has_value() ? Optional<AppServiceAutomationCapability> { AppServiceAutomationCapability::Flows } : Optional<AppServiceAutomationCapability> {});
 }
 
 void FlowRunner::execute_locator_step_attempt(String const& run_id, size_t step_index, String script, u32 timeout_ms)
@@ -1610,6 +1645,19 @@ void FlowRunner::execute_locator_step_attempt(String const& run_id, size_t step_
     if (run.finished || run.step_index != step_index)
         return;
 
+    Function<void()> leave_agent_context;
+    ScopeGuard restore_agent_context = [&] { if (leave_agent_context) leave_agent_context(); };
+    if (run.require_mcp_permission) {
+        auto action = run.flow.steps[step_index].action;
+        bool mutation = action == FlowStep::Action::Click || action == FlowStep::Action::Fill || action == FlowStep::Action::Eval;
+        JsonObject args;
+        args.set("tab_id"sv, run.tab_id);
+        leave_agent_context = m_application.enter_agent_tool_context(false, mutation ? "eval_js"sv : "get_page_snapshot"sv, args);
+        if (auto denial = m_application.authorize_agent_tool(mutation ? "eval_js"sv : "get_page_snapshot"sv, args); denial.has_value()) {
+            fail_run(run_id, *denial);
+            return;
+        }
+    }
     JsonObject payload;
     payload.set("script"sv, script);
     payload.set("args"sv, JsonArray {});
@@ -1656,8 +1704,7 @@ void FlowRunner::execute_locator_step_attempt(String const& run_id, size_t step_
             if (weak_self)
                 weak_self->execute_locator_step_attempt(run_id, step_index, move(script), timeout_ms);
         });
-        run.step_timer->start();
-    }, {}, run.app_service_id, run.app_service_document_id, run.app_service_origin, run.app_service_container, run.app_service_id.has_value() ? Optional<AppServiceAutomationCapability> { AppServiceAutomationCapability::Flows } : Optional<AppServiceAutomationCapability> {});
+        run.step_timer->start(); }, {}, run.app_service_id, run.app_service_document_id, run.app_service_origin, run.app_service_container, run.app_service_id.has_value() ? Optional<AppServiceAutomationCapability> { AppServiceAutomationCapability::Flows } : Optional<AppServiceAutomationCapability> {});
 }
 
 void FlowRunner::poll_assert_url(String const& run_id, size_t step_index, Optional<String> contains, Optional<String> equals, u32 timeout_ms)

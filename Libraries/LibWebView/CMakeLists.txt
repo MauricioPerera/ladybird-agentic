@@ -56,6 +56,7 @@ set(SOURCES
     ImageDecoderManager.cpp
     LingeringIndicator.cpp
     LocalFileRoot.cpp
+    MCPAgentPermissions.cpp
     MCPContentShield.cpp
     MediaSessionCoordinator.cpp
     NavigationLoader.cpp

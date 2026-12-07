@@ -91,6 +91,9 @@ install -m 0644 "$artifact_bus/"*.mjs "$dest/ArtifactBus/"
 install -m 0644 "$source_dir/systemd/"* "$units/"
 install -m 0644 "$source_dir/nginx/"* "$nginx/"
 install -m 0644 "$source_dir/DOT-TASK.md" "$dest/"
+install -d -m 0750 "$configuration"
+printf '%s\n' '{"version":1,"revision":0,"administration":false,"rules":[]}' > "$configuration/permissions.initial.json"
+chmod 0600 "$configuration/permissions.initial.json"
 if [[ -n $origin ]]; then
     install -d -m 0750 "$configuration"
     (
@@ -110,12 +113,10 @@ if [[ -z $prefix ]]; then
     cp -a -- "$dest" /usr/local/libexec/
     install -m 0644 "$units/"* /etc/systemd/system/
     install -m 0644 "$nginx/"* /etc/nginx/snippets/
-    if [[ -n $origin ]]; then
-        if [[ ! -d /etc/ladybird-private-ui ]]; then
-            install -d -m 0750 /etc/ladybird-private-ui
-        fi
-        install -m 0600 "$configuration/"* /etc/ladybird-private-ui/
+    if [[ ! -d /etc/ladybird-private-ui ]]; then
+        install -d -m 0750 /etc/ladybird-private-ui
     fi
+    install -m 0600 "$configuration/"* /etc/ladybird-private-ui/
     printf '%s\n' "Reference files installed. Configure the service accounts, credentials and TLS as described in README.md."
 else
     printf 'Reference files staged in %s.\n' "$prefix"

@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
+import { createBrowserPermissions } from "./browser-permissions.mjs";
+import { browserPermissionsRouter } from "./browser-permissions-router.ts";
 import { Router, urlencoded } from "express";
 import type { Response } from "express";
 import type { AuthorizationParams, OAuthServerProvider } from "@modelcontextprotocol/sdk/server/auth/provider.js";
@@ -77,7 +79,11 @@ export function createDemoAuth(db: DatabaseSync, resource: URL, password: string
     const removeExpired = db.prepare("DELETE FROM demo_oauth_tokens WHERE resource = ? AND expires_at <= ?");
     const pending = new Map<string, Authorization>();
     const codes = new Map<string, Authorization>();
-    const authenticator = createTotpGate(db, password, resource.origin, now);
+    const identityDb = process.env.LADYBIRD_IDENTITY_DB ? new DatabaseSync(process.env.LADYBIRD_IDENTITY_DB) : db;
+    const authenticator = createTotpGate(identityDb, password, resource.origin, now);
+    const permissions = process.env.LADYBIRD_PERMISSIONS_FILE ? createBrowserPermissions(identityDb, {
+        path: process.env.LADYBIRD_PERMISSIONS_FILE, origin: resource.origin, owner: accountId,
+    }) : undefined;
 
     function consentPage(res: Response, id: string, grant: Authorization, status = 200, notice = "") {
         const registered = authenticator.enrolled();
@@ -245,6 +251,7 @@ export function createDemoAuth(db: DatabaseSync, resource: URL, password: string
     };
 
     const consent = Router();
+    if (permissions) consent.use(browserPermissionsRouter(resource.origin, permissions, otp => authenticator.verify(otp)));
     consent.use(documentApprovalRouter(resource.origin, otp => authenticator.verify(otp)));
     consent.post("/demo/totp/setup", urlencoded({ extended: false, limit: "2kb" }), (req, res) => {
         res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
@@ -305,5 +312,5 @@ export function createDemoAuth(db: DatabaseSync, resource: URL, password: string
         if (grant.state !== undefined) redirect.searchParams.set("state", grant.state);
         res.redirect(303, redirect.href);
     });
-    return { provider, consent };
+    return { provider, consent, permissions };
 }

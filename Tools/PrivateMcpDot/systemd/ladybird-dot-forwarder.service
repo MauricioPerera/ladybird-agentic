@@ -9,6 +9,8 @@ Type=exec
 User=ladybird-ui
 Group=ladybird-ui
 UMask=0077
+Environment=LADYBIRD_PERMISSIONS_FILE=/var/lib/ladybird-permissions/permissions.json
+LoadCredential=ladybird-native-service:/etc/ladybird-private-ui/native-service-token
 StateDirectory=ladybird-dot-forwarder
 StateDirectoryMode=0700
 RuntimeDirectory=ladybird-dot-forwarder

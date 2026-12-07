@@ -60,7 +60,9 @@ export function registerNativeTools(mcp, accountFromAuth, registerExisting, requ
     };
     server.setRequestHandler(ListToolsRequestSchema, async (input, ctx) => {
         const owner = authorized(ctx);
-        const native = await request(owner, "tools/list", {});
+        let native;
+        try { native = await request(owner, "tools/list", {}); }
+        catch { native = { tools: [] }; }
         const existing = handlers.has("tools/list") ? await handlers.get("tools/list")(input, ctx) : { tools: [] };
         const names = new Set(native.tools.map(tool => tool.name));
         return { tools: [...native.tools, ...existing.tools.filter(tool => !names.has(tool.name) && !workflowSkills.has(tool.name))] };
@@ -71,6 +73,8 @@ export function registerNativeTools(mcp, accountFromAuth, registerExisting, requ
             throw new McpError(ErrorCode.InvalidParams,
                 "Esta operación se realiza con read_skill(name: '" + workflowSkills.get(input.params.name) + "') y las herramientas nativas.");
         }
+        if (input.params.name === "manage_browser_permissions" && handlers.has("tools/call"))
+            return handlers.get("tools/call")(input, ctx);
         const catalog = await request(owner, "tools/list", {});
         if (catalog.tools.some(tool => tool.name === input.params.name)) {
             return request(owner, "tools/call", input.params);

@@ -39,6 +39,7 @@ struct TabInfo {
     bool is_active { false };
     Vector<SkillMatchHint> matching_skills {};
     Vector<CredentialMatchHint> matching_credentials {};
+    Optional<String> agent_permission_mode {};
 };
 
 struct ContainerInfo {
@@ -97,6 +98,8 @@ struct ArtifactPublishResult {
 class MCP_API MCPDelegate {
 public:
     virtual ~MCPDelegate() = default;
+    virtual Optional<String> authorize_agent_tool(StringView, JsonObject const&) const { return {}; }
+    virtual Function<void()> enter_agent_tool_context(bool, StringView, JsonObject const&) { return {}; }
 
     virtual Vector<TabInfo> list_allowed_tabs() const = 0;
     virtual Optional<TabInfo> active_allowed_tab() const = 0;
