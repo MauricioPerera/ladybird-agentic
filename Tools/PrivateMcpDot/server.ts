@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { registerNativeTools } from "./dot-native-tools.mjs";
+import { registerTabReview } from "./dot-tab-review.ts";
 import { createPdfEvents } from "./dot-pdf-event.ts";
 import { whatsappProfiles } from "./dot-whatsapp-profiles.mjs";
 import { DatabaseSync } from "node:sqlite";
@@ -59,6 +60,7 @@ export function createConnector(
         registerNativeTools(mcp, owner, () => {
             registerMcpEvents(mcp, db, owner, delivery);
             registerLadybirdChatTools(mcp, owner);
+            if (process.env.LADYBIRD_TAB_REVIEW === "1") registerTabReview(mcp, owner);
         });
         const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
         res.once("close", () => {

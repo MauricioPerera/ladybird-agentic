@@ -11,7 +11,7 @@ Para encargar la instalación a Codex u otro agente, copia el [prompt de desplie
 | Descubrir skills         | `list_skills` y `read_skill` comprueban el perfil y la URL real de la pestaña. La skill `documentos-whatsapp` se publica en WhatsApp Web de Work.                                                                                                         |
 | Vincular Work            | `open_whatsapp_link_view` devuelve un enlace HTTPS de un solo canje, válido durante diez minutos, y un `link_request_id`. El usuario escanea el QR en la vista temporal. La vista cierra la captura al confirmarse la sesión.                             |
 | Confirmar la vinculación | Ladybird requiere una identidad autenticada y la lista de chats visible durante varios segundos. El registro persistente de confirmación alimenta el evento `whatsapp_linked`. La solicitud se puede correlacionar con el aviso mediante `linkRequestId`. |
-| Explorar WhatsApp por perfil        | `list_whatsapp_profiles` descubre los perfiles habilitados en Dot. `list_whatsapp_chats` y `find_whatsapp_shared_files` consultan el perfil seleccionado. `set_whatsapp_chat_subscription` habilita avisos de actividad por conversación. Abrir un chat para buscar archivos puede marcarlo como leído.        |
+| Explorar WhatsApp por perfil        | `list_whatsapp_profiles` descubre los perfiles habilitados en Dot. Las skills `whatsapp-chats-native` y `whatsapp-files-native` consultan el perfil seleccionado con las herramientas nativas. `set_whatsapp_chat_subscription` habilita avisos de actividad por conversación. Abrir un chat para buscar archivos puede marcarlo como leído.        |
 | Leer un PDF bajo pedido  | `read_whatsapp_shared_pdf` exige una aprobación por Google Authenticator incluso al llamar directo. Después del formulario, Dot recibe `whatsapp_pdf_approved` y retoma la lectura exacta con `approvalId`.                                               |
 | Extraer el texto         | El PDF pasa por un socket Unix a Poppler dentro de un invitado de Unkernel aislado. La lectura acepta 8 MiB, procesa hasta 50 páginas y devuelve texto y estado de truncamiento. Un PDF escaneado necesita una etapa adicional de OCR.                    |
 
@@ -26,6 +26,18 @@ El conector publica el catálogo que devuelve el navegador por `tools/list` y tr
 La conexión usa OAuth y un socket Unix privado entre el conector y el reenviador. El token del MCP nativo permanece en la VPS. Ladybird aplica los permisos de contenedor y pestaña, los orígenes autorizados, los límites y las opciones de arranque originales. La presencia de una herramienta en el catálogo permite solicitarla y el navegador resuelve su autorización.
 
 Usa `list_containers`, `list_tabs` y `open_tab` con sus argumentos nativos, incluidos `container_id` y `tab_id` según su esquema. Tras actualizar el conector, usa **Refresh tools** en la conexión de ChatGPT para que Dot obtenga el catálogo. Los adaptadores de WhatsApp y los eventos continúan disponibles junto a las herramientas nativas.
+
+## Skills nativas para LinkedIn y WhatsApp
+
+Los nueve procedimientos de lectura, búsqueda, métricas, clasificación, composición y publicación se instalan desde `native-skills/` en el almacén nativo `<profile>/data/skills/`. Cada procedimiento tiene su propio `SKILL.md` y se descubre con `list_skills` o `read_skill`. El conector retira los nueve nombres especializados de su catálogo y una llamada antigua devuelve el nombre de la skill correspondiente.
+
+Las skills usan el perfil elegido y las herramientas nativas. Las de LinkedIn indican Personal y consultan el permiso de publicación existente. En aprobación preparan el editor y entregan `open_tab_review` para que el usuario actúe en la misma pestaña. La publicación automática requiere el permiso completo y una petición explícita de publicar. `open_tab_review` reutiliza el servicio de revisión interactiva de la instalación y verifica el perfil, la pestaña y el modo de acceso.
+
+La instalación del visor requiere que el gateway ya tenga `live_form_view`, `linkedin_tab_surface` y su ruta privada de revisión. El módulo `tab_review_bridge.py` se conecta a esa infraestructura. La referencia publica la herramienta cuando `LADYBIRD_TAB_REVIEW=1`. La instalación inicial del navegador indexa las skills al arrancar. En una actualización, respalda el perfil, instala las nueve carpetas con el propietario del navegador y reinicia Ladybird para recargar el índice. Conserva los archivos de sesión y restaura las pestañas por su perfil.
+
+Si la instancia utiliza lectores automáticos de páginas sensibles, configura las pestañas iniciales autorizadas antes de arrancarlos. La unidad del navegador ejecuta `bootstrap-browser-tabs.py` como `ExecStartPost` y lee opcionalmente `browser-tabs.env`. Por ejemplo, `LADYBIRD_BOOTSTRAP_TABS='[{"container_id":"personal","url":"https://www.linkedin.com/feed/"}]'` abre LinkedIn por el MCP nativo durante el arranque. El Egress Guard sigue aplicándose al resto de la sesión.
+
+Los eventos, las suscripciones y el archivo permanecen como servicios de integración. La skill de catálogo usa `set_whatsapp_chat_subscription(action="resolve")` para convertir un ID de WhatsApp observado en el perfil en un ID opaco de suscripción. Resolver conserva el estado de suscripción.
 
 ## Lectura de mensajes recientes en Dot
 

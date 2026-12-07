@@ -18,12 +18,14 @@ test("native schemas, arguments, image outputs and native denials pass unchanged
         return params.arguments.tab_id === 7 ? image : { isError: true, content: [{ type: "text", text: "Blocked by profile policy" }] };
     };
     registerNativeTools(mcp, auth => auth.account, () => {
-        mcp.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [{ name: "click" }, { name: "custom_pdf" }] }));
+        mcp.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [{ name: "click" }, { name: "read_linkedin_feed" }, { name: "custom_pdf" }] }));
         mcp.server.setRequestHandler(CallToolRequestSchema, () => ({ content: [{ type: "text", text: "custom" }] }));
     }, request);
     const ctx = { authInfo: { account: "owner" } };
     const list = await handlers.get("tools/list")({}, ctx);
     assert.deepEqual(list.tools, [schema, { name: "custom_pdf" }]);
+    await assert.rejects(() => handlers.get("tools/call")({ params: { name: "read_linkedin_feed" } }, ctx),
+        /linkedin-feed-native/);
     const input = { params: { name: "click", arguments: { tab_id: 7, ref: "@e2" } } };
     assert.deepEqual(await handlers.get("tools/call")(input, ctx), image);
     assert.deepEqual(calls[0], input.params);

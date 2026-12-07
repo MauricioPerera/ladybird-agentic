@@ -97,6 +97,11 @@ export function createChatDirectory(db, key, owner, findSharedFiles, readSharedP
         if (request.action === "archive_list" || request.action === "archive_read") return archive(request);
         if (!snapshot)
             return { error: "La sesión de WhatsApp de Ladybird está cargando sus chats. Reintenta en unos segundos." };
+        if (request.action === "resolve_chat") {
+            const chat = [...snapshot.values()].find(item => item.remote === request.remoteId || item.alias === request.remoteId);
+            return chat ? { subscription: publicEntry(chat, Boolean(find.get(containerId, chat.id))) }
+                : { error: "El chat no figura en el catálogo del perfil seleccionado." };
+        }
         if (["files", "read_pdf", "archive_save", "read_messages"].includes(request.action)) {
             const chat = snapshot.get(request.chatId);
             if (!chat) return { error: "Ese chat ya no está disponible en el listado actual." };

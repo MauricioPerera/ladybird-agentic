@@ -118,6 +118,9 @@ test("the chat socket scopes reads to the authorized owner and exact chat", asyn
     otherProfile.markNew("42@lid", 1730000000);
     const { chats: [workChat] } = await ask("list", { containerId: "work" });
     assert.notEqual(workChat.id, chat.id);
+    assert.equal((await ask("resolve_chat", { containerId: "work", remoteId: "42@lid" })).subscription.id, workChat.id);
+    assert.equal((await ask("resolve_chat", { remoteId: "42@lid" })).subscription.id, chat.id);
+
     assert.equal(workChat.state, "new");
     assert.equal((await ask("list")).chats.find(item => item.id === chat.id).state, "existing");
     assert.ok((await ask("read_messages", { containerId: "work", chatId: chat.id })).error);

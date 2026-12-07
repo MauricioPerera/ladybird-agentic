@@ -1,4 +1,5 @@
 import { createConnection } from "node:net";
+import { workflowSkills } from "./native-workflow-skills.mjs";
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 
 export function requestNative(owner, method, params = {}) {
@@ -62,10 +63,14 @@ export function registerNativeTools(mcp, accountFromAuth, registerExisting, requ
         const native = await request(owner, "tools/list", {});
         const existing = handlers.has("tools/list") ? await handlers.get("tools/list")(input, ctx) : { tools: [] };
         const names = new Set(native.tools.map(tool => tool.name));
-        return { tools: [...native.tools, ...existing.tools.filter(tool => !names.has(tool.name))] };
+        return { tools: [...native.tools, ...existing.tools.filter(tool => !names.has(tool.name) && !workflowSkills.has(tool.name))] };
     });
     server.setRequestHandler(CallToolRequestSchema, async (input, ctx) => {
         const owner = authorized(ctx);
+        if (workflowSkills.has(input.params.name)) {
+            throw new McpError(ErrorCode.InvalidParams,
+                "Esta operación se realiza con read_skill(name: '" + workflowSkills.get(input.params.name) + "') y las herramientas nativas.");
+        }
         const catalog = await request(owner, "tools/list", {});
         if (catalog.tools.some(tool => tool.name === input.params.name)) {
             return request(owner, "tools/call", input.params);
