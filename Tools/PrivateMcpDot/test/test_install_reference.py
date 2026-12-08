@@ -72,6 +72,11 @@ class ReferenceInstallerTests(unittest.TestCase):
             self.assertNotIn(
                 "--mcp-auto-approve", (stage / "usr/local/libexec/ladybird-private-ui/start-browser").read_text()
             )
+            self.assertNotIn(
+                "--mcp-max-tabs",
+                (stage / "usr/local/libexec/ladybird-private-ui/start-browser").read_text(),
+                "The installer must preserve Ladybird's native tab limit instead of tying capacity to profile count",
+            )
             for unit in ("ladybird-private-browser.service", "ladybird-private-mcp-gateway.service"):
                 self.assertIn("LoadCredential=human-approval-token:", (stage / "etc/systemd/system" / unit).read_text())
             first = hashlib.sha256(key_file.read_bytes()).digest()

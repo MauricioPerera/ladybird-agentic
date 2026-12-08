@@ -34,7 +34,6 @@ ids = list(dict.fromkeys(
 ids = sorted(ids or ["personal"], key=lambda name: name != "personal")
 print(",".join(ids))
 print(",".join(f"{name}=full" for name in ids))
-print(2 * len(ids))
 PY
 )
 mapfile -t mcp_settings <<< "$settings"
@@ -47,7 +46,7 @@ fi
   --mcp-permissions-file "${LADYBIRD_PERMISSIONS_FILE:?Set the operator-owned permissions file}" \
   --mcp-service-token-file "${CREDENTIALS_DIRECTORY:?}/ladybird-native-service" \
   "${human_approval_args[@]}" \
-  --mcp-max-tabs "${mcp_settings[2]}" --mcp-allow-eval-js \
+  --mcp-allow-eval-js \
   --mcp-allow-skill-write --mcp-allow-extension-install \
   --mcp-upload-dir "$HOME/Uploads" 2>&1 |
 while IFS= read -r line; do
