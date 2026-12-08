@@ -305,6 +305,9 @@ private:
                 // transfer, and one that never reads it wedges a response too big for the pipe to hold. The tests read
                 // it at a pace of their own — so, its notifier stays off.
                 auto response_socket = MUST(Core::LocalSocket::adopt_fd(started.fd().take_fd()));
+                // The fixture pumps the producer on this thread. Reading an
+                // empty response must not block that same event loop.
+                MUST(response_socket->set_blocking(false));
                 response_socket->set_notifications_enabled(false);
                 m_response_sockets.set(started.request_id(), move(response_socket));
             }
