@@ -921,6 +921,8 @@ void ViewImplementation::set_mcp_access_mode(MCPAccessMode mode)
     else
         m_mcp_pinned_origin.clear();
 
+    update_mcp_network_body_observer();
+
     if (mode != MCPAccessMode::Full && Application::is_initialized())
         Application::the().did_restrict_mcp_network_access_for_view(view_id());
 
@@ -932,6 +934,15 @@ void ViewImplementation::set_mcp_access_mode(MCPAccessMode mode)
         Application::the().did_revoke_mcp_access_for_view(view_id());
     }
     did_change_state();
+}
+
+void ViewImplementation::update_mcp_network_body_observer()
+{
+    if (!has_traversable() || !page().is_open())
+        return;
+    bool enabled = Application::is_initialized()
+        && !Application::the().check_mcp_read_allowed(view_id(), "observe network response bodies"sv).has_value();
+    page().async_set_has_mcp_client(enabled);
 }
 
 URL::Origin ViewImplementation::permission_origin() const
@@ -4497,6 +4508,7 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
         if (previous_page->is_open()) {
             Application::the().update_compositor_context_visibility(previous_page->compositor_context_id(), Web::HTML::VisibilityState::Hidden);
             previous_page->async_set_has_devtools_client(false);
+            previous_page->async_set_has_mcp_client(false);
         }
 
         auto pending_webdriver_commands = move(m_pending_webdriver_commands);
@@ -4542,6 +4554,7 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
     // DevTools inspects the page that displays the tab, and no other. A client that took the console's messages or
     // errors takes those of this page too.
     page.async_set_has_devtools_client(m_devtools_connected);
+    update_mcp_network_body_observer();
     bool want_console_messages = m_devtools_takes_console_messages || is_mcp_access_allowed();
     bool want_console_errors = m_devtools_takes_console_errors || is_mcp_access_allowed();
     if (want_console_messages || want_console_errors)
@@ -4754,6 +4767,11 @@ void ViewImplementation::did_close_browsing_context(Badge<WebContentPage>)
         webdriver_bidi->navigable_destroyed(traversable());
 
     auto window_handle = move(m_window_handle);
+
+    // Preserve the source-bound history receipt before removing native routing.
+    // A headless frontend may retain this closed object until much later.
+    if (Application::is_initialized())
+        Application::the().will_close_mcp_view({}, view_id());
 
     // Headless views retain their closed children. Remove the view from routing immediately so a command racing
     // with the close cannot reach the closed page.

@@ -164,8 +164,9 @@ private:
     virtual void view_favicon_change(u64 view_id, Optional<Gfx::ShareableBitmap> favicon) override;
     virtual void view_request_before_unload(u64 view_id, u64 answer_id, String source) override;
     virtual void view_request_external_url_confirmation(u64 view_id, u64 answer_id, URL::URL url, URL::Origin initiator_origin, String application_name) override;
-    virtual void view_request_mcp_action_approval(u64 view_id, u64 answer_id, String action_kind, String summary, String details) override;
-    virtual void view_cancel_mcp_action_approval(u64 view_id, u64 answer_id) override;
+    virtual void view_human_approval_command(u64 view_id, u64 command_id, String command_nonce, JsonObject command) override;
+    virtual void view_request_mcp_action_approval(u64 view_id, u64 answer_id, JsonObject native_binding, String action_kind, String summary, String details) override;
+    virtual void view_cancel_mcp_action_approval(u64 view_id, u64 answer_id, JsonObject native_binding) override;
     virtual void view_request_permission(u64 view_id, u64 answer_id, WebView::PermissionPromptRequest request) override;
     virtual void view_request_date_picker(u64 view_id, Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum) override;
     virtual void view_request_dictionary_lookup(u64 view_id, WebView::DictionaryLookup lookup, Gfx::IntPoint position) override;

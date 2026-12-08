@@ -10,6 +10,7 @@
 #include <AK/ByteBuffer.h>
 #include <AK/ByteString.h>
 #include <AK/Checked.h>
+#include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
 #include <AK/NumericLimits.h>
 #include <AK/String.h>
@@ -102,6 +103,12 @@ ErrorOr<void> encode(Encoder& encoder, ByteBuffer const& value)
 
 template<>
 ErrorOr<void> encode(Encoder& encoder, JsonValue const& value)
+{
+    return encoder.encode(value.serialized());
+}
+
+template<>
+ErrorOr<void> encode(Encoder& encoder, JsonObject const& value)
 {
     return encoder.encode(value.serialized());
 }

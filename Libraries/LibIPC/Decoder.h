@@ -130,6 +130,9 @@ template<>
 ErrorOr<JsonValue> decode(Decoder&);
 
 template<>
+ErrorOr<JsonObject> decode(Decoder&);
+
+template<>
 ErrorOr<AK::Duration> decode(Decoder&);
 
 template<>

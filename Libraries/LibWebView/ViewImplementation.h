@@ -265,6 +265,7 @@ public:
     Optional<MCPCapabilitySet> const& mcp_capability_ceiling() const { return m_mcp_capability_ceiling; }
     void set_mcp_access_allowed(bool);
     void set_mcp_access_mode(MCPAccessMode);
+    void update_mcp_network_body_observer();
     void set_mcp_capability_ceiling(Optional<MCPCapabilitySet> ceiling) { m_mcp_capability_ceiling = ceiling; }
     void set_mcp_pinned_origin(Optional<URL::Origin> origin) { m_mcp_pinned_origin = move(origin); }
     void set_mcp_artifact_preview_url(URL::URL url) { m_mcp_artifact_preview_url = move(url); }
@@ -734,7 +735,8 @@ public:
     Function<void(Utf16String const& message)> on_request_set_prompt_text;
     Function<void()> on_before_browser_initiated_navigation;
     Function<void(URL::URL const&, URL::Origin const&, ExternalURLHandler const&, Function<void(bool)>)> on_request_external_url_confirmation;
-    Function<Function<void()>(String const& action_kind, String const& summary, String const& details, Function<void(bool)>)> on_request_mcp_action_approval;
+    Function<void(JsonObject, Function<void(JsonObject)>)> on_human_mcp_approval_command;
+    Function<Function<void()>(JsonObject const& native_binding, String const& action_kind, String const& summary, String const& details, Function<void(bool)>)> on_request_mcp_action_approval;
     Function<void()> on_request_accept_dialog;
     Function<void()> on_request_website_issue_report;
     Function<void()> on_request_screenshot;

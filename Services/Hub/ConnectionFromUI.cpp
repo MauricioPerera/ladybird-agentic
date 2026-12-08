@@ -172,6 +172,26 @@ void ConnectionFromUI::view_answer(u64 view_id, u64 answer_id, bool answer)
     }
 }
 
+void ConnectionFromUI::view_human_approval_result(u64 view_id, u64 command_id, String nonce, JsonObject result)
+{
+    if (auto* view = find_view(view_id))
+        view->did_get_human_approval_result(command_id, nonce, move(result));
+}
+
+void ConnectionFromUI::view_human_approval_frame(u64 view_id, String lease, JsonObject binding, JsonObject metadata, ByteBuffer png)
+{
+    if (auto* view = find_view(view_id))
+        view->did_get_human_approval_frame(lease, move(binding), move(metadata), move(png));
+}
+
+void ConnectionFromUI::view_answer_mcp_approval(u64 view_id, u64 answer_id, String request_id, String browser_generation, bool answer)
+{
+    if (auto* view = find_view(view_id)) {
+        view->did_get_mcp_approval_answer(answer_id, request_id, browser_generation, answer);
+        view->push_state_to_ui();
+    }
+}
+
 void ConnectionFromUI::view_answer_permission_request(u64 view_id, u64 answer_id, Web::Permissions::PromptOutcome outcome)
 {
     if (auto* view = find_view(view_id)) {

@@ -80,6 +80,7 @@ private:
         u64 tab_id { 0 };
         Optional<String> expected_origin;
         Optional<PendingOpen> pending_open;
+        Optional<Web::HTML::CrossProcessId> history_step_document;
         Optional<Vector<String>> allowed_origins;
         Optional<String> download_container_scope;
         Optional<String> app_service_id;

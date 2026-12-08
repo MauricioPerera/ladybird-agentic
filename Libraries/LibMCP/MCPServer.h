@@ -31,6 +31,10 @@ public:
     String const& auth_token() const { return m_auth_token; }
     String const& service_token() const { return m_service_token; }
     void set_service_token(String token) { m_service_token = move(token); }
+    String const& human_approval_token() const { return m_human_approval_token; }
+    ErrorOr<void> set_human_approval_token(String);
+    bool has_human_approval_stream(StringView) const;
+    void notify_human_approval_event(StringView stream_id, JsonObject);
     String const& session_id() const { return m_session_id; }
 
     void broadcast_notification(StringView method, JsonValue params);
@@ -53,6 +57,7 @@ private:
     NonnullRefPtr<Core::TCPServer> m_server;
     String m_auth_token;
     String m_service_token;
+    String m_human_approval_token;
     String m_session_id;
     HashTable<NonnullRefPtr<Connection>> m_connections;
     HashTable<String> m_subscribed_resources;

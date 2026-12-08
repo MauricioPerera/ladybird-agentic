@@ -993,7 +993,7 @@ TEST_CASE(download_from_a_replaced_connection_that_is_still_open)
 
 // MCP publishes only a final Fetch body that remains associated with the initiating active document. Integrity
 // rejection and replacement of that document leave no capturable response, even though transport bytes arrived.
-TEST_CASE(mcp_network_capture_requires_final_active_document_fetch_response)
+static void verify_mcp_network_capture(bool with_devtools)
 {
     Array arguments { "--mcp-allow-private-network"sv };
     TestFixture fixture { arguments };
@@ -1002,7 +1002,8 @@ TEST_CASE(mcp_network_capture_requires_final_active_document_fetch_response)
 
     load_page(*view, server.url("/page"sv));
     view->set_mcp_access_mode(WebView::MCPAccessMode::SameOrigin);
-    view->did_connect_devtools_client();
+    if (with_devtools)
+        view->did_connect_devtools_client();
 
     view->run_javascript("fetch('/allowed').then(response => response.text()).then(text => document.title = text)"_string);
     Core::EventLoop::current().spin_until([&] { return view->title() == MCPNetworkCaptureServer::allowed_body; });
@@ -1020,6 +1021,18 @@ TEST_CASE(mcp_network_capture_requires_final_active_document_fetch_response)
     VERIFY(allowed_artifact.payload.has_value());
     EXPECT_EQ(StringView { allowed_artifact.payload->bytes }, MCPNetworkCaptureServer::allowed_body);
 
+    MCPNetworkCaptureServer other_origin;
+    auto cross_origin_url = other_origin.url("/allowed"sv).to_string();
+    view->run_javascript(MUST(String::formatted("fetch('{}', {{mode:'no-cors'}}).then(() => document.title='cross-origin-finished')", cross_origin_url)));
+    Core::EventLoop::current().spin_until([&] { return view->title() == "cross-origin-finished"sv; });
+    EXPECT(capture_network_response(fixture.application(), *view, cross_origin_url.bytes_as_string_view()).is_error);
+
+    fixture.application().set_mcp_paused(true);
+    view->run_javascript("fetch('/allowed?paused').then(response => response.text()).then(() => document.title='paused-finished')"_string);
+    Core::EventLoop::current().spin_until([&] { return view->title() == "paused-finished"sv; });
+    fixture.application().set_mcp_paused(false);
+    EXPECT(capture_network_response(fixture.application(), *view, "/allowed?paused"sv).is_error);
+
     view->run_javascript(R"js(
         fetch('/integrity', { integrity: 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' })
             .then(() => document.title = 'integrity unexpectedly accepted')
@@ -1035,4 +1048,19 @@ TEST_CASE(mcp_network_capture_requires_final_active_document_fetch_response)
     server.finish_inactive_response();
     Core::EventLoop::current().spin_until([&] { return view->title() == "replacement"sv; });
     EXPECT(capture_network_response(fixture.application(), *view, "/inactive"sv).is_error);
+
+    fixture.application().mark_view_mcp_secret_tainted(view->view_id(), "fixture-secret"sv);
+    view->run_javascript("fetch('/allowed?tainted').then(response => response.text()).then(() => document.title='tainted-finished')"_string);
+    Core::EventLoop::current().spin_until([&] { return view->title() == "tainted-finished"sv; });
+    EXPECT(capture_network_response(fixture.application(), *view, "/allowed?tainted"sv).is_error);
+}
+
+TEST_CASE(mcp_network_capture_requires_final_active_document_fetch_response)
+{
+    verify_mcp_network_capture(true);
+}
+
+TEST_CASE(mcp_network_capture_without_devtools_preserves_body_authorization)
+{
+    verify_mcp_network_capture(false);
 }

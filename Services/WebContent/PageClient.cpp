@@ -10,6 +10,7 @@
 #include <AK/JsonObjectSerializer.h>
 #include <AK/JsonValue.h>
 #include <AK/Math.h>
+#include <AK/ScopeGuard.h>
 #include <AK/Utf16FlyString.h>
 #include <AK/Utf16String.h>
 #include <AK/Utf16StringBuilder.h>
@@ -191,6 +192,7 @@ void PageClient::update_keeps_long_stack_traces()
 void PageClient::finalize()
 {
     Base::finalize();
+    set_has_mcp_client(false);
     if (m_has_devtools_client) {
         m_network_activity_observers->page_did_lose_devtools_client();
         --s_pages_with_devtools_client;
@@ -1057,6 +1059,11 @@ void PageClient::page_did_request_external_url(URL::URL const& url, URL::Origin 
 
 void PageClient::page_did_change_active_document_in_top_level_browsing_context(Web::DOM::Document& document)
 {
+    if (m_client_script_document_id != document.id()) {
+        m_client_script_document_id = document.id();
+        ++m_client_script_generation;
+        m_pending_client_script_count = 0;
+    }
     clear_pending_dom_mutations();
 
     if (m_web_ui && &m_web_ui->document() != &document)
@@ -1841,6 +1848,10 @@ void PageClient::page_did_close()
 
     // The heap sweeps a closed page in slices, so its timers can still fire once the cells they would use are gone.
     m_is_closed = true;
+    ++m_client_script_generation;
+    m_pending_client_script_count = 0;
+    m_client_script_document_id.clear();
+    set_has_mcp_client(false);
 
     // A closed page has no DevTools client.
     if (exchange(m_has_devtools_client, false)) {
@@ -2622,16 +2633,27 @@ void PageClient::page_did_receive_network_response_headers(u64 request_id, u64 t
 
 void PageClient::page_did_receive_network_response_body(u64 request_id, u64 transport_epoch, ReadonlyBytes data)
 {
-    if (!has_devtools_client())
+    if (!has_devtools_client() && !m_has_mcp_client)
         return;
     client().async_did_receive_network_response_body(m_id, request_id, transport_epoch, data);
 }
 
 void PageClient::page_did_complete_network_response_body(u64 request_id, u64 transport_epoch)
 {
-    if (!has_devtools_client())
+    if (!has_devtools_client() && !m_has_mcp_client)
         return;
     client().async_did_complete_network_response_body(m_id, request_id, transport_epoch);
+}
+
+void PageClient::set_has_mcp_client(bool enabled)
+{
+    if (m_has_mcp_client == enabled)
+        return;
+    m_has_mcp_client = enabled;
+    if (enabled)
+        m_network_activity_observers->page_did_gain_mcp_client();
+    else
+        m_network_activity_observers->page_did_lose_mcp_client();
 }
 
 void PageClient::set_has_devtools_client(bool has_devtools_client)
@@ -2757,6 +2779,8 @@ Optional<Web::HTML::ConsoleInputCompletion> PageClient::complete_js_console_inpu
 
 void PageClient::run_javascript(StringView js_source)
 {
+    if (m_is_closed || !page().has_local_traversable())
+        return;
     auto active_document = page().local_traversable()->active_document();
 
     if (!active_document)
@@ -2776,11 +2800,47 @@ void PageClient::run_javascript(StringView js_source)
     auto script_source = Utf16String::from_utf8(js_source);
     auto script = Web::HTML::ClassicScript::create("(client connection run_javascript)", script_source, settings, move(base_url));
 
-    // Let evaluationStatus be the result of running the classic script script.
-    auto evaluation_status = script->run();
-
-    if (evaluation_status.is_error())
-        dbgln("Exception :(");
+    if (m_client_script_document_id != active_document->id()) {
+        m_client_script_document_id = active_document->id();
+        ++m_client_script_generation;
+        m_pending_client_script_count = 0;
+    }
+    // Preserve established console/input ordering once the document is ready.
+    // Only the activation interval needs an HTML history barrier; subsequent
+    // commands join it until it drains, so a ready-document command cannot
+    // overtake one received before history initialization.
+    if (m_pending_client_script_count == 0 && (active_document->latest_entry() || active_document->is_initial_about_blank())) {
+        auto evaluation_status = script->run();
+        if (evaluation_status.is_error())
+            dbgln("Exception :(");
+        return;
+    }
+    ++m_pending_client_script_count;
+    auto generation = m_client_script_generation;
+    Web::HTML::queue_global_task(Web::HTML::Task::Source::NavigationAndTraversal,
+        Web::HTML::relevant_global_object(*active_document),
+        GC::create_function(heap(), GC::captures(GC::Ref { *this }, active_document, script, generation), [](auto& client, auto& document, auto& script, auto& generation) {
+            if (client->m_client_script_generation != generation)
+                return;
+            ScopeGuard dequeue = [&] {
+                if (client->m_client_script_generation == generation) {
+                    VERIFY(client->m_pending_client_script_count > 0);
+                    --client->m_pending_client_script_count;
+                }
+            };
+            if (client->m_is_closed || !client->page().has_local_traversable())
+                return;
+            auto traversable = client->page().local_traversable();
+            if (traversable->active_document() != document || !document->is_fully_active())
+                return;
+            if (!document->latest_entry() && !document->is_initial_about_blank()) {
+                dbgln("Client script discarded: document history initialization was canceled");
+                return;
+            }
+            auto evaluation_status = script->run();
+            if (evaluation_status.is_error())
+                dbgln("Exception :(");
+        }));
 }
 
 void PageClient::did_output_js_console_message(WebView::ConsoleOutput console_output)

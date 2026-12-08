@@ -40,6 +40,8 @@ struct TabInfo {
     Vector<SkillMatchHint> matching_skills {};
     Vector<CredentialMatchHint> matching_credentials {};
     Optional<String> agent_permission_mode {};
+    bool eval_js_allowed { false };
+    bool permissions_provisional { false };
 };
 
 struct ContainerInfo {
@@ -67,6 +69,12 @@ struct ProtocolCallResult {
 
 using OnToolCallComplete = Function<void(ToolCallResult)>;
 using OnProtocolCallComplete = Function<void(ProtocolCallResult)>;
+
+struct HumanApprovalReply {
+    u32 status { 503 };
+    JsonObject body {};
+    ByteBuffer png {};
+};
 
 struct ArtifactPayload {
     String id {};
@@ -98,8 +106,15 @@ struct ArtifactPublishResult {
 class MCP_API MCPDelegate {
 public:
     virtual ~MCPDelegate() = default;
+    // Private HTTP human-role operations, deliberately absent from tools/list.
+    virtual void human_approval_request(StringView, JsonObject, Function<void(HumanApprovalReply)> complete) { complete({}); }
+    virtual void human_approval_stream_closed(StringView) { }
+    virtual void human_approval_permissions_changed() { }
+
     virtual Optional<String> authorize_agent_tool(StringView, JsonObject const&) const { return {}; }
     virtual Function<void()> enter_agent_tool_context(bool, StringView, JsonObject const&) { return {}; }
+    // Only MCPServer can supply this metadata, after service-role authentication.
+    virtual Function<void()> enter_trusted_dispatch_context(JsonObject const&) { return {}; }
 
     virtual Vector<TabInfo> list_allowed_tabs() const = 0;
     virtual Optional<TabInfo> active_allowed_tab() const = 0;

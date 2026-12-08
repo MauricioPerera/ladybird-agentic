@@ -5,6 +5,7 @@
  */
 
 #include <AK/ByteBuffer.h>
+#include <AK/JsonObject.h>
 #include <AK/MemoryStream.h>
 #include <AK/NumericLimits.h>
 #include <AK/Optional.h>
@@ -35,6 +36,32 @@ TEST_CASE(decode_bool)
     EXPECT_EQ(MUST(decode_bytes<bool>(Array<u8, 1> { 1 })), true);
     EXPECT(decode_bytes<bool>(Array<u8, 1> { 2 }).is_error());
     EXPECT(decode_bytes<bool>(Array<u8, 1> { 0xff }).is_error());
+}
+
+TEST_CASE(json_object_round_trip)
+{
+    JsonObject object;
+    object.set("actor"sv, "synthetic-human"sv);
+    JsonObject binding;
+    binding.set("generation"sv, 7);
+    object.set("binding"sv, move(binding));
+    IPC::MessageBuffer buffer;
+    IPC::Encoder encoder { buffer };
+    MUST(encoder.encode(object));
+    auto bytes = buffer.take_data();
+    auto decoded = MUST(decode_bytes<JsonObject>(bytes.span()));
+    EXPECT_EQ(decoded.serialized(), object.serialized());
+}
+
+TEST_CASE(json_object_refuses_other_json_types_and_malformed_json)
+{
+    for (auto value : { "null"sv, "[]"sv, "true"sv, "42"sv, "\"text\""sv, "{"sv }) {
+        IPC::MessageBuffer buffer;
+        IPC::Encoder encoder { buffer };
+        MUST(encoder.encode(value));
+        auto bytes = buffer.take_data();
+        EXPECT(decode_bytes<JsonObject>(bytes.span()).is_error());
+    }
 }
 
 TEST_CASE(decode_vector_of_bool)

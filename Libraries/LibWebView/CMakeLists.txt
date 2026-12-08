@@ -5,6 +5,7 @@ set(SOURCES
     AppMode/AppManifest.cpp
     AppMode/AppModeServer.cpp
     Application.cpp
+    HumanApprovalSession.cpp
     ApplyHistoryStep.cpp
     AudioServerActivity.cpp
     AudioServerControlClient.cpp
