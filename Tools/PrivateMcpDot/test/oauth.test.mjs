@@ -97,6 +97,22 @@ test("OAuth tokens survive reopening SQLite and refresh is single-use", async ()
         assert.ok(id);
         const callback = await post(app, "/demo/consent", { id, otp: totp(seed, Math.floor(Date.now() / 30000)) });
         assert.equal(callback.status, 303);
+        const humanCookie = callback.headers.get("set-cookie").split(";", 1)[0];
+        assert.match(humanCookie, /^__Host-ladybird-human=[A-Za-z0-9_-]{43}$/);
+        assert.equal(
+            (await app.request("/internal/ladybird-human-session", { headers: { Cookie: humanCookie } })).status,
+            204
+        );
+        assert.equal(
+            (
+                await app.request("/mcp", {
+                    method: "POST",
+                    headers: { ...jsonHeaders, Cookie: humanCookie },
+                    body: "{}",
+                })
+            ).status,
+            401
+        );
         const code = new URL(callback.headers.get("location")).searchParams.get("code");
         const exchange = await post(app, "/token", {
             grant_type: "authorization_code",
@@ -115,6 +131,10 @@ test("OAuth tokens survive reopening SQLite and refresh is single-use", async ()
         await app.stop();
         app = undefined;
         app = await launch(file, password);
+        assert.equal(
+            (await app.request("/internal/ladybird-human-session", { headers: { Cookie: humanCookie } })).status,
+            204
+        );
         assert.equal((await initialize(app, tokens.access_token)).status, 200);
         const renewal = { grant_type: "refresh_token", client_id, resource, refresh_token: tokens.refresh_token };
         const results = await Promise.all([post(app, "/token", renewal), post(app, "/token", renewal)]);

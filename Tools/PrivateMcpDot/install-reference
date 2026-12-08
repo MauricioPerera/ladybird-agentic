@@ -7,9 +7,10 @@ origin=
 operator=
 topic=whatsapp
 self_pdfs=0
+web_group=www-data
 
 usage() {
-    printf '%s\n' 'Usage: install-reference [--stage EMPTY_DIRECTORY] [--origin https://HOST --owner OPERATOR [--topic TOPIC] [--auto-self-pdfs]]' >&2
+    printf '%s\n' 'Usage: install-reference [--stage EMPTY_DIRECTORY] [--web-group GROUP] [--origin https://HOST --owner OPERATOR [--topic TOPIC] [--auto-self-pdfs]]' >&2
     exit 2
 }
 
@@ -20,12 +21,14 @@ while (( $# )); do
         --owner) [[ $# -ge 2 && -n $2 ]] || usage; operator=$2; shift 2 ;;
         --topic) [[ $# -ge 2 && -n $2 ]] || usage; topic=$2; shift 2 ;;
         --auto-self-pdfs) self_pdfs=1; shift ;;
+        --web-group) [[ $# -ge 2 && -n $2 ]] || usage; web_group=$2; shift 2 ;;
         *) usage ;;
     esac
 done
 
 slug='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
 dns_label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+[[ $web_group =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || usage
 if [[ -n $origin || -n $operator ]]; then
     [[ $origin =~ ^https://$dns_label(\.$dns_label)+$ && ${#origin} -le 261 && $operator =~ $slug && $topic =~ $slug ]] || usage
 elif [[ $topic != whatsapp || $self_pdfs == 1 ]]; then
@@ -44,12 +47,19 @@ else
     /usr/bin/node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 24 || (major === 24 && minor < 2)) process.exit(1)' ||
         { printf '%s\n' "Install Node.js 24.2 or later at /usr/bin/node." >&2; exit 1; }
     command -v npm >/dev/null
+    python3 -c 'import sys, venv; sys.exit(0 if sys.version_info >= (3, 11) else 1)' ||
+        { printf '%s\n' "Install Python 3.11 or later with its venv package." >&2; exit 1; }
+    /usr/bin/python3 -c 'from websockify.websocketproxy import WebSocketProxy; assert callable(WebSocketProxy.started)' ||
+        { printf '%s\n' "Install the host python3-websockify package for the existing viewer transport." >&2; exit 1; }
+    [[ -r /usr/share/novnc/core/rfb.js ]] ||
+        { printf '%s\n' "Install noVNC at /usr/share/novnc before installing the viewer." >&2; exit 1; }
 fi
 
 dest="$prefix/usr/local/libexec/ladybird-private-ui"
 units="$prefix/etc/systemd/system"
 nginx="$prefix/etc/nginx/snippets"
 configuration="$prefix/etc/ladybird-private-ui"
+tmpfiles="$prefix/etc/tmpfiles.d"
 if [[ -z $prefix ]]; then
     for existing in "$dest" "$units"/{ladybird-private-*,ladybird-*-pdf*,ladybird-dot-forwarder*,ladybird-whatsapp-tools*,ladybird-event-delivery*,codex-webhook*}; do
         if [[ -e $existing || -L $existing ]]; then
@@ -64,7 +74,7 @@ if [[ -z $prefix ]]; then
         fi
     done
     if [[ -n $origin ]]; then
-        for existing in "$configuration"/{instance.env,dot-forwarder.json}; do
+        for existing in "$configuration"/{instance.env,dot-forwarder.json,attachment-link-key,human-approval-token} "$nginx/ladybird-attachment-link-secret.nginx.conf" "$tmpfiles/ladybird-attachments.conf"; do
             if [[ -e $existing || -L $existing ]]; then
                 printf 'Configuration already exists at %s. Keep the existing instance settings.\n' "$existing" >&2
                 exit 1
@@ -77,13 +87,15 @@ if [[ -z $prefix ]]; then
     units="$staging$units"
     nginx="$staging$nginx"
     configuration="$staging$configuration"
+    tmpfiles="$staging$tmpfiles"
 fi
 
 sidecar="$source_dir/../UnkernelSandboxMCP"
 artifact_bus="$source_dir/../ArtifactBus"
-install -d -m 0755 "$dest/unkernel-pdf" "$dest/UnkernelSandboxMCP" "$dest/ArtifactBus" "$units" "$nginx"
+install -d -m 0755 "$dest/unkernel-pdf" "$dest/UnkernelSandboxMCP" "$dest/ArtifactBus" "$units" "$nginx" "$tmpfiles"
 install -m 0755 "$source_dir/start-browser" "$source_dir/start-display" "$dest/"
 install -m 0644 "$source_dir/"*.{py,ts,mjs,js} "$source_dir/"package*.json "$dest/"
+install -m 0644 "$source_dir/requirements-viewer.txt" "$dest/"
 cp -R -- "$source_dir/skills" "$source_dir/native-skills" "$dest/"
 install -m 0644 "$source_dir/unkernel-pdf/worker.py" "$dest/unkernel-pdf/"
 install -m 0644 "$sidecar/"*.mjs "$sidecar/"package*.json "$dest/UnkernelSandboxMCP/"
@@ -94,6 +106,23 @@ install -m 0644 "$source_dir/DOT-TASK.md" "$dest/"
 install -d -m 0750 "$configuration"
 printf '%s\n' '{"version":1,"revision":0,"administration":false,"rules":[]}' > "$configuration/permissions.initial.json"
 chmod 0600 "$configuration/permissions.initial.json"
+python3 - "$configuration/attachment-link-key" "$nginx/ladybird-attachment-link-secret.nginx.conf" "$configuration/human-approval-token" <<'PY'
+import os
+import secrets
+import sys
+
+secret = secrets.token_hex(32)
+for filename, value in zip(sys.argv[1:], (
+    secret + "\n",
+    'secure_link_md5 "$secure_link_expires$uri $ladybird_attachment_grant ' + secret + '";\n',
+    secrets.token_hex(32) + "\n",
+)):
+    descriptor = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as output:
+        output.write(value)
+PY
+sed "s|<WEB_GROUP>|$web_group|g" "$source_dir/tmpfiles/ladybird-attachments.conf" > "$tmpfiles/ladybird-attachments.conf"
+chmod 0644 "$tmpfiles/ladybird-attachments.conf"
 if [[ -n $origin ]]; then
     install -d -m 0750 "$configuration"
     (
@@ -109,10 +138,18 @@ fi
 if [[ -z $prefix ]]; then
     npm --prefix "$dest" ci --omit=dev --ignore-scripts
     npm --prefix "$dest/UnkernelSandboxMCP" ci --omit=dev --ignore-scripts
-    install -d -m 0755 /usr/local/libexec /etc/systemd/system /etc/nginx/snippets
+    install -d -m 0755 /usr/local/libexec /etc/systemd/system /etc/nginx/snippets /etc/tmpfiles.d
     cp -a -- "$dest" /usr/local/libexec/
+    python3 -m venv /usr/local/libexec/ladybird-private-ui/viewer-venv
+    /usr/local/libexec/ladybird-private-ui/viewer-venv/bin/python -m pip install \
+        -r /usr/local/libexec/ladybird-private-ui/requirements-viewer.txt
     install -m 0644 "$units/"* /etc/systemd/system/
-    install -m 0644 "$nginx/"* /etc/nginx/snippets/
+    for snippet in "$nginx/"*; do
+        mode=0644
+        [[ ${snippet##*/} != ladybird-attachment-link-secret.nginx.conf ]] || mode=0600
+        install -m "$mode" "$snippet" /etc/nginx/snippets/
+    done
+    install -m 0644 "$tmpfiles/"* /etc/tmpfiles.d/
     if [[ ! -d /etc/ladybird-private-ui ]]; then
         install -d -m 0750 /etc/ladybird-private-ui
     fi

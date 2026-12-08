@@ -1,10 +1,12 @@
 [Unit]
-Description=Ladybird graphical browser with private read-only MCP
+Description=Ladybird graphical browser with private native MCP
 Requires=ladybird-private-display.service
 After=ladybird-private-display.service
 
 [Service]
-Type=exec
+Type=notify
+NotifyAccess=all
+TimeoutStartSec=60
 User=ladybird-ui
 Group=ladybird-ui
 RuntimeDirectory=ladybird-private-mcp
@@ -18,5 +20,6 @@ ExecStartPost=/usr/bin/python3 -I -B /usr/local/libexec/ladybird-private-ui/boot
 UMask=0077
 Environment=LADYBIRD_PERMISSIONS_FILE=/var/lib/ladybird-permissions/permissions.json
 LoadCredential=ladybird-native-service:/etc/ladybird-private-ui/native-service-token
+LoadCredential=human-approval-token:/etc/ladybird-private-ui/human-approval-token
 Restart=on-failure
 RestartSec=2

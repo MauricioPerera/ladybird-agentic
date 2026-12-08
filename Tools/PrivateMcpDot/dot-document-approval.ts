@@ -33,7 +33,11 @@ const escape = (value: string) =>
             })[c]!
     );
 
-export function documentApprovalRouter(origin: string, verify: (code: unknown) => string) {
+export function documentApprovalRouter(
+    origin: string,
+    verify: (code: unknown) => string,
+    onApproved: () => Promise<void> = async () => {}
+) {
     const router = Router();
 
     function gatewayCredential() {
@@ -56,7 +60,8 @@ export function documentApprovalRouter(origin: string, verify: (code: unknown) =
         if (!response.ok) throw new Error("Approval gateway unavailable");
         const row = await response.json();
         if (
-            typeof row.container_id !== "string" || !profilePattern.test(row.container_id) ||
+            typeof row.container_id !== "string" ||
+            !profilePattern.test(row.container_id) ||
             typeof row.chat !== "string" ||
             typeof row.filename !== "string" ||
             typeof row.approved !== "boolean" ||
@@ -70,7 +75,9 @@ export function documentApprovalRouter(origin: string, verify: (code: unknown) =
 
     function page(res: Response, id: string, row?: Approval, status = 200, notice = "") {
         const description = row
-            ? "<p>Perfil <strong><bdi>" + escape(row.container_id) + "</bdi></strong></p><p>Chat <strong><bdi>" +
+            ? "<p>Perfil <strong><bdi>" +
+              escape(row.container_id) +
+              "</bdi></strong></p><p>Chat <strong><bdi>" +
               escape(row.chat) +
               "</bdi></strong></p>" +
               "<p>Adjunto <strong><bdi>" +
@@ -152,6 +159,7 @@ export function documentApprovalRouter(origin: string, verify: (code: unknown) =
             const approved = await gateway(id, "approve");
             if (!approved)
                 return page(res, "", undefined, 410, "Solicitud vencida. Pide una nueva lectura en el chat.");
+            await onApproved();
             return page(res, id, approved);
         } catch {
             return page(res, "", undefined, 503, "La aprobación no está disponible en este momento.");

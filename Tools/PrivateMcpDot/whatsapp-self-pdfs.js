@@ -1,9 +1,12 @@
-function observeSelfPdfs(Msg, own, notBefore) {
+function observeSelfPdfs(Msg, own, notBefore, notify = () => {}) {
     const key = Symbol.for("ladybird.whatsapp.self-pdfs.v2");
     globalThis[Symbol.for("ladybird.whatsapp.self-pdfs.v1")]?.stop();
     const existing = globalThis[key];
     const identity = JSON.stringify([...own].sort());
-    if (existing?.identity === identity && existing.notBefore === notBefore) return existing;
+    if (existing?.identity === identity && existing.notBefore === notBefore) {
+        existing.setNotifier(notify);
+        return existing;
+    }
     existing?.stop();
     if (!Msg?.on || !Msg?.off || !own.size) return null;
 
@@ -17,7 +20,6 @@ function observeSelfPdfs(Msg, own, notBefore) {
     const prepared = new Map();
     const seen = new Set();
     const blockSize = 128 * 1024;
-    let nextScan = 0;
 
     function eligible(message) {
         const id = serialize(message?.id);
@@ -41,19 +43,20 @@ function observeSelfPdfs(Msg, own, notBefore) {
     function collect(message) {
         if (!eligible(message)) return;
         const id = serialize(message.id);
-        if (!seen.has(id)) pending.set(id, message);
+        if (seen.has(id) || pending.has(id)) return;
+        pending.set(id, message);
         if (pending.size > 256) pending.delete(pending.keys().next().value);
+        notify();
     }
 
     const events = ["add", "change:type", "change:ack", "change:mimetype"];
     const observer = Object.freeze({
         identity,
         notBefore,
+        setNotifier(callback) {
+            notify = callback;
+        },
         read() {
-            if (Date.now() >= nextScan) {
-                for (const message of Msg.getModelsArray()) collect(message);
-                nextScan = Date.now() + 30_000;
-            }
             return [...pending.values()].filter(eligible).map(message => ({
                 id: serialize(message.id),
                 timestamp: message.t,
@@ -118,5 +121,8 @@ function observeSelfPdfs(Msg, own, notBefore) {
     });
     for (const event of events) Msg.on(event, collect);
     Object.defineProperty(globalThis, key, { value: observer, configurable: true });
+    // One initial snapshot closes the gap before the listener was installed.
+    // Further reads only drain events; they never rescan message models.
+    for (const message of Msg.getModelsArray()) collect(message);
     return observer;
 }

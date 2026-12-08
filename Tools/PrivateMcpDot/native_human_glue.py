@@ -1,0 +1,402 @@
+"""Bind the existing review lease to the existing human/native channels.
+
+No listener, authentication mechanism, approval callback, or polling source.
+All client keys and destinations are supplied by the authenticated frontend.
+"""
+
+import copy
+import hashlib
+import io
+import json
+import re
+import secrets
+import threading
+import time
+
+from http.cookies import CookieError
+from http.cookies import SimpleCookie
+from typing import TYPE_CHECKING
+from typing import Callable
+from typing import Optional
+from typing import TypedDict
+from urllib.parse import urlsplit
+
+from PIL import Image
+
+if TYPE_CHECKING:
+    from human_approval_relay import ApprovalRelay
+
+
+class ReviewEntry(TypedDict):
+    reference: str
+    item: dict
+    browser: object
+    container: str
+    tab: int
+    url: str
+    name: str
+    args: dict
+    kind: str
+    scope: str
+    intent: str
+    client: str
+    operation: str
+    topic: str
+    destination: Optional[dict]
+    current_browser: Callable[[], bool]
+    relay: Optional["ApprovalRelay"]
+    cookie_hash: Optional[bytes]
+    dispatched: bool
+
+
+SENSITIVE = {
+    "upload_file": ("upload_file", "page"),
+    "call_page_tool": ("call_page_tool", "page"),
+    "install_unpacked_extension": ("install_extension", "browser"),
+    "set_extension_enabled": ("enable_extension", "browser"),
+}
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def human_cookie(handler):
+    values = handler.headers.get_all("Cookie", [])
+    if len(values) != 1 or len(values[0]) > 8192:
+        return None
+    pieces = [part.strip() for part in values[0].split(";") if part.strip().startswith("__Host-ladybird-human=")]
+    if len(pieces) != 1:
+        return None
+    try:
+        cookie = SimpleCookie(pieces[0]).get("__Host-ladybird-human")
+    except CookieError:
+        return None
+    return cookie.value if cookie and re.fullmatch(r"[A-Za-z0-9_-]{43}", cookie.value) else None
+
+
+class DeferredApprovalSurface:
+    """Same framebuffer object before/after claim; cache-only capture."""
+
+    requires_full_frame = True
+
+    def __init__(self, origin):
+        self.origin = origin
+        self.lock = threading.RLock()
+        self.relay = None
+        buffer = io.BytesIO()
+        Image.new("RGB", (800, 600), (28, 31, 40)).save(buffer, "PNG")
+        self.neutral = buffer.getvalue()
+
+    def capture(self):
+        with self.lock:
+            relay = self.relay
+        return relay.surface.capture() if relay else (self.neutral, None)
+
+    def click(self, point, size, frame_scope, count=1):
+        with self.lock:
+            relay = self.relay
+        return bool(relay and relay.surface.click(point, size, frame_scope, count))
+
+    def key(self, *args):
+        return False
+
+    paste = wheel = drag = key
+
+
+class NativeHumanReviews:
+    def __init__(
+        self, view, relay_module, session_factory, transport_factory, publish, event_descriptor, *, clock=time.monotonic
+    ):
+        self.view = view
+        self.module = relay_module
+        self.session_factory = session_factory
+        self.transport_factory = transport_factory
+        self.publish = publish
+        self.event_descriptor = event_descriptor
+        self.clock = clock
+        self.lock = threading.RLock()
+        self.entries: dict[str, ReviewEntry] = {}
+
+    def open(self, browser, container, tab, approval, intent, client_key, current_browser) -> dict:
+        if not isinstance(client_key, str) or not re.fullmatch(r"[a-f0-9]{64}", client_key):
+            raise ValueError("Authenticated connector instance required")
+        if not isinstance(approval, dict) or set(approval) - {"name", "arguments", "kind"}:
+            raise ValueError("Expected next native tool as data")
+        name, args = approval.get("name"), approval.get("arguments")
+        if name not in SENSITIVE or not isinstance(args, dict) or len(canonical(args).encode()) > 8192:
+            raise ValueError("Unsupported native approval operation")
+        kind, scope = SENSITIVE[name]
+        requested_kind = approval.get("kind", kind)
+        if requested_kind != kind and not (name == "call_page_tool" and requested_kind == "egress_call_page_tool"):
+            raise ValueError("Native approval kind differs")
+        if scope == "page" and args.get("tab_id") != tab:
+            raise ValueError("Native operation must target this exact tab")
+        if name == "set_extension_enabled" and args.get("enabled") is not True:
+            raise ValueError("Disabling an extension does not use this approval")
+        if not isinstance(intent, str) or len(intent) > 500:
+            raise ValueError("Describe the intended operation")
+        if (
+            not isinstance(container, str)
+            or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", container)
+            or type(tab) is not int
+            or tab < 0
+        ):
+            raise ValueError("Exact native profile and tab required")
+        selected = self._tab(browser, container, tab, current_browser)
+        address = urlsplit(selected["url"])
+        if address.scheme not in ("http", "https") or not address.hostname:
+            raise ValueError("A web document is required")
+        if scope == "browser" and not selected.get("is_active"):
+            raise ValueError("Browser-wide approval must use the active tab")
+        descriptor = copy.deepcopy(self.event_descriptor())
+        if (
+            not isinstance(descriptor, dict)
+            or not isinstance(descriptor.get("arguments"), dict)
+            or not isinstance(descriptor["arguments"].get("topic"), str)
+        ):
+            raise ValueError("Installation event descriptor unavailable")
+        operation = secrets.token_urlsafe(32)
+        reference = "native-handoff-" + operation
+        surface = DeferredApprovalSurface(address.scheme + "://" + address.netloc)
+        with self.view.issue_lock:
+            item = self.view.issue(reference, tab, surface)
+            entry = ReviewEntry(
+                reference=reference,
+                item=item,
+                browser=browser,
+                container=container,
+                tab=tab,
+                url=selected["url"],
+                name=name,
+                args=copy.deepcopy(args),
+                kind=requested_kind,
+                scope=scope,
+                intent=intent,
+                client=client_key,
+                operation=operation,
+                topic=descriptor["arguments"]["topic"],
+                destination=None,
+                current_browser=current_browser,
+                relay=None,
+                cookie_hash=None,
+                dispatched=False,
+            )
+            item["native_approval"] = entry
+            item["native_claim"] = lambda handler: self.claim(entry, handler)
+            item["native_authorized"] = lambda handler: self.authorized(entry, handler)
+            with self.lock:
+                self.entries[operation] = entry
+
+            def expired():
+                if not item["closed"].wait(max(0, item["expires"] - self.clock())):
+                    self.view.end(item, "expired")
+
+            def closed():
+                item["closed"].wait()
+                with self.lock:
+                    self.entries.pop(operation, None)
+                relay = entry["relay"]
+                if relay is not None:
+                    relay.close()
+
+            threading.Thread(target=expired, daemon=True).start()
+            threading.Thread(target=closed, daemon=True).start()
+        descriptor["arguments"] = dict(descriptor["arguments"], containerId=container, operationId=operation)
+        return dict(
+            operationId=operation,
+            container_id=container,
+            tab_id=tab,
+            event=descriptor,
+            continuation="register_the_returned_event_then_wait_for_native_review_available",
+            tool=name,
+        )
+
+    def bind(self, operation, client_key, registration):
+        with self.lock:
+            entry = self.entries.get(operation)
+            if not entry or entry["client"] != client_key or entry["item"]["closed"].is_set():
+                raise ValueError("Native operation does not belong to this authenticated credential")
+            if (
+                not isinstance(registration, dict)
+                or not re.fullmatch(r"[a-f0-9]{64}", registration.get("id", ""))
+                or not re.fullmatch(r"[a-f0-9]{32}", registration.get("generation", ""))
+            ):
+                raise ValueError("Verified operation registration required")
+            # These values are stamped by the authenticated MCP server after
+            # validating the registered event arguments. Compare before changing
+            # destination or revoking, so a bad profile can be corrected safely.
+            if registration.get("containerId") != entry["container"] or registration.get("topic") != entry["topic"]:
+                raise ValueError("Operation profile/topic differs from verified callback scope")
+            previous = entry["destination"]
+            if previous and (
+                previous["id"] != registration["id"] or previous["generation"] != registration["generation"]
+            ):
+                raise ValueError("A different callback cannot take over or cancel a native operation")
+            if registration.get("active") is not True:
+                if previous:
+                    self.view.end(entry["item"], "revoked")
+                return {"bound": False}
+            if previous:
+                return {"bound": True}
+            entry["destination"] = copy.deepcopy(registration)
+            status = self.view.status(entry["reference"])
+            if not status or not status.get("review_url"):
+                raise ValueError("Native review link expired")
+            event = dict(
+                source="ladybird",
+                tipo="native_review_available",
+                operationId=operation,
+                containerId=entry["container"],
+                tab_id=entry["tab"],
+                page_url=entry["url"],
+                review_url=status["review_url"],
+                intent=entry["intent"],
+                recipient_subscription_id=registration["id"],
+                recipient_generation=registration["generation"],
+            )
+        if self.publish(event) is not True:
+            with self.lock:
+                entry["destination"] = None
+            raise ValueError("Native review link event was not accepted")
+        return {"bound": True}
+
+    @staticmethod
+    def _tab(browser, container, tab, current_browser):
+        if not current_browser():
+            raise ValueError("Browser generation changed")
+        selected = next(
+            (
+                row
+                for row in browser.call("list_tabs").get("tabs", [])
+                if row.get("id") == tab and row.get("container_id") == container
+            ),
+            None,
+        )
+        if (
+            not selected
+            or selected.get("agent_permission_mode") == "blocked"
+            or selected.get("mcp_access_mode") in ("none", "blocked")
+        ):
+            raise ValueError("Tab/profile is not available")
+        return selected
+
+    def claim(self, entry, handler):
+        cookie = human_cookie(handler)
+        if not cookie or not entry["destination"]:
+            return False
+        relay = None
+        guard = None
+        try:
+            session = self.session_factory(cookie)
+            guard = self.module.HumanSessionGuard.from_current(session.current)
+            guard.watch_events(session.open_events, session.close_events)
+            selected = self._tab(entry["browser"], entry["container"], entry["tab"], entry["current_browser"])
+            if selected["url"] != entry["url"] or (entry["scope"] == "browser" and not selected.get("is_active")):
+                raise ValueError("Review document changed before claim")
+            relay = self.module.ApprovalRelay(self.transport_factory(), guard.actor, human_authorized=guard)
+            relay.start()
+            relay.arm(
+                tab_id=entry["tab"],
+                container_id=entry["container"],
+                kind=entry["kind"],
+                operation_scope=entry["scope"],
+                page_url=entry["url"],
+            )
+            with self.lock:
+                if entry["item"]["closed"].is_set() or entry["relay"]:
+                    raise ValueError("Review already claimed or closed")
+                entry["relay"] = relay
+                entry["cookie_hash"] = hashlib.sha256(cookie.encode()).digest()
+                entry["item"]["expires"] = min(
+                    entry["item"]["expires"], self.clock() + max(0, (relay.expires - relay.clock_ms()) / 1000)
+                )
+                entry["item"]["framebuffer"].surface.relay = relay
+            self.view.ready(entry["item"])
+
+            # One existing lease/ReviewView. No attach_review()/second viewer.
+            def native_closed():
+                relay.closed.wait()
+                self.view.end(entry["item"], relay.terminal_reason or "closed")
+
+            threading.Thread(target=native_closed, daemon=True).start()
+            event = dict(
+                source="ladybird",
+                tipo="native_review_ready",
+                operationId=entry["operation"],
+                containerId=entry["container"],
+                tab_id=entry["tab"],
+                origin=relay.expected["origin"],
+                page_url=relay.expected["page_url"],
+                tool=entry["name"],
+                tool_args=copy.deepcopy(entry["args"]),
+                intent=entry["intent"],
+                recipient_subscription_id=entry["destination"]["id"],
+                recipient_generation=entry["destination"]["generation"],
+            )
+            if self.publish(event) is not True:
+                raise ValueError("Continuation event was not accepted")
+            return True
+        except (OSError, ValueError, self.module.ProtocolError):
+            if relay:
+                relay.close()
+            elif guard is not None:
+                guard.close()
+            self.view.end(entry["item"], "failed")
+            return False
+
+    def authorized(self, entry, handler):
+        cookie = human_cookie(handler)
+        relay = entry["relay"]
+        return bool(
+            cookie
+            and entry["cookie_hash"]
+            and secrets.compare_digest(hashlib.sha256(cookie.encode()).digest(), entry["cookie_hash"])
+            and relay
+            and not relay.closed.is_set()
+            and relay.human_authorized()
+        )
+
+    def take(self, client_key, method, params) -> dict:
+        if method != "tools/call" or params.get("name") not in SENSITIVE:
+            return {"state": "unrelated"}
+        with self.lock:
+            candidates = [
+                row
+                for row in self.entries.values()
+                if row["client"] == client_key and not row["item"]["closed"].is_set()
+            ]
+            if not candidates:
+                return {"state": "unrelated"}
+            if len(candidates) != 1:
+                raise ValueError("Ambiguous native review")
+            entry = candidates[0]
+            if entry["name"] != params.get("name") or canonical(entry["args"]) != canonical(
+                params.get("arguments", {})
+            ):
+                raise ValueError("Next operation differs from the human review")
+            if entry["dispatched"]:
+                raise ValueError("Native review already consumed; do not retry")
+            relay = entry["relay"]
+            if not relay:
+                raise ValueError("Wait for native_review_ready before invoking the native tool")
+            selected = self._tab(entry["browser"], entry["container"], entry["tab"], entry["current_browser"])
+            if selected["url"] != entry["url"] or (entry["scope"] == "browser" and not selected.get("is_active")):
+                raise ValueError("Review tab changed")
+            headers = relay.dispatch_headers()
+            entry["dispatched"] = True
+            return {"state": "ready", "headers": headers}
+
+    def complete(self, client_key, correlation):
+        with self.lock:
+            entries = [row for row in self.entries.values() if row["client"] == client_key and row["dispatched"]]
+            for entry in entries:
+                relay = entry["relay"]
+                if (
+                    relay
+                    and isinstance(correlation, str)
+                    and secrets.compare_digest(relay.dispatch_correlation, correlation)
+                ):
+                    relay.close()
+                    self.view.end(entry["item"], "tool-finished")
+        return {"closed": True}

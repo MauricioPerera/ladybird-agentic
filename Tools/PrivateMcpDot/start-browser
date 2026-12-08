@@ -10,10 +10,7 @@ app=${LADYBIRD_EXECUTABLE:?Set LADYBIRD_EXECUTABLE to the packaged Ladybird exec
 profile=/var/lib/ladybird-ui/profile
 install -d -m 0700 -- "$XDG_DOWNLOAD_DIR" "$HOME/Uploads"
 test -x "$app"
-for attempt in {1..40}; do
-    if xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then break; fi
-    sleep .25
-done
+# The display unit reports native X-server readiness before this unit starts.
 xdpyinfo -display "$DISPLAY" >/dev/null
 settings=$(/usr/bin/python3 -I -B - "$profile/config/Containers.json" <<'PY'
 import json
@@ -41,18 +38,26 @@ print(2 * len(ids))
 PY
 )
 mapfile -t mcp_settings <<< "$settings"
+human_approval_args=()
+if [[ -r ${CREDENTIALS_DIRECTORY:?}/human-approval-token ]]; then
+  human_approval_args=(--mcp-human-approval-token-file "$CREDENTIALS_DIRECTORY/human-approval-token")
+fi
 /usr/bin/dbus-run-session -- "$app" --profile-path "$profile" --mcp=7334 \
   --mcp-container-policies "${mcp_settings[1]}" \
   --mcp-permissions-file "${LADYBIRD_PERMISSIONS_FILE:?Set the operator-owned permissions file}" \
   --mcp-service-token-file "${CREDENTIALS_DIRECTORY:?}/ladybird-native-service" \
+  "${human_approval_args[@]}" \
   --mcp-max-tabs "${mcp_settings[2]}" --mcp-allow-eval-js \
-  --mcp-allow-skill-write --mcp-allow-extension-install --mcp-auto-approve \
+  --mcp-allow-skill-write --mcp-allow-extension-install \
   --mcp-upload-dir "$HOME/Uploads" 2>&1 |
 while IFS= read -r line; do
   if [[ $line =~ ^MCP\ server\ listening\ on\ http://127\.0\.0\.1:7334/mcp\ \(token:\ ([0-9a-f]{64})\)$ ]]; then
     tmp=$(mktemp "$XDG_RUNTIME_DIR/token.XXXXXX")
     printf '%s\n' "${BASH_REMATCH[1]}" >"$tmp"
     mv -f -- "$tmp" "$XDG_RUNTIME_DIR/token"
+    if [[ -n ${NOTIFY_SOCKET:-} ]]; then
+      /usr/bin/systemd-notify --ready
+    fi
     printf '%s\n' 'MCP de la interfaz gráfica disponible en loopback.'
   elif [[ $line != *'(token:'* ]]; then
     printf '%s\n' "$line"

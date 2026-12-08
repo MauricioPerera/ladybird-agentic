@@ -1,6 +1,9 @@
-function observeNewChats(Chat, Msg, own, floor) {
+function observeNewChats(Chat, Msg, own, floor, notify = () => {}) {
     const key = Symbol.for("ladybird.whatsapp.chat-events.observer.v1");
-    if (globalThis[key]?.active) return true;
+    if (globalThis[key]?.active) {
+        globalThis[key].setNotifier(notify);
+        return true;
+    }
     if (!Chat?.on || !Chat?.off || !Msg?.on || !Msg?.off || !own.size) return false;
 
     const serialize = id =>
@@ -19,6 +22,7 @@ function observeNewChats(Chat, Msg, own, floor) {
     const known = new Set();
     const seen = new Set();
     const records = [];
+    let directoryChanged = false;
 
     function remember(chat) {
         const id = serialize(chat?.id);
@@ -28,6 +32,8 @@ function observeNewChats(Chat, Msg, own, floor) {
 
     function onChatLoaded(chat) {
         if (Number(chat?.t) > 0 && Number(chat.t) < floor) remember(chat);
+        directoryChanged = true;
+        notify();
     }
 
     function publish(type, id, timestamp, title) {
@@ -37,6 +43,7 @@ function observeNewChats(Chat, Msg, own, floor) {
         if (seen.size > 256) seen.delete(seen.values().next().value);
         records.push({ type, id, timestamp, title: typeof title === "string" ? title.trim().slice(0, 140) : "" });
         if (records.length > 100) records.shift();
+        notify();
     }
 
     function onMessage(message) {
@@ -96,8 +103,16 @@ function observeNewChats(Chat, Msg, own, floor) {
     }
     const observer = Object.freeze({
         active: true,
+        setNotifier(callback) {
+            notify = callback;
+        },
         read() {
             return records.map(item => ({ ...item }));
+        },
+        takeDirectoryChanged() {
+            const changed = directoryChanged;
+            directoryChanged = false;
+            return changed;
         },
         stop() {
             Chat.off("add", onChatLoaded);

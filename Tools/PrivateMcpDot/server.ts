@@ -1,3 +1,4 @@
+import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { connectorInstructions } from "./connector-instructions.mjs";
 import { join } from "node:path";
 import { registerBrowserPermissions } from "./browser-permissions-router.ts";
@@ -16,6 +17,7 @@ import { createDemoAuth, demoAccount, demoScope } from "./dot-demo-auth.ts";
 import { registerMcpEvents } from "./mcp-events.ts";
 import { createEventDelivery, createEventDeliveryApp } from "./event-delivery.ts";
 import { registerLadybirdChatTools, requestDirectory } from "./dot-whatsapp-tools.ts";
+import { registerPublishedAttachmentAccess } from "./published-attachment-router.ts";
 
 export function createConnector(
     db: DatabaseSync,
@@ -33,6 +35,7 @@ export function createConnector(
     const { provider, consent, permissions } = createDemoAuth(db, resource, password, accountId);
     const owner = (auth: AuthInfo) => (auth.extra?.accountId === accountId ? accountId : undefined);
     pdfEvents?.registerPublic(app);
+    registerPublishedAttachmentAccess(app, accountId, directoryRequest, delivery);
 
     app.get("/healthz", (_req, res) => {
         res.json({ ok: true });
@@ -59,15 +62,55 @@ export function createConnector(
     );
 
     app.post("/mcp", express.json({ limit: "4mb" }), async (req, res) => {
-        const mcp = new McpServer({ name: "ladybird-private-mcp", version: "0.1.0" }, { instructions: connectorInstructions });
+        const mcp = new McpServer(
+            { name: "ladybird-private-mcp", version: "0.1.0" },
+            { instructions: connectorInstructions }
+        );
         registerNativeTools(mcp, owner, () => {
             if (permissions) registerBrowserPermissions(mcp, owner, permissions);
-            registerMcpEvents(mcp, db, owner, delivery, account => directoryRequest({ owner: account, action: "refresh_delivery" }), account => directoryRequest({ owner: account, action: "delivery_info" }));
-            registerLadybirdChatTools(mcp, owner, permissions, undefined, (account, topic) => {
-                const row = db.prepare("SELECT id FROM demo_subscriptions WHERE owner=? AND topic=? AND expires_at>? ORDER BY expires_at DESC LIMIT 1").get(account, topic, Date.now());
-                return typeof row?.id === "string" ? row.id : undefined;
-            }, account => directoryRequest({ owner: account, action: "refresh_delivery" }));
-            if (process.env.LADYBIRD_TAB_REVIEW === "1") registerTabReview(mcp, owner);
+            registerMcpEvents(
+                mcp,
+                db,
+                owner,
+                delivery,
+                async (account, scope, registration) => {
+                    if (scope?.operationId) {
+                        if (!registration) throw new Error("Verified operation callback required");
+                        const bound = await directoryRequest({
+                            owner: account,
+                            action: "native_review_bind",
+                            operationId: scope.operationId,
+                            client_key: registration.clientKey,
+                            // Bind only the exact server-validated operation scope.
+                            registration: { ...registration, containerId: scope.containerId, topic: scope.topic },
+                        });
+                        if (bound.bound !== registration.active)
+                            throw new Error("Native review callback was not bound");
+                        return;
+                    }
+                    const applied = await directoryRequest({ owner: account, action: "refresh_delivery", ...scope });
+                    if (applied.refreshed !== true)
+                        throw new Error("The event source did not acknowledge listener reconciliation");
+                },
+                account => directoryRequest({ owner: account, action: "delivery_info" }),
+                async (account, scope) => {
+                    if (!scope.chatId) return;
+                    const found = await directoryRequest({
+                        owner: account,
+                        action: "resolve_chat",
+                        containerId: scope.containerId,
+                        chatId: scope.chatId,
+                    });
+                    const selected = found.subscription as { id?: string; isSelf?: boolean } | undefined;
+                    if (selected?.id !== scope.chatId || (scope.self && !selected.isSelf))
+                        throw new McpError(
+                            ErrorCode.InvalidParams,
+                            "El filtro no corresponde a una conversación disponible de ese perfil o no es su chat propio."
+                        );
+                }
+            );
+            registerLadybirdChatTools(mcp, owner, permissions, directoryRequest);
+            if (process.env.LADYBIRD_TAB_REVIEW !== "0") registerTabReview(mcp, owner);
         });
         const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
         res.once("close", () => {
@@ -94,14 +137,16 @@ if (import.meta.main) {
     }
     const accountId = process.env.LADYBIRD_DOT_OWNER ?? demoAccount;
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(accountId)) {
-        throw new Error("Set LADYBIRD_DOT_OWNER to a local operator identifier (1–64 letters, digits, dots, dashes or underscores)");
+        throw new Error(
+            "Set LADYBIRD_DOT_OWNER to a local operator identifier (1–64 letters, digits, dots, dashes or underscores)"
+        );
     }
     const db = new DatabaseSync("/var/lib/codex-webhook/events.sqlite");
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL");
     const delivery = createEventDelivery(db);
     const runtime = process.env.RUNTIME_DIRECTORY;
     const profiles = whatsappProfiles();
-    const pdfEvents = runtime && [...profiles.values()].some(since => since > 0)
+    const pdfEvents = runtime
         ? createPdfEvents(origin, join(runtime, "pdf-links"), password, delivery, profiles)
         : undefined;
     if (process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === "1") {

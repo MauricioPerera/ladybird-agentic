@@ -8,11 +8,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { deliverEvent, deliverSelfPdf } from "../dot-event-delivery.mjs";
+import { deliverEvent, deliverSelfPdf, getEventConnection } from "../dot-event-delivery.mjs";
 import { createSelfPdfForwarder } from "../dot-self-pdf-forwarder.mjs";
 import { createPdfEvents } from "../dot-pdf-event.ts";
 import { createEventDelivery, createEventDeliveryApp } from "../event-delivery.ts";
-import { eventName, initializeEventSubscriptions } from "../mcp-events.ts";
+import { eventCallback, postSigned, eventName, initializeEventSubscriptions } from "../mcp-events.ts";
 import { createConnector } from "../server.ts";
 
 const sha = value => createHash("sha256").update(value).digest();
@@ -48,7 +48,7 @@ test("PDF metadata is scoped to the active chat and a unique stable document", (
     );
 });
 
-test("upgrading assigns a stable grant to an existing subscription", () => {
+test("upgrading preserves the old grant and start while quarantining an unproven subscription", () => {
     const db = new DatabaseSync(":memory:");
     try {
         db.exec(`CREATE TABLE demo_subscriptions (
@@ -71,7 +71,13 @@ test("upgrading assigns a stable grant to an existing subscription", () => {
         const delivery = createEventDelivery(db);
         const grant = db.prepare("SELECT generation FROM demo_subscription_grants WHERE id = ?").get(id).generation;
         assert.match(grant, /^[a-f0-9]{32}$/);
-        assert.equal(delivery.isActive(id, "demo-user", "fixture", grant), true);
+        assert.equal(delivery.isActive(id, "demo-user", "fixture", grant), false);
+        const connection = delivery.connection("demo-user", "fixture");
+        assert.equal(connection.ready, false);
+        assert.equal(connection.status, "legacy_scope_unproven");
+        assert.equal(connection.legacyQuarantined, 1);
+        assert.deepEqual(connection.scopes, []);
+        assert.equal(db.prepare("SELECT count(*) n FROM demo_subscriptions").get().n, 1);
         initializeEventSubscriptions(db);
         assert.equal(
             db.prepare("SELECT generation FROM demo_subscription_grants WHERE id = ?").get(id).generation,
@@ -102,8 +108,17 @@ test("a new self PDF is readable at the configured origin in its first and only 
     const origin = new URL("https://ana-pdf.example.test");
     const owner = "operator-ana";
     const topic = "ana-whatsapp";
-    const target = "https://connectors.api.openai.com/test-self-pdf";
-    const subscriptionId = sha(JSON.stringify([owner, target, eventName, topic])).toString("hex");
+    const target = "https://events.customer.example/test-self-pdf";
+    const chatIds = { personal: "chat_" + "1".repeat(36), work: "chat_" + "2".repeat(36) };
+    const subscriptionIds = Object.fromEntries(
+        Object.entries(chatIds).map(([containerId, chatId]) => [
+            containerId,
+            sha(
+                JSON.stringify([owner, "fixture-client", target, eventName, { topic, containerId, chatId, self: true }])
+            ).toString("hex"),
+        ])
+    );
+    const subscriptionId = subscriptionIds.personal;
     const generation = randomBytes(16).toString("hex");
     const key = randomBytes(32).toString("base64url");
     const pdf = Buffer.from("%PDF-1.4\n% Synthetic fixture\n");
@@ -121,7 +136,7 @@ test("a new self PDF is readable at the configured origin in its first and only 
         assert.equal(event.data.topic, topic);
         assert.equal(attachment.nombre, "nuevo.pdf");
         assert.equal(attachment.tipo, "whatsapp_attachment");
-        assert.equal(attachment.chat_id, null);
+        assert.equal(attachment.chat_id, chatIds[attachment.containerId]);
         const response = await fetch(local + link.pathname);
         assert.equal(response.status, 200);
         assert.match(response.headers.get("cache-control"), /no-store/);
@@ -189,7 +204,13 @@ test("a new self PDF is readable at the configured origin in its first and only 
         ...browser,
         window: { require: name => (name === "WAWebCollections" ? { Msg: workMsg } : browser.window.require(name)) },
     };
-    const config = { owner, topic, selfPdfNotBefore: now - 50, subscription: { startedAt, generation } };
+    const config = {
+        owner,
+        topic,
+        selfChatId: chatIds.personal,
+        selfPdfNotBefore: now - 50,
+        subscription: { startedAt, generation },
+    };
     const options = {
         db: jobs,
         config,
@@ -214,15 +235,32 @@ test("a new self PDF is readable at the configured origin in its first and only 
         const insertSubscription = db.prepare("INSERT INTO demo_subscriptions VALUES (?, ?, ?, ?, ?, ?)");
         const insertGrant = db.prepare("INSERT INTO demo_subscription_grants VALUES (?, ?)");
         const provision = grant => {
-            insertSubscription.run(
-                subscriptionId,
-                owner,
-                topic,
-                target,
-                "whsec_" + randomBytes(32).toString("base64"),
-                Date.now() + 60_000
-            );
-            insertGrant.run(subscriptionId, grant);
+            for (const [containerId, chatId] of Object.entries(chatIds)) {
+                const id = subscriptionIds[containerId];
+                insertSubscription.run(
+                    id,
+                    owner,
+                    topic,
+                    target,
+                    "whsec_" + randomBytes(32).toString("base64"),
+                    Date.now() + 60_000
+                );
+                insertGrant.run(id, grant);
+                db.prepare("INSERT INTO demo_subscription_starts VALUES(?,?)").run(id, startedAt);
+                db.prepare("INSERT INTO mcp_subscription_scopes VALUES(?,?,?,?,?)").run(
+                    id,
+                    "fixture-client",
+                    containerId,
+                    chatId,
+                    1
+                );
+                db.prepare("INSERT INTO mcp_verified_event_registrations VALUES(?,?,?,?)").run(
+                    id,
+                    owner,
+                    topic,
+                    "fixture-client"
+                );
+            }
         };
         provision(generation);
         const wrongOwnerBody = {
@@ -253,6 +291,8 @@ test("a new self PDF is readable at the configured origin in its first and only 
         const workForwarder = createSelfPdfForwarder({
             ...options,
             containerId: "work",
+            subscriptionId: subscriptionIds.work,
+            config: { ...config, selfChatId: chatIds.work },
             tool: (_tool, { tab_id, script }) => {
                 assert.equal(tab_id, 88);
                 return runInNewContext("(async () => {" + script + "})()", workBrowser);
@@ -268,6 +308,8 @@ test("a new self PDF is readable at the configured origin in its first and only 
         assert.equal((await fetch(local + arrivals[0].path, { method: "HEAD" })).status, 200);
         delivery.revoke(subscriptionId, owner);
         assert.equal((await fetch(local + arrivals[0].path)).status, 404);
+        assert.equal((await fetch(local + arrivals[1].path)).status, 200);
+        delivery.revoke(subscriptionIds.work, owner);
         assert.equal((await fetch(local + arrivals[1].path)).status, 404);
         provision(randomBytes(16).toString("hex"));
         assert.equal((await fetch(local + arrivals[0].path)).status, 404);
@@ -292,8 +334,8 @@ test("the Unix broker stops delivery after the connector acknowledges unsubscrib
     const origin = new URL("https://ladybird.example.test");
     const owner = "demo-user";
     const topic = "synthetic";
-    const target = "https://connectors.api.openai.com/test-fixture";
-    const id = sha(JSON.stringify([owner, target, eventName, topic])).toString("hex");
+    const target = "https://events.customer.example/test-fixture";
+    const id = sha(JSON.stringify([owner, "fixture-client", target, eventName, { topic }])).toString("hex");
     const token = randomBytes(32).toString("base64url");
     const event = (letter, text) => ({
         eventId: "wa_" + letter.repeat(64),
@@ -348,6 +390,7 @@ test("the Unix broker stops delivery after the connector acknowledges unsubscrib
         const connector = await listen(
             createServer(
                 createConnector(db, origin, token, delivery, owner, undefined, async () => ({
+                    refreshed: true,
                     event: { arguments: { topic } },
                 }))
             ),
@@ -396,18 +439,29 @@ test("the Unix broker stops delivery after the connector acknowledges unsubscrib
         assert.equal(verifications, 0);
         assert.equal((await subscribe()).result.id, id);
         const oldGrant = { id, generation: generation.get(id).generation };
+        const channel = await getEventConnection(owner, topic, socket);
+        assert.match(channel.id, /^[a-f0-9]{64}$/);
+        assert.notEqual(channel.id, id);
+        assert.match(channel.generation, /^[a-f0-9]{32}$/);
+        assert.equal(
+            Object.keys(channel).sort().join(","),
+            "expires,generation,id,legacyBroad,legacyCutoffAt,legacyQuarantined,legacyRetainUntil,migration,nextChange,ready,scopes,startedAt,status"
+        );
+        assert.equal(await getEventConnection("another-account", topic, socket), null);
+        assert.equal(await getEventConnection(owner, "another-topic", socket), null);
         assert.equal((await subscribe()).result.id, id);
         assert.equal(generation.get(id).generation, oldGrant.generation);
-        assert.equal((await subscribe("https://example.test/webhook")).error.code, -32602);
+        assert.equal((await subscribe("http://example.test/webhook")).error.code, -32602);
         assert.equal(verifications, 2);
         const replacement = await subscribe(target + "-second");
         assert.match(replacement.result.id, /^[a-f0-9]{64}$/);
         assert.notEqual(replacement.result.id, id);
-        assert.equal(await deliverEvent(owner, oldGrant, event("c", "old Dot after replacement"), socket), 410);
-        assert.equal(db.prepare("SELECT count(*) AS n FROM demo_subscriptions").get().n, 1);
-        // Repeat the same handover with a third, newly-created Dot.
+        assert.equal(delivery.isActive(id, owner, topic, oldGrant.generation), true);
+        assert.equal(db.prepare("SELECT count(*) AS n FROM demo_subscriptions").get().n, 2);
         assert.ok((await subscribe(target + "-third")).result.id);
-        assert.equal(db.prepare("SELECT count(*) AS n FROM demo_subscriptions").get().n, 1);
+        assert.equal(db.prepare("SELECT count(*) AS n FROM demo_subscriptions").get().n, 3);
+        await mcp("events/unsubscribe", target + "-second");
+        await mcp("events/unsubscribe", target + "-third");
         assert.equal((await subscribe()).result.id, id);
         oldGrant.generation = generation.get(id).generation;
 
@@ -452,4 +506,21 @@ test("the Unix broker stops delivery after the connector acknowledges unsubscrib
         db.close();
         rmdirSync(work);
     }
+});
+
+test("callbacks support a generic MCP client while rejecting insecure URLs and private-network delivery", async () => {
+    assert.ok(eventCallback("https://events.customer.example/callback"));
+    assert.ok(eventCallback("https://connectors.api.openai.com/callback"));
+    for (const value of [
+        "http://events.customer.example/callback",
+        "https://user:password@events.customer.example/callback",
+        "https://events.customer.example/callback#secret",
+        "not a URL",
+    ])
+        assert.equal(eventCallback(value), null);
+    const secret = "whsec_" + randomBytes(32).toString("base64");
+    await assert.rejects(
+        postSigned(new URL("https://127.0.0.1/private"), { id: "fixture", secret }, "event-fixture", "{}"),
+        /IP pública/
+    );
 });

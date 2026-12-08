@@ -11,10 +11,12 @@ Group=ladybird-ui
 UMask=0077
 Environment=LADYBIRD_PERMISSIONS_FILE=/var/lib/ladybird-permissions/permissions.json
 LoadCredential=ladybird-native-service:/etc/ladybird-private-ui/native-service-token
+LoadCredential=attachment-link-key:/etc/ladybird-private-ui/attachment-link-key
 StateDirectory=ladybird-dot-forwarder
 StateDirectoryMode=0700
 RuntimeDirectory=ladybird-dot-forwarder
 RuntimeDirectoryMode=0700
+ReadWritePaths=/run/ladybird-auto-attachments
 Sockets=ladybird-whatsapp-tools.socket
 EnvironmentFile=-/etc/ladybird-private-ui/instance.env
 ExecStartPre=+/usr/bin/python3 -I -B /usr/local/libexec/ladybird-private-ui/prepare-dot-subscription.py

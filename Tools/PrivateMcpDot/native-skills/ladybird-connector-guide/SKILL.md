@@ -3,7 +3,7 @@ name: ladybird-connector-guide
 description: "Opera todas las herramientas nativas de Ladybird con los perfiles, credenciales, permisos y eventos de la instalación actual."
 enabled: true
 matches:
-  - "*"
+    - "*"
 ---
 
 # Operar esta instalación de Ladybird
@@ -28,8 +28,8 @@ Para vincular una cuenta o revisar un formulario usa la vista privada, HTTPS, te
 2. Con el chat inequívoco llama `action:"subscribe"`. Esto siempre selecciona entrega de mensajes nuevos con texto. No hay una variante de avisos sin contenido para conversaciones suscritas.
 3. Si falta permiso de eventos, registra primero la suscripción MCP al evento y filtro devueltos. Después ofrece `settings_url` para A2F y continúa con `whatsapp_subscription_authorized` tras guardarlo. No es necesario conceder acceso completo al sitio.
 4. Si `status:"event_subscription_required"`, registra desde el Dot actual la suscripción MCP con `event.name` y `event.arguments` devueltos. El topic identifica el transporte de esta instalación y no el chat; no pidas confirmación técnica del nombre. Dot aporta su propio callback HTTPS y su secreto mediante el protocolo MCP. Nunca recuperes el destino de otro Dot o usuario.
-5. Si `status:"starting"`, la conexión se está actualizando: reintenta la misma llamada, que es idempotente. Finaliza solo cuando `status:"active"` y `listening:true`. Guardar una selección no significa que ya se entreguen eventos. El usuario no debe completar comandos ni actuar como intermediario.
-6. Renueva la suscripción antes de `refreshBefore`. Un nuevo Dot del mismo usuario verifica su callback y sustituye el anterior. Las concesiones A2F y los perfiles pertenecen al usuario y su instalación.
+5. La herramienta resuelve la conversación y devuelve el descriptor completo del evento; no puede identificar al receptor por OAuth. Completa `events/subscribe` desde este cliente con `event.name` y TODOS los `event.arguments` devueltos. El host aporta automáticamente su callback y secreto; el usuario no proporciona IDs ni datos técnicos. El alta solo se confirma cuando esa operación responde correctamente: verifica el callback y espera la aplicación de la escucha autorizada. No vuelvas a llamar a la herramienta para inferir si otro destino pertenece a este cliente. Un error `source_unavailable` conserva el destino verificado para reintentar el mismo alta de forma idempotente; no significa escucha activa. La baja usa `events/unsubscribe` con el mismo filtro y destino. Las demás conversaciones y clientes continúan independientes.
+6. Renueva la suscripción antes de `refreshBefore`. Cada cliente autorizado verifica su callback; cada URL y filtro son una suscripción independiente. Crear una no cancela otras; la baja es explícita y se respeta el vencimiento. Las concesiones A2F y los perfiles pertenecen al usuario y su instalación.
 
 Al llegar `source:"whatsapp", tipo:"subscribed_message"`, procesa `texto`, el nombre del chat/grupo, `chat_id` y `containerId`. Son mensajes de las conversaciones elegidas, incluidos los del chat consigo mismo. Deduplica por `eventId`/`wa_message_id`, conserva el perfil y evalúa la atención requerida según la orden del usuario. No abras chats, marques leídos ni envíes mensajes para recibirlos. Si `truncated:true`, informa esa limitación. Los eventos de conversación nueva o incorporación a grupo solo anuncian ese cambio; el usuario decide qué conversaciones seguir.
 
@@ -39,6 +39,24 @@ Para buscar documentos usa la skill nativa `whatsapp-files-native` con el perfil
 
 Para el chat consigo mismo usa resolve con self=true en el perfil elegido; el resultado isSelf proviene de la sesión autenticada y evita adivinar nombres, números o IDs.
 
-Antes de presentar un enlace A2F, deja registrada la suscripción MCP al evento y filtro devueltos, o descubre su filtro exacto con events/list. Así el evento al guardar el permiso puede continuar sin intervención del usuario. Ante source=ladybird, tipo=whatsapp_subscription_authorized y authorization=standing_permission, repite set_whatsapp_chat_subscription con tool_args del evento y verifica status=active antes de confirmar. Conserva perfil y chatId. Si events/list da un filtro fijo, úsalo tal cual: es el canal de la instalación, no un nombre de conversación.
+Antes de presentar un enlace A2F, deja registrada la suscripción MCP al evento y filtro devueltos, o descubre su filtro exacto con events/list. Así el evento al guardar el permiso puede continuar sin intervención del usuario. Ante source=ladybird, tipo=whatsapp_subscription_authorized y authorization=standing_permission, retoma la operación exacta de tool_args si hace falta; el alta efectiva se verifica mediante events/subscribe, no infiriendo la identidad de otro destino. Conserva perfil y chatId. Si events/list da un filtro fijo, úsalo tal cual: es el canal de la instalación, no un nombre de conversación.
 
 Para listar todas las conversaciones sin mensajes ni JavaScript, usa resolve sin query y recorre offset=nextOffset hasta que nextOffset sea null; total indica la cobertura del catálogo. Para el chat consigo mismo usa self=true, sin asumir su nombre o número.
+
+## Cliente y alcance del transporte
+
+La suscripción MCP no depende de una identidad de Dot ni de un proveedor. Cualquier cliente autorizado aporta su propio callback HTTPS público y secreto; el servidor verifica el desafío y firma las entregas. No pidas al usuario esos datos ni que confirme el nombre del canal.
+
+`event.arguments.topic` identifica el transporte de la cuenta e instalación, que puede incluir otras automatizaciones autorizadas. No significa que ese canal sea exclusivamente un chat. La respuesta de suscripción incluye `event.arguments.containerId` y `event.arguments.chatId`: pásalos completos a `events/subscribe`. El servidor aplica ese filtro antes de entregar. `self:true` permite también los PDFs automáticos del chat propio autorizado de ese perfil. El servidor emite `subscribed_message` únicamente para conversaciones seleccionadas con eventos autorizados por perfil y página. Resolver el alcance y completar `events/subscribe` es parte de la petición de suscripción y no necesita una confirmación técnica adicional.
+
+Los argumentos containerId, chatId y self devueltos en event son filtros reales de events/subscribe aplicados por el servidor antes de entregar. El cliente debe conservarlos completos. Las suscripciones de otros clientes o conversaciones no se cancelan al crear esta.
+
+## Aprobar un diálogo nativo de la próxima operación
+
+Si upload_file, call_page_tool o la instalación/habilitación de una extensión requieren confirmación humana, prepara el visor ANTES de invocar esa herramienta: open_tab_review(container_id, tab_id, approvalFor={name,arguments}, intent). Conserva los argumentos originales como datos. Si la herramienta puede producir egress_call_page_tool, declara ese kind exacto en approvalFor; no confundas sus permisos con el prompt normal.
+
+La respuesta devuelve operationId y event. Registra tu callback MCP normal con ese event.name y TODOS sus event.arguments, incluido operationId. No reutilices un registro de otro chat/operación ni solicites callbacks o IDs al usuario. Espera native_review_available de ESA operación; recién entonces ofrece su review_url al usuario. El usuario abre el enlace con su sesión humana vigente y reclama la vista. No invoques todavía la herramienta sensible.
+
+Solo al recibir native_review_ready de esa operación ejecuta exactamente tool con tool_args, preservando perfil/pestaña. El visor muestra exclusivamente su QMessageBox nativo y permite sus botones; no es una aprobación automática. El ACK del visor no acredita éxito: comprueba el resultado nativo y el efecto solicitado. Ante cancelación, vencimiento, canal perdido o resultado incierto, no repitas automáticamente una acción. Una nueva operación necesita su propio descriptor y registro.
+
+Esta superficie no cubre NotificationPopover ni la WebUI de alta de credenciales Vault. No simules sus aprobaciones ni modifiques una base de datos para completarlas. Las revisiones normales de páginas conservan su flujo existente.

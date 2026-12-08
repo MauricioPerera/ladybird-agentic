@@ -1,3 +1,4 @@
+import { notifyNativePolicyCommitted } from "./native-review-dispatch.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createBrowserPermissions } from "./browser-permissions.mjs";
@@ -15,6 +16,8 @@ import {
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { authenticatorQr, authenticatorSetupKey, createTotpGate } from "./dot-totp-auth.mjs";
 import { documentApprovalRouter } from "./dot-document-approval.ts";
+import { requestDirectory } from "./dot-whatsapp-tools.ts";
+import { createHumanSessions } from "./human-session-auth.mjs";
 
 export const demoScope = "mcp:demo";
 export const demoAccount = "demo-user";
@@ -81,9 +84,14 @@ export function createDemoAuth(db: DatabaseSync, resource: URL, password: string
     const codes = new Map<string, Authorization>();
     const identityDb = process.env.LADYBIRD_IDENTITY_DB ? new DatabaseSync(process.env.LADYBIRD_IDENTITY_DB) : db;
     const authenticator = createTotpGate(identityDb, password, resource.origin, now);
-    const permissions = process.env.LADYBIRD_PERMISSIONS_FILE ? createBrowserPermissions(identityDb, {
-        path: process.env.LADYBIRD_PERMISSIONS_FILE, origin: resource.origin, owner: accountId,
-    }) : undefined;
+    const humanSessions = createHumanSessions(db, resource.origin, accountId, otp => authenticator.verify(otp));
+    const permissions = process.env.LADYBIRD_PERMISSIONS_FILE
+        ? createBrowserPermissions(identityDb, {
+              path: process.env.LADYBIRD_PERMISSIONS_FILE,
+              origin: resource.origin,
+              owner: accountId,
+          })
+        : undefined;
 
     function consentPage(res: Response, id: string, grant: Authorization, status = 200, notice = "") {
         const registered = authenticator.enrolled();
@@ -251,8 +259,27 @@ export function createDemoAuth(db: DatabaseSync, resource: URL, password: string
     };
 
     const consent = Router();
-    if (permissions) consent.use(browserPermissionsRouter(resource.origin, permissions, otp => authenticator.verify(otp)));
-    consent.use(documentApprovalRouter(resource.origin, otp => authenticator.verify(otp)));
+    consent.use(humanSessions.router);
+    if (permissions)
+        consent.use(
+            browserPermissionsRouter(
+                resource.origin,
+                permissions,
+                otp => authenticator.verify(otp),
+                () => notifyNativePolicyCommitted(requestDirectory, accountId)
+            )
+        );
+    consent.use(
+        documentApprovalRouter(
+            resource.origin,
+            otp => authenticator.verify(otp),
+            async () => {
+                const result = await requestDirectory({ owner: accountId, action: "source_changed" });
+                if (result.accepted !== true)
+                    throw new Error("The approved operation could not wake its event forwarder");
+            }
+        )
+    );
     consent.post("/demo/totp/setup", urlencoded({ extended: false, limit: "2kb" }), (req, res) => {
         res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
         const id = req.body?.id;
@@ -303,6 +330,7 @@ export function createDemoAuth(db: DatabaseSync, resource: URL, password: string
             return;
         }
         pending.delete(id);
+        humanSessions.issue(res);
         grant.setupSecret = undefined;
         pruneExpired(codes);
         const code = randomCredential();

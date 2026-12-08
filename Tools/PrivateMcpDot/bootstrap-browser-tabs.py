@@ -2,7 +2,6 @@
 
 import json
 import os
-import time
 import urllib.request
 
 from pathlib import Path
@@ -18,7 +17,6 @@ if not isinstance(tabs, list) or any(
 ):
     raise ValueError("Invalid LADYBIRD_BOOTSTRAP_TABS")
 if tabs:
-    until = time.monotonic() + 45
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
@@ -46,23 +44,18 @@ if tabs:
                 raise RuntimeError("Ladybird rejected configured initial tabs")
             return result["result"]
 
-    while True:
-        try:
-            headers["Authorization"] = "Bearer " + Path("/run/ladybird-private-mcp/token").read_text().strip()
-            rpc(
-                "initialize",
-                {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {"name": "configured-initial-tabs", "version": "1"},
-                },
-            )
-            rpc("notifications/initialized", {}, True)
-            break
-        except (OSError, ValueError, RuntimeError):
-            if time.monotonic() >= until:
-                raise
-            time.sleep(0.5)
+    # ExecStartPost runs after start-browser's native listener-ready event.
+    # An unavailable source is a startup failure, not a readiness scan loop.
+    headers["Authorization"] = "Bearer " + Path("/run/ladybird-private-mcp/token").read_text().strip()
+    rpc(
+        "initialize",
+        {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "configured-initial-tabs", "version": "1"},
+        },
+    )
+    rpc("notifications/initialized", {}, True)
     result = rpc("tools/call", {"name": "list_tabs", "arguments": {}})
     if result is None:
         raise RuntimeError("Ladybird returned no configured initial tabs")

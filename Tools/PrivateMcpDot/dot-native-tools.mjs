@@ -1,9 +1,10 @@
+import { authenticatedReviewClient, sensitiveNativeTools } from "./native-review-dispatch.mjs";
 import { createConnection } from "node:net";
 import { workflowSkills } from "./native-workflow-skills.mjs";
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
-export function requestNative(owner, method, params = {}) {
+export function requestNative(owner, method, params = {}, trustedClientKey) {
     return new Promise((resolve, reject) => {
         const socket = createConnection("/run/ladybird-whatsapp-tools.sock");
         let response = "";
@@ -12,7 +13,15 @@ export function requestNative(owner, method, params = {}) {
         socket.on("timeout", () => socket.destroy(new Error("Ladybird agotó el tiempo de espera.")));
         socket.on("error", reject);
         socket.on("connect", () =>
-            socket.write(JSON.stringify({ owner, action: "native_mcp", method, params }) + "\n")
+            socket.write(
+                JSON.stringify({
+                    owner,
+                    action: "native_mcp",
+                    method,
+                    params,
+                    ...(trustedClientKey && { clientKey: trustedClientKey }),
+                }) + "\n"
+            )
         );
         socket.on("data", chunk => {
             response += chunk;
@@ -77,6 +86,7 @@ export function registerNativeTools(mcp, accountFromAuth, registerExisting, requ
         "skills/list",
         "skills/get",
         "resources/list",
+        "resources/templates/list",
         "resources/read",
         "resources/directory/read",
     ]) {
@@ -129,7 +139,14 @@ export function registerNativeTools(mcp, accountFromAuth, registerExisting, requ
         const owner = authorized(ctx);
         const catalog = await catalogue(owner);
         if (catalog.tools.some(tool => tool.name === input.params.name)) {
-            return request(owner, "tools/call", input.params);
+            return request(
+                owner,
+                "tools/call",
+                input.params,
+                sensitiveNativeTools.has(input.params.name) && ctx.authInfo?.token && ctx.authInfo?.clientId
+                    ? authenticatedReviewClient(owner, ctx.authInfo)
+                    : undefined
+            );
         }
         if (workflowSkills.has(input.params.name)) {
             throw new McpError(

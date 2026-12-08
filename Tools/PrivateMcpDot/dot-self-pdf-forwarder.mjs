@@ -103,7 +103,7 @@ export function createSelfPdfForwarder({
     }
 
     return {
-        async run(tabId) {
+        async run(tabId, { acquire = true } = {}) {
             let effectiveSince = since;
             if (process.env.LADYBIRD_PERMISSIONS_FILE) {
                 const permission = effectivePermission(
@@ -111,12 +111,18 @@ export function createSelfPdfForwarder({
                     containerId,
                     "https://web.whatsapp.com/"
                 );
-                if (permission.mode === "blocked" || permission.events !== true) return;
+                if (
+                    permission.mode === "blocked" ||
+                    permission.events !== true ||
+                    (permission.mode !== "full" && permission.documents !== true)
+                )
+                    return;
                 effectiveSince = Math.max(since, permission.events_since ?? 0);
             }
-            const events = await evaluate(
-                tabId,
-                `
+            const events = acquire
+                ? await evaluate(
+                      tabId,
+                      `
                 if (location.origin !== "https://web.whatsapp.com") return null;
                 const { Msg } = window.require("WAWebCollections");
                 const me = window.require("WAWebUserPrefsMeUser");
@@ -124,10 +130,11 @@ export function createSelfPdfForwarder({
                     (id?._serialized ?? (typeof id?.$1 === "string" ? id.$1 : null));
                 const own = new Set([me.getMaybeMePnUser?.(), me.getMaybeMeLidUser?.(), me.getMaybeMeUser?.()]
                     .map(serialize).filter(Boolean));
-                const observer = (${source})(Msg, own, ${since});
+                const observer = (${source})(Msg, own, ${since}, () => console.debug('ladybird-page-event-ready'));
                 return {ladybirdToDot:true, message:observer?.read() ?? []};
             `
-            );
+                  )
+                : [];
             if (!Array.isArray(events)) return;
             const now = Date.now();
             const acknowledged = [];
@@ -173,6 +180,7 @@ export function createSelfPdfForwarder({
                     code = await sendPdf(pdf, {
                         id: row.id,
                         containerId,
+                        ...(config.selfChatId ? { chatId: config.selfChatId } : {}),
                         owner: config.owner,
                         subscriptionId,
                         generation,
@@ -186,12 +194,34 @@ export function createSelfPdfForwarder({
             }
             if ((code >= 200 && code < 300) || code === 413 || code === 422) {
                 finish.run(row.id);
-                if (code < 300) status("Dot aceptó el PDF automático por HTTPS.");
+                if (code < 300)
+                    status("El broker procesó el evento PDF automático; esto no confirma un turno del cliente.");
                 return;
             }
             const delays = [5_000, 15_000, 60_000, 180_000];
             retry.run(now + delays[Math.min(row.attempts, delays.length - 1)], row.id);
             if ([401, 403, 404, 410].includes(code)) return "refresh";
+        },
+        nextDue() {
+            if (process.env.LADYBIRD_PERMISSIONS_FILE) {
+                const permission = effectivePermission(
+                    readPermissions(process.env.LADYBIRD_PERMISSIONS_FILE),
+                    containerId,
+                    "https://web.whatsapp.com/"
+                );
+                if (
+                    permission.mode === "blocked" ||
+                    permission.events !== true ||
+                    (permission.mode !== "full" && permission.documents !== true)
+                )
+                    return undefined;
+            }
+            return db
+                .prepare(
+                    `SELECT MIN(due) AS due FROM self_pdf_jobs
+                WHERE subscription = ? AND generation = ? AND profile = ? AND payload IS NOT NULL`
+                )
+                .get(subscriptionId, generation, containerId)?.due;
         },
     };
 }

@@ -2,11 +2,15 @@
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import time
 
 from contextlib import closing
 from pathlib import Path
+
+if sys.platform == "win32":
+    raise SystemExit("This systemd runtime preparation requires a Unix host")
 
 selector = json.loads(Path("/etc/ladybird-private-ui/dot-forwarder.json").read_text())
 account = os.environ.get("LADYBIRD_DOT_OWNER", "demo-user")
@@ -23,10 +27,18 @@ if database_path.is_file():
             row["name"]
             for row in database.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN "
-                "('demo_subscriptions', 'demo_subscription_starts', 'demo_subscription_grants')"
+                "('demo_subscriptions', 'demo_subscription_starts', 'demo_subscription_grants', 'mcp_event_channels')"
             )
         }
-        if len(tables) == 3:
+        if "mcp_event_channels" in tables:
+            rows = database.execute(
+                "SELECT channel.id, channel.generation, channel.started_at AS startedAt, MAX(sub.expires_at) AS expires "
+                "FROM mcp_event_channels channel JOIN demo_subscriptions sub "
+                "ON sub.owner=channel.owner AND sub.topic=channel.topic "
+                "WHERE channel.owner=? AND channel.topic=? AND sub.expires_at>? GROUP BY channel.id",
+                (account, selector["topic"], now),
+            ).fetchall()
+        elif len(tables) == 3:
             rows = database.execute(
                 "SELECT sub.id, sub.expires_at AS expires, started.started_at AS startedAt, grant.generation "
                 "FROM demo_subscriptions AS sub "

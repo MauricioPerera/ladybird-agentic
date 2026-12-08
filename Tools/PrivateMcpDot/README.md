@@ -11,14 +11,14 @@ se conservan entre acciones.
 
 ## Permisos y flujos
 
-| Operación                | Comportamiento                                                                                                                                                                                                                                            |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Descubrir skills         | `list_skills` y `read_skill` comprueban el perfil y la URL real de la pestaña. Las capacidades de documentos dependen del permiso guardado para ese perfil y página.                                                                                                         |
-| Vincular Work            | `open_whatsapp_link_view` devuelve un enlace HTTPS de un solo canje, válido durante diez minutos, y un `link_request_id`. El usuario escanea el QR en la vista temporal. La vista cierra la captura al confirmarse la sesión.                             |
-| Confirmar la vinculación | Ladybird requiere una identidad autenticada y la lista de chats visible durante varios segundos. El registro persistente de confirmación alimenta el evento `whatsapp_linked`. La solicitud se puede correlacionar con el aviso mediante `linkRequestId`. |
-| Explorar WhatsApp por perfil        | `list_whatsapp_profiles` descubre los perfiles habilitados en Dot. Las skills `whatsapp-chats-native` y `whatsapp-files-native` consultan el perfil seleccionado con las herramientas nativas. `set_whatsapp_chat_subscription` entrega mensajes nuevos con texto de conversaciones seleccionadas. Abrir un chat para buscar archivos puede marcarlo como leído.        |
-| Leer un PDF bajo pedido  | `read_whatsapp_shared_pdf` comprueba el permiso de documentos del perfil y página, incluso al llamar directo. Si falta, solicita el formulario A2F; una concesión continua evita códigos por cada PDF.                                               |
-| Extraer el texto         | El PDF pasa por un socket Unix a Poppler dentro de un invitado de Unkernel aislado. La lectura acepta 8 MiB, procesa hasta 50 páginas y devuelve texto y estado de truncamiento. Un escaneo requiere lectura visual; la ausencia de texto extraíble no significa que el documento esté vacío.                    |
+| Operación                    | Comportamiento                                                                                                                                                                                                                                                                                                                                                   |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Descubrir skills             | `list_skills` y `read_skill` comprueban el perfil y la URL real de la pestaña. Las capacidades de documentos dependen del permiso guardado para ese perfil y página.                                                                                                                                                                                             |
+| Vincular Work                | `open_whatsapp_link_view` devuelve un enlace HTTPS de un solo canje, válido durante diez minutos, y un `link_request_id`. El usuario escanea el QR en la vista temporal. La vista cierra la captura al confirmarse la sesión.                                                                                                                                    |
+| Confirmar la vinculación     | Ladybird requiere una identidad autenticada y la lista de chats visible durante varios segundos. El registro persistente de confirmación alimenta el evento `whatsapp_linked`. La solicitud se puede correlacionar con el aviso mediante `linkRequestId`.                                                                                                        |
+| Explorar WhatsApp por perfil | `list_whatsapp_profiles` descubre los perfiles habilitados en Dot. Las skills `whatsapp-chats-native` y `whatsapp-files-native` consultan el perfil seleccionado con las herramientas nativas. `set_whatsapp_chat_subscription` entrega mensajes nuevos con texto de conversaciones seleccionadas. Abrir un chat para buscar archivos puede marcarlo como leído. |
+| Leer un PDF bajo pedido      | `read_whatsapp_shared_pdf` comprueba el permiso de documentos del perfil y página, incluso al llamar directo. Si falta, solicita el formulario A2F; una concesión continua evita códigos por cada PDF.                                                                                                                                                           |
+| Extraer el texto             | El PDF pasa por un socket Unix a Poppler dentro de un invitado de Unkernel aislado. La lectura acepta 8 MiB, procesa hasta 50 páginas y devuelve texto y estado de truncamiento. Un escaneo requiere lectura visual; la ausencia de texto extraíble no significa que el documento esté vacío.                                                                    |
 
 El MCP nativo y el gateway escuchan en loopback. El gateway verifica la pertenencia de cada pestaña al perfil y la sesión exacta del chat antes de usar Documentos. El permiso continuo de documentos se vincula al perfil y origen/ruta. El gateway exige metadatos que identifiquen un único PDF y comprueba el SHA-256 descargado antes de extraer el texto. Las aprobaciones antiguas por archivo siguen disponibles como compatibilidad: vinculan también chat y mensaje, vencen a los cinco minutos y se consumen una vez. Esas solicitudes pendientes no sobreviven al reinicio del gateway; los permisos continuos guardados sí se conservan.
 
@@ -36,9 +36,13 @@ Usa `list_containers`, `list_tabs` y `open_tab` con sus argumentos nativos, incl
 
 Los nueve procedimientos de lectura, búsqueda, métricas, clasificación, composición y publicación se instalan desde `native-skills/` en el almacén nativo `<profile>/data/skills/`. Cada procedimiento tiene su propio `SKILL.md` y se descubre con `list_skills` o `read_skill`. El conector retira los nueve nombres especializados de su catálogo y una llamada antigua devuelve el nombre de la skill correspondiente.
 
-Las skills usan el perfil elegido y las herramientas nativas. Las de LinkedIn indican Personal y consultan el permiso de publicación existente. En aprobación preparan el editor y entregan `open_tab_review` para que el usuario actúe en la misma pestaña. La publicación automática requiere el permiso completo y una petición explícita de publicar. `open_tab_review` reutiliza el servicio de revisión interactiva de la instalación y verifica el perfil, la pestaña y el modo de acceso.
+Las skills usan el perfil elegido y las herramientas nativas, sin presuponer cuentas ni publicaciones. Las de LinkedIn consultan el permiso de publicación vigente. En aprobación preparan el editor y entregan `open_tab_review` para que el usuario actúe en la misma pestaña cuando su adaptador de revisión está instalado. La publicación automática requiere el permiso completo y una petición explícita de publicar. `open_tab_review` reutiliza el servicio de revisión interactiva de la instalación y verifica el perfil, la pestaña y el modo de acceso.
 
-La instalación del visor requiere que el gateway ya tenga `live_form_view`, `linkedin_tab_surface` y su ruta privada de revisión. El módulo `tab_review_bridge.py` se conecta a esa infraestructura. La referencia publica la herramienta cuando `LADYBIRD_TAB_REVIEW=1`. La instalación inicial del navegador indexa las skills al arrancar. En una actualización, respalda el perfil, instala las nueve carpetas con el propietario del navegador y reinicia Ladybird para recargar el índice. Conserva los archivos de sesión y restaura las pestañas por su perfil.
+La referencia empaqueta `live_form_view.py`, `tab_review_rfb.py`, `native_human_glue.py` y el relay de aprobación, reutilizando el visor de una sola pestaña y su servidor existentes. `open_tab_review` se anuncia por defecto; `LADYBIRD_TAB_REVIEW=0` lo deshabilita explícitamente. Para un QMessageBox nativo usa `approvalFor={name,arguments}` e `intent`, registra el `event` devuelto con su `operationId` y espera `native_review_available` antes de ofrecer su enlace. Tras el CLAIM con la sesión humana A2F vigente llega `native_review_ready`; solo entonces ejecuta sus `tool/tool_args` exactos. No se solicitan callbacks, IDs ni códigos al usuario, y un ACK del visor no equivale al éxito de la herramienta.
+
+El Gateway usa `/usr/local/libexec/ladybird-private-ui/viewer-venv/bin/python`, con las dependencias de `requirements-viewer.txt`; el host necesita `/usr/bin/websockify` y `/usr/share/novnc`. El instalador debe preparar ese entorno según la sección de instalación, sin pip global. El snippet `ladybird-tab-review.nginx.conf` integra las rutas del mismo visor. No hay un visor ni autenticador adicionales. Los avisos de estado del portal y del relay son SSE; RFB lee cache, sin consultar periódicamente pendientes o frames.
+
+Este bundle cubre los QMessageBox de upload, WebMCP y aprobación de instalación/habilitación de extensiones. Los popovers de permisos y la WebUI de alta de Vault son superficies diferentes. El modo normal sin `approvalFor` conserva la ruta/adaptadores de revisión de página preexistentes; una instalación nueva no debe anunciar que dispone de esos adaptadores si no están instalados. No se limita la navegación del navegador a un catálogo de sitios. La instalación inicial indexa las skills; las actualizaciones conservan los perfiles y sus sesiones y siguen el procedimiento de actualización documentado.
 
 Si la instancia utiliza lectores automáticos de páginas sensibles, configura las pestañas iniciales autorizadas antes de arrancarlos. La unidad del navegador ejecuta `bootstrap-browser-tabs.py` como `ExecStartPost` y lee opcionalmente `browser-tabs.env`. Por ejemplo, `LADYBIRD_BOOTSTRAP_TABS='[{"container_id":"personal","url":"https://www.linkedin.com/feed/"}]'` abre LinkedIn por el MCP nativo durante el arranque. El Egress Guard sigue aplicándose al resto de la sesión.
 
@@ -62,7 +66,7 @@ El gateway conserva originales y derivados por perfil en `/var/lib/ladybird-arch
 
 ## Despliegue de referencia
 
-Usa Linux con systemd, Python 3, Node.js 24.2 o posterior en `/usr/bin/node`, Nginx con TLS, Xvfb, xauth, xdpyinfo, dbus-run-session, OpenSSL y una compilación de Ladybird Agentic con MCP. Prepara el perfil Personal desde una sesión gráfica privada para enlazar WhatsApp. El enlace de Work se genera por el MCP después de iniciar los servicios.
+Usa Linux con systemd, Python 3.11 o posterior con venv, Node.js 24.2 o posterior en `/usr/bin/node`, Nginx con TLS, Xvfb, xauth, xdpyinfo, dbus-run-session, OpenSSL, el paquete del host `python3-websockify`, noVNC en `/usr/share/novnc` y una compilación de Ladybird Agentic compatible con todas las opciones de `start-browser`. Elige los perfiles persistentes de esta instalación y reutiliza sus sesiones; los nombres Personal y Work de los ejemplos no identifican a un usuario ni conceden permisos.
 
 ### 1. Archivos y cuentas de servicio
 
@@ -72,12 +76,16 @@ Desde la raíz de una copia del repo, instala los archivos de referencia y las d
 
 ```sh
 sudo bash Tools/PrivateMcpDot/install-reference \
-  --origin https://ladybird.example.com --owner mi-cuenta --topic whatsapp --auto-self-pdfs
+  --origin https://ladybird.example.com --owner mi-cuenta --topic whatsapp
 ```
+
+El instalador crea además el venv privado `viewer-venv` con el subconjunto de dependencias fijadas en `requirements-viewer.txt`, sin pip global. El modo `--stage` solo copia los archivos y no instala paquetes ni activa unidades. No reinstales el venv de una instancia en ejecución sobre procesos activos: prepara una versión revisable y conserva su rollback antes de cambiar las unidades.
 
 El instalador está pensado para instalaciones nuevas. Usa tu dominio y un identificador local estable para tu cuenta operadora en `--owner`. El identificador no es el número de WhatsApp ni una credencial de ChatGPT. El instalador escribe la configuración local y deja `/usr/local/libexec/ladybird-private-ui/DOT-TASK.md` con ese dominio y tema. Usa `--stage DIRECTORIO_VACÍO` junto con los mismos argumentos para inspeccionar los archivos sin instalar. También se puede ejecutar sin argumentos y configurar la instancia manualmente.
 
-`--auto-self-pdfs` autoriza el envío automático a tu Dot de los **PDFs nuevos de tu chat contigo mismo en Personal**. Omite la opción si prefieres activar únicamente las herramientas y avisos existentes. El operador todavía configura las cuentas de servicio de Linux, las credenciales y el host HTTPS antes de arrancar.
+La suscripción verificada por perfil y conversación activa la recepción de mensajes. Si también está concedido el permiso continuo de documentos y eventos de esa página, los adjuntos nuevos se preparan automáticamente. Esto funciona con cualquier perfil persistente descubierto en Ladybird, sin editar variables para cada cuenta. `--auto-self-pdfs` conserva únicamente el instante de corte de la ruta antigua de Personal: no concede permisos A2F ni sustituye una suscripción. El operador configura las cuentas de servicio de Linux, las credenciales y el host HTTPS antes de arrancar.
+
+El instalador genera una clave de enlaces propia de la instancia en `attachment-link-key` y su fragmento Nginx con modo `0600`. Usa `--web-group nginx` si el grupo del servidor web no es `www-data`. La publicación temporal usa ese grupo exclusivamente; no agregues el servidor web al grupo de los perfiles ni a los secretos de Ladybird. Después de crear las cuentas y el grupo, ejecuta `sudo systemd-tmpfiles --create /etc/tmpfiles.d/ladybird-attachments.conf`. El directorio de publicación queda con modo `2750`; los manifiestos privados siguen con modo `0600`.
 
 Ejecuta [la preparación de Alpine para datos](../UnkernelSandboxMCP/README.md#one-time-offline-python-3--datadocs-provisioning-alpine) y coloca la imagen resultante con Poppler en `/var/lib/ladybird-unkernel/alpine-data.img`, con acceso de lectura para el lector. Conserva el caché de Unkernel en `/var/lib/ladybird-unkernel/cache` si la preparación lo requiere. El lector se ejecuta con la descarga deshabilitada.
 
@@ -85,22 +93,23 @@ Ejecuta [la preparación de Alpine para datos](../UnkernelSandboxMCP/README.md#o
 
 Usa archivos de configuración administrados por root. Crea y conserva los secretos en cada VM.
 
-| Archivo                                            | Valor                                                                                                                                                        |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `/etc/ladybird-private-ui/instance.env` | El instalador escribe `LADYBIRD_PUBLIC_ORIGIN`, `LADYBIRD_DOT_OWNER` y `LADYBIRD_DOT_SELF_PDF_NOT_BEFORE`. Conserva el identificador de operador al actualizar una instancia. El último valor indica el momento de activación en segundos Unix, o cero para desactivar los PDFs automáticos. |
-| `/etc/ladybird-private-ui/gateway.env`             | `LADYBIRD_PUBLIC_ORIGIN=https://ladybird.example.com`, con el host DNS real y sin barra final. `LADYBIRD_EXECUTABLE` con la ruta al ejecutable o a `AppRun`. |
-| `/etc/ladybird-private-ui/connector.env`           | `MCP_DEMO_PASSWORD` con 32 bytes aleatorios codificados en base64url, sin relleno. Conserva ese valor para que siga disponible el alta de Authenticator.     |
-| `/etc/ladybird-private-ui/document-approval-token` | 32 bytes aleatorios en hexadecimal. systemd entrega este secreto al conector y al gateway.                                                                   |
-| `/var/lib/ladybird-ui/mcp-gateway-token`           | Otro valor aleatorio de 32 bytes en hexadecimal, propiedad de `ladybird-ui` y con modo `0600`.                                                               |
-| `/etc/ladybird-private-ui/dot-forwarder.json`      | El instalador escribe `topic` y `notBefore`. Este último indica desde cuándo enviar los avisos de actividad, en segundos Unix. |
+| Archivo                                            | Valor                                                                                                                                                                                                                                                                                                                 |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/etc/ladybird-private-ui/instance.env`            | El instalador escribe `LADYBIRD_PUBLIC_ORIGIN`, `LADYBIRD_DOT_OWNER` y `LADYBIRD_DOT_SELF_PDF_NOT_BEFORE`. Conserva el identificador de operador al actualizar. El último valor es el corte de compatibilidad para PDFs antiguos de Personal; las suscripciones nuevas usan su propio perfil, chat y fecha de inicio. |
+| `/etc/ladybird-private-ui/attachment-link-key`     | Clave aleatoria generada por el instalador para firmar enlaces temporales. Conserva su valor y el fragmento Nginx correspondiente al actualizar; no los copies entre usuarios.                                                                                                                                        |
+| `/etc/ladybird-private-ui/gateway.env`             | `LADYBIRD_PUBLIC_ORIGIN=https://ladybird.example.com`, con el host DNS real y sin barra final. `LADYBIRD_EXECUTABLE` con la ruta al ejecutable o a `AppRun`.                                                                                                                                                          |
+| `/etc/ladybird-private-ui/connector.env`           | `MCP_DEMO_PASSWORD` con 32 bytes aleatorios codificados en base64url, sin relleno. Conserva ese valor para que siga disponible el alta de Authenticator.                                                                                                                                                              |
+| `/etc/ladybird-private-ui/document-approval-token` | 32 bytes aleatorios en hexadecimal. systemd entrega este secreto al conector y al gateway.                                                                                                                                                                                                                            |
+| `/var/lib/ladybird-ui/mcp-gateway-token`           | Otro valor aleatorio de 32 bytes en hexadecimal, propiedad de `ladybird-ui` y con modo `0600`.                                                                                                                                                                                                                        |
+| `/etc/ladybird-private-ui/dot-forwarder.json`      | El instalador escribe `topic` y `notBefore`. Este último indica desde cuándo enviar los avisos de actividad, en segundos Unix.                                                                                                                                                                                        |
 
 La lectura de mensajes de texto en Dot se habilita con el ajuste descrito en [Lectura de mensajes recientes en Dot](#lectura-de-mensajes-recientes-en-dot).
 
-Para configurar una instalación anterior a mano, conserva su tema y su `notBefore`. El identificador del conector y del forwarder proviene de `LADYBIRD_DOT_OWNER` en `instance.env` y vale `demo-user` por defecto en instalaciones anteriores. Si `dot-forwarder.json` lleva un `owner` explícito, debe coincidir con ese valor. Para una instalación que expone solo Personal puedes mantener `LADYBIRD_DOT_SELF_PDF_NOT_BEFORE` a los segundos Unix del momento de activación, o a cero para dejar los PDFs automáticos desactivados.
+Para configurar una instalación anterior a mano, conserva su tema y su `notBefore`. El identificador del conector y del forwarder proviene de `LADYBIRD_DOT_OWNER` en `instance.env` y vale `demo-user` por defecto en instalaciones anteriores. Si `dot-forwarder.json` lleva un `owner` explícito, debe coincidir con ese valor. Conserva las credenciales existentes y el instante de corte anterior durante una actualización.
 
 ### Perfiles de WhatsApp en Dot
 
-`list_whatsapp_profiles` devuelve los IDs habilitados para Dot y si ya se cargó el catálogo de cada uno. Fija `LADYBIRD_DOT_WHATSAPP_PROFILES` en `instance.env` si quieres habilitar más perfiles. Usa un objeto JSON cuyas claves sean IDs persistentes del navegador y cuyos valores sean cero (catálogo, avisos y herramientas a pedido) o el instante de activación en segundos Unix (además, PDFs automáticos del propio chat). Por ejemplo, `LADYBIRD_DOT_WHATSAPP_PROFILES='{"personal":1796600000,"work":0}'`. Conserva el valor vigente de Personal al migrar y usa el instante real cuando autorices otro perfil. Este ajuste sustituye a `LADYBIRD_DOT_SELF_PDF_NOT_BEFORE`. Reinicia el conector y el reenviador para que ambos apliquen el mismo ajuste.
+`list_whatsapp_profiles` devuelve los perfiles permitidos que descubre del navegador y el estado de sus catálogos. La detección y las herramientas nativas conservan el aislamiento de sesiones del navegador. Las variables `LADYBIRD_DOT_WHATSAPP_PROFILES` y `LADYBIRD_DOT_SELF_PDF_NOT_BEFORE` se conservan para migrar cortes anteriores; no son una lista blanca de webs o de perfiles ni conceden permisos. Un perfil nuevo usa las mismas reglas A2F, eventos y documentos que los demás.
 
 Al llamar a una herramienta pasa el `containerId` del catálogo en toda la operación, incluidos los reintentos tras aprobar. El perfil es obligatorio cuando hay varios habilitados. Si Personal es el único perfil habilitado, las llamadas anteriores siguen funcionando al omitirlo. Cada perfil mantiene sus chats, suscripciones, aprobaciones y deduplicación. Los avisos identifican su perfil para que la misma tarea de Dot pueda atenderlos sin mezclar conversaciones.
 
@@ -110,6 +119,7 @@ Incluye `/etc/nginx/snippets/ladybird-private-mcp.nginx.conf` en el servidor TLS
 sudo nginx -t
 sudo systemctl reload-or-restart nginx
 sudo systemctl daemon-reload
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/ladybird-attachments.conf
 sudo systemctl enable --now ladybird-event-delivery.socket ladybird-private-mcp-gateway.service codex-webhook.service ladybird-unkernel-pdf.socket ladybird-whatsapp-tools.socket ladybird-dot-forwarder.service
 ```
 
@@ -154,7 +164,9 @@ La herramienta que emite el enlace de Work pertenece al gateway privado. El ID d
 
 Para actualizar a una versión con PDFs automáticos, prepara un staging con el mismo dominio, operador y tema del despliegue. Respalda el código y las unidades activas. Actualiza juntos `server.ts`, `mcp-events.ts`, `event-delivery.ts`, `dot-demo-auth.ts`, `dot-event-delivery.mjs`, `dot-forwarder.mjs`, `dot-pdf-event.ts`, `dot-self-pdf-forwarder.mjs`, `whatsapp-self-pdfs.js`, `whatsapp-selected-chats.js`, `prepare-dot-subscription.py` y la plantilla. Copia también las unidades y el fragmento Nginx de la referencia o integra sus cambios en tus archivos activos. Si habilitas el envío, configura `LADYBIRD_DOT_SELF_PDF_NOT_BEFORE` en `instance.env`. Valida Nginx, ejecuta `systemctl daemon-reload` y reinicia el conector y el forwarder. Conserva tus bases y credenciales.
 
-El conector admite un destino vigente por operador y tema. El alta y la entrega usan la misma regla de destino HTTPS de Dot. La actualización conserva las suscripciones activas y les asigna una autorización interna que se mantiene al renovar. La baja invalida la autorización, los envíos en curso y los enlaces asociados. Una nueva alta genera otra autorización.
+Cada suscripción tiene identidad propia: cuenta operadora, cliente OAuth, URL HTTPS de entrega, nombre del evento y argumentos canónicos. Dos clientes pueden compartir un registro OAuth; eso no los convierte en la misma suscripción. Cada destino verifica su callback y recibe únicamente el perfil y la conversación que seleccionó. La renovación conserva la identidad y la fecha de inicio; cambiar otro destino no cancela suscripciones ajenas. La baja invalida esa entrega y sus envíos en curso. Un enlace temporal deja de servir cuando no queda ningún destinatario coincidente o se revoca el permiso de documentos o eventos.
+
+Los enlaces de adjuntos de 48 caracteres hexadecimales usan firma Nginx y un manifiesto privado con cuenta, perfil, chat, canal, generación y vencimiento. Cada GET/HEAD comprueba el manifiesto, los permisos actuales y el alcance de las suscripciones activas. Los PDFs de la ruta anterior con capacidad de 43 caracteres siguen en el conector, con sus controles de alcance. Conserva ambas rutas al actualizar; no uses un prefijo Nginx `^~` que intercepte la nueva ruta firmada.
 
 Para incorporar este cambio a una instalación existente, detén el reenviador durante la actualización y conserva las bases de OAuth, suscripciones y cola. Instala juntos los módulos del conector y del reenviador de la misma revisión, incluido `prepare-dot-subscription.py`. Arranca el conector antes del reenviador para que migre la base. Los enlaces, aprobaciones pendientes de continuación y eventos en cola emitidos por la versión anterior carecen de esa autorización interna y no se reasignan. Deja que terminen antes del cambio o solicita de nuevo la operación que necesites. En un despliegue con adaptadores locales, migra también sus productores al broker Unix. Conserva sus tipos e identificadores y deja la firma en el conector.
 
@@ -192,7 +204,6 @@ python3 -B -m unittest discover -s test -p 'test_*.py'
 
 El despliegue de referencia documenta pruebas previas en una VPS con una compilación de Ladybird que incluía la corrección de la PR #96. Allí se comprobó que Dot conservó OAuth tras reiniciar el conector, retomó automáticamente un PDF autorizado de una página y publicó el aviso real de vinculación en Work. Se verificaron dos perfiles activos vinculados a la misma cuenta. Sigue pendiente validar una segunda cuenta distinta. La rama incluye configuración parametrizada para instalaciones nuevas. Las personalizaciones de una instalación anterior se integran en el lugar.
 
-
 ## Politica general de permisos con A2F
 
 La implementacion de [PERMISSIONS.md](PERMISSIONS.md) requiere una compilacion de
@@ -217,7 +228,7 @@ El frontend recibe los paths LADYBIRD_IDENTITY_DB y LADYBIRD_PERMISSIONS_FILE.
 Si existe un trabajador Codex, mantenlo en otro usuario (`codex-webhook`). Solo
 comparte su base de trabajos/OAuth mediante el grupo, no identity.sqlite ni la
 escritura de permissions.json. Al actualizar, respalda la base y mueve las tres
-tablas demo_totp_* al almacen privado conservando el seed cifrado y su contador;
+tablas demo*totp*\* al almacen privado conservando el seed cifrado y su contador;
 retiralas del almacen compartido con secure_delete, checkpoint y VACUUM. Conserva
 las tablas OAuth/suscripciones y sus credenciales: no se requiere revincular Dot.
 No uses StateDirectory=codex-webhook en la unidad del nuevo usuario, porque
@@ -228,7 +239,6 @@ WhatsApp conservando su fecha de inicio. No conviertas los PDFs automaticos en
 aprobaciones por archivo. Antes de sustituir el paquete prueba un perfil separado,
 y guarda una copia en frio del perfil real, unidades, aplicacion y bases SQLite
 con un procedimiento de vuelta atras. La prueba no debe abrir chats ni publicar.
-
 
 ## Recuperación de PDFs y lectura visual
 
@@ -256,10 +266,9 @@ existente. Los valores predeterminados conservan el diseño de esta referencia.
 
 ### Cambio de Dot
 
-No se fija un identificador de Dot ni un webhook en el instalador o en la skill. La herramienta de suscripción devuelve el evento MCP y su filtro para la cuenta e instalación actuales. Si no hay destino vigente responde `event_subscription_required`; si está actualizándose responde `starting`; solo `active` confirma observador y destino vigentes. El Dot actual registra su callback mediante `events/subscribe`. Tras verificar el desafío HTTPS, ese destino sustituye al anterior del mismo operador y tema y revoca sus entregas en curso. OAuth, A2F, perfiles y selección de chats persisten; borrar y recrear Dot no requiere cambiar el código del VPS. Renovar la misma suscripción conserva su generación y la deduplicación.
+No se fija un identificador de Dot ni un webhook en el instalador o en la skill. La herramienta de suscripción devuelve el evento MCP y su filtro para la cuenta e instalación actuales. Responde `event_subscription_required` porque OAuth no identifica a la instancia receptora. El host completa `events/subscribe` con su callback y el filtro exacto; esa respuesta verifica el destino y la aplicación del observador. No hay que repetir la selección para inferir identidad o entrega. El Dot actual registra su callback mediante `events/subscribe`. Tras verificar el desafío HTTPS, ese destino queda registrado para el cliente y filtro concretos, sin cancelar otros destinos. La baja explícita revoca sus entregas en curso. OAuth, A2F, perfiles y selección de chats persisten; borrar y recrear Dot no requiere cambiar el código del VPS. Renovar la misma suscripción conserva su generación y la deduplicación.
 
 Las opciones nativas de skills, extensiones y aprobaciones de interfaz están habilitadas en el arranque de referencia para uso del agente. La política A2F por perfil/página y la concesión separada de administración siguen autorizando cada operación. `upload_file` queda confinado al directorio privado de cargas. Publicar las skills no concede permisos ni sustituye sus controles.
-
 
 ### Descubrimiento nativo y alta de una suscripción
 
@@ -285,3 +294,25 @@ chat exactos. Una llamada solo devuelve `status="active"` cuando el observador y
 el destino vigente están listos. Las conversaciones suscritas entregan mensajes
 nuevos con texto, identificadores estables y deduplicación; no una variante de
 avisos sin contenido. El descubrimiento de conversaciones nuevas permanece aparte.
+
+Los callbacks de eventos no están restringidos a OpenAI ni a una identidad de
+Dot. Cualquier cliente MCP autorizado puede aportar un destino HTTPS público:
+se mantienen el desafío firmado, la validación de IP pública con DNS fijado a
+la conexión, la prohibición de redirecciones y las comprobaciones de cuenta.
+Cada cliente y filtro tienen su propia suscripción. Cada destino y filtro son independientes; crear uno no cancela otros clientes
+ni conversaciones. La baja es explícita y se respeta el vencimiento. El reenviador usa un canal estable de la instalación y el broker verifica
+y filtra cada entrega antes de enviarla, con deduplicación persistente por destino.
+La respuesta identifica tanto ese alcance de transporte como el filtro de la
+conversación que el cliente debe usar al procesar la tarea, sin atribuir al nombre
+del tema una exclusividad que no tiene.
+
+Los argumentos containerId, chatId y self devueltos en event son filtros reales de events/subscribe aplicados por el servidor antes de entregar. El cliente debe conservarlos completos. Las suscripciones de otros clientes o conversaciones no se cancelan al crear esta.
+
+### Contrato de entrega y adquisición
+
+- La selección física es la unión de filtros de callbacks activos, no una preferencia global editable por un solo cliente. La baja de uno no interrumpe otro. Cada vencimiento conocido reconcilia esa unión.
+- Un alta general permite descubrir conversaciones y cambios de permisos; los mensajes y archivos de WhatsApp requieren un filtro de perfil y conversación. Los datos nunca se filtran únicamente del lado del modelo.
+- Una suscripción al chat propio activa los PDFs de ese perfil a partir de su inicio, sujeto a documentos/eventos vigentes. Un perfil nuevo no necesita una variable de entorno específica. Los primeros eventos listos incluyen el enlace; GET/HEAD revalidan permisos y alcance.
+- La adquisición del forwarder usa invalidaciones SSE nativas de pestañas y consola, más cambios explícitos de control. No hay escaneo periódico de mensajes ni reconexión periódica de un canal sano. Los temporizadores corresponden a vencimientos conocidos o trabajo ya encolado; un reintento no vuelve a adquirir mensajes/PDFs.
+- Por destino/generación/evento se reservan como máximo cinco intentos durables. HTTP 413 es terminal para ese evento sin cancelar el destino. El JSON completo no supera 262144 bytes UTF-8. Una renovación de clave firma los mismos bytes con la nueva y la anterior durante cinco minutos, sin reiniciar esa ventana al renovar la misma clave.
+- El 204 interno significa trabajo procesado o descartado por el broker; no acredita una notificación ni un turno del cliente. La verificación real requiere captura automática, entrega filtrada y procesamiento observado por el cliente. No se promete exactamente una entrega frente a un crash después del POST y antes del recibo local.

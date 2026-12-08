@@ -15,8 +15,11 @@ from http.cookies import CookieError
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
+from typing import TYPE_CHECKING
 from typing import Optional
-from typing import cast
+
+if TYPE_CHECKING:
+    from live_form_view import ReviewView
 from urllib.parse import urlsplit
 
 ORIGIN = os.environ.get("LADYBIRD_PUBLIC_ORIGIN", "")
@@ -267,12 +270,19 @@ class PairingView:
 
 class PairingServer(ThreadingHTTPServer):
     pairing: PairingView
+    review: Optional["ReviewView"] = None
+    review_routes: set[str] = set()
 
 
 class ViewerHandler(BaseHTTPRequestHandler):
     @property
+    def viewer_server(self) -> PairingServer:
+        assert isinstance(self.server, PairingServer)
+        return self.server
+
+    @property
     def pairing(self):
-        return cast(PairingServer, self.server).pairing
+        return self.viewer_server.pairing
 
     def setup(self):
         super().setup()
@@ -284,7 +294,7 @@ class ViewerHandler(BaseHTTPRequestHandler):
     def trusted_host(self):
         return self.headers.get_all("Host") == [HOST] and self.headers.get_all("X-Forwarded-Proto") == ["https"]
 
-    def respond(self, status, content, mime, *, cookie=None):
+    def respond(self, status, content, mime, *, cookie=None, csp_override=None):
         try:
             self.send_response(status)
             self.send_header("Content-Type", mime)
@@ -297,7 +307,8 @@ class ViewerHandler(BaseHTTPRequestHandler):
             if mime.startswith("text/html"):
                 self.send_header(
                     "Content-Security-Policy",
-                    "default-src 'none'; "
+                    csp_override
+                    or "default-src 'none'; "
                     f"script-src 'sha256-{SCRIPT_HASH}'; style-src 'unsafe-inline'; "
                     "img-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
                 )
@@ -313,12 +324,18 @@ class ViewerHandler(BaseHTTPRequestHandler):
         self.respond(code, json.dumps({"state": state}).encode(), "application/json", cookie=cookie)
 
     def do_HEAD(self):
+        review = self.viewer_server.review
+        if review is not None and self.path in self.viewer_server.review_routes:
+            return review.handle(self)
         if self.path == PATH and self.trusted_host():
             self.respond(200, HTML, "text/html; charset=utf-8")
         else:
             self.respond_state(404, "unavailable")
 
     def do_GET(self):
+        review = self.viewer_server.review
+        if review is not None and self.path in self.viewer_server.review_routes:
+            return review.handle(self)
         if self.path == PATH:
             return self.do_HEAD()
         if self.path != PATH + "frame" or not self.trusted_host():
@@ -336,6 +353,9 @@ class ViewerHandler(BaseHTTPRequestHandler):
         self.respond_state(code, state)
 
     def do_POST(self):
+        review = self.viewer_server.review
+        if review is not None and self.path in self.viewer_server.review_routes:
+            return review.handle(self)
         if self.path != PATH + "claim" or not self.trusted_host():
             return self.respond_state(404, "unavailable")
         if self.headers.get_all("Origin") != [ORIGIN] or self.headers.get_content_type() != "application/json":
@@ -355,7 +375,9 @@ class ViewerHandler(BaseHTTPRequestHandler):
         self.respond_state(200, "waiting", cookie=cookie)
 
 
-def server(pairing):
+def server(pairing, review: Optional["ReviewView"] = None, review_routes=()):
     viewer = PairingServer(("127.0.0.1", PORT), ViewerHandler)
     viewer.pairing = pairing
+    viewer.review = review
+    viewer.review_routes = set(review_routes)
     return viewer

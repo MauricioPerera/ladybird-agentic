@@ -2,7 +2,8 @@
 Description=Ladybird private VPS display
 
 [Service]
-Type=exec
+Type=notify
+TimeoutStartSec=15
 User=ladybird-ui
 Group=ladybird-ui
 RuntimeDirectory=ladybird-private-ui

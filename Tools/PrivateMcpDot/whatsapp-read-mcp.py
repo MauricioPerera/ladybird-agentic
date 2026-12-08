@@ -13,6 +13,7 @@ import secrets
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -598,6 +599,8 @@ def extract_pdf_in_unkernel(data, *, visual=False):
     if not data.startswith(b"%PDF-"):
         raise ToolError("El adjunto descargado no es un PDF.")
     try:
+        if sys.platform == "win32":
+            raise ToolError("This private Unix transport requires the Linux host")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(90)
             connection.connect(PDF_SOCKET)
@@ -1672,10 +1675,78 @@ class Gateway:
         self.document_approval_token = read_credential(self.document_policy.credential_path())
         self.document_approvals = self.document_policy.DocumentApprovals(self.pairing_module.ORIGIN)
         self.skills = self.document_policy.ScopedSkills(Path(__file__).with_name("skills"))
+        self.live_form_module = load_local_module("live_form_view")
+        self.live_form_rfb = load_local_module("tab_review_rfb")
+        self.live_forms = self.live_form_module.ReviewView(
+            self.pairing_module.ORIGIN, self.live_form_rfb.TabFramebuffer
+        )
+        self.human_relay_module = load_local_module("human_approval_relay")
+        self.native_review_module = load_local_module("native_human_glue")
+        self.native_reviews = self.native_review_module.NativeHumanReviews(
+            self.live_forms,
+            self.human_relay_module,
+            lambda cookie: self.human_relay_module.ExistingHumanSessionTransport(
+                int(os.environ.get("LADYBIRD_FRONTEND_PORT", "8791")), cookie
+            ),
+            lambda: self.human_relay_module.LoopbackHumanTransport(
+                urlsplit(BACKEND_URL).port or 7334,
+                read_credential(Path(os.environ["CREDENTIALS_DIRECTORY"]) / "human-approval-token"),
+            ),
+            lambda event: (
+                self.review_directory({"action": "native_review_publish", "event": event}).get("accepted") is True
+            ),
+            lambda: self.review_directory({"action": "delivery_info"})["event"],
+        )
         self.archive_module = load_local_module("attachment_archive")
         self.archive = self.archive_module.AttachmentArchive(
             Path("/var/lib/ladybird-archives/archive.sqlite3"), self.pairing_module.ORIGIN
         )
+
+    def review_directory(self, request):
+        # Same existing private Unix directory protocol; no listener or callback URL.
+        owner = os.environ.get("LADYBIRD_DOT_OWNER")
+        if not owner:
+            raise ValueError("Configured instance owner required")
+        packet = json.dumps(dict(request, owner=owner), separators=(",", ":")).encode() + b"\n"
+        if sys.platform == "win32":
+            raise ToolError("This private Unix transport requires the Linux host")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(8)
+            connection.connect("/run/ladybird-whatsapp-tools.sock")
+            connection.sendall(packet)
+            data = bytearray()
+            while b"\n" not in data:
+                chunk = connection.recv(65536)
+                if not chunk or len(data) + len(chunk) > 262144:
+                    raise ValueError("Private directory response incomplete")
+                data.extend(chunk)
+        response = json.loads(bytes(data).split(b"\n", 1)[0])
+        if not isinstance(response, dict) or response.get("error"):
+            raise ValueError("Private review directory rejected operation")
+        return response
+
+    def native_review_request(self, request):
+        action = request.get("action")
+        if action == "open_tab_review":
+            browser = self.connect()
+            return self.native_reviews.open(
+                browser,
+                request.get("container_id"),
+                request.get("tab_id"),
+                request.get("approvalFor"),
+                request.get("intent", ""),
+                request.get("client_key"),
+                lambda: self.backend is browser,
+            )
+        if action == "native_review_bind":
+            return self.native_reviews.bind(
+                request.get("operationId"), request.get("client_key"), request.get("registration")
+            )
+        if action == "native_review_take":
+            return self.native_reviews.take(request.get("client_key"), request.get("method"), request.get("params", {}))
+        if action == "native_review_complete":
+            return self.native_reviews.complete(request.get("client_key"), request.get("correlation"))
+        raise ValueError("Private review action unavailable")
 
     def expire_attachment(self, uri):
         with self.lock:
@@ -2252,6 +2323,8 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(405)
 
     def do_POST(self):
+        if self.path in ("/internal/tab-review", "/internal/native-review"):
+            return self.native_review_request()
         if self.path == self.gateway.archive_module.INTERNAL_DOWNLOAD:
             self.archive_download()
             return
@@ -2334,6 +2407,35 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.respond(200, {"jsonrpc": "2.0", "id": request_id, "result": result})
 
+    def native_review_request(self):
+        self.close_connection = True
+        if self.headers.get_all("Host") != ["127.0.0.1:7331"] or "Origin" in self.headers:
+            return self.respond(403)
+        token = (
+            self.gateway.document_approval_token if self.path == "/internal/tab-review" else self.gateway.client_token
+        )
+        auth = self.headers.get_all("Authorization", [])
+        if len(auth) != 1 or not hmac.compare_digest(auth[0].encode(), ("Bearer " + token).encode()):
+            return self.respond(401)
+        try:
+            lengths = self.headers.get_all("Content-Length", [])
+            if len(lengths) != 1 or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= 16384:
+                raise ValueError("Private review body too large")
+            request = json.loads(self.rfile.read(int(lengths[0])))
+            if not isinstance(request, dict) or (
+                self.path == "/internal/tab-review" and request.get("action") != "open_tab_review"
+            ):
+                raise ValueError("Private review request invalid")
+            result = self.gateway.native_review_request(request)
+        except (OSError, ValueError, self.gateway.human_relay_module.ProtocolError):
+            return self.respond(
+                409,
+                {
+                    "error": "La revisión nativa no está lista o cambió. Consulta el evento de la operación; no repitas una acción incierta."
+                },
+            )
+        return self.respond(200, result)
+
     def archive_download(self):
         self.close_connection = True
         gateway = self.gateway
@@ -2402,7 +2504,9 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     with GatewayServer(("127.0.0.1", 7331), Handler) as server:
         server.gateway = Gateway()
-        with server.gateway.pairing_module.server(server.gateway.pairing) as viewer:
+        with server.gateway.pairing_module.server(
+            server.gateway.pairing, server.gateway.live_forms, server.gateway.live_form_module.PUBLIC_ROUTES
+        ) as viewer:
             thread = threading.Thread(target=viewer.serve_forever, daemon=True)
             thread.start()
             try:

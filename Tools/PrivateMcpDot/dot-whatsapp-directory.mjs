@@ -1,6 +1,7 @@
+import { readPublishedAttachmentManifest } from "./published-attachment-access.mjs";
+import { initializeQueueSuspension } from "./event-queue-suspension.mjs";
 import { createHmac } from "node:crypto";
 import { createServer } from "node:net";
-import { setTimeout as sleep } from "node:timers/promises";
 
 const chatKind = id => (/@g\.us$/.test(id) ? "group" : /@(?:c\.us|s\.whatsapp\.net|lid)$/.test(id) ? "direct" : null);
 const cleanName = (name, kind) =>
@@ -19,7 +20,8 @@ export function createChatDirectory(
     readSharedPdf,
     archive,
     readMessages,
-    containerId = "personal"
+    containerId = "personal",
+    onChanged = () => {}
 ) {
     db.exec(
         "CREATE TABLE IF NOT EXISTS chat_subscriptions (id TEXT PRIMARY KEY, remote TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, since INTEGER NOT NULL, profile TEXT NOT NULL DEFAULT 'personal')"
@@ -41,7 +43,11 @@ export function createChatDirectory(
         "INSERT OR IGNORE INTO chat_subscriptions(id, remote, name, kind, since, profile) VALUES (?, ?, ?, ?, ?, ?)"
     );
     const remove = db.prepare("DELETE FROM chat_subscriptions WHERE profile=? AND id=?");
-    const purgePending = db.prepare("UPDATE events SET payload=NULL WHERE watch_id=? AND payload IS NOT NULL");
+    const changeStart = db.prepare("UPDATE chat_subscriptions SET since=? WHERE profile=? AND id=? AND since<>?");
+    initializeQueueSuspension(db);
+    const purgePending = db.prepare(
+        "UPDATE events SET payload=NULL WHERE watch_id=? AND payload IS NOT NULL AND suspended_reason IS NULL AND scope_hold=0"
+    );
     const newChat = db.prepare("INSERT OR IGNORE INTO new_directory_chats(remote, discovered) VALUES (?, ?)");
     const foundNew = db.prepare("SELECT discovered FROM new_directory_chats WHERE remote=?");
     // Keep the old Personal IDs so that existing subscriptions carry over.
@@ -53,6 +59,11 @@ export function createChatDirectory(
     let snapshot = null;
     let version = 0;
     let appliedVersion = -1;
+    const applicationWaiters = new Set();
+    function changed() {
+        version += 1;
+        onChanged();
+    }
     function publicEntry(chat, subscribed) {
         const discovered =
             foundNew.get(directoryKey(chat.remote))?.discovered ??
@@ -92,7 +103,7 @@ export function createChatDirectory(
                         : null,
             });
         }
-        if (JSON.stringify([...fresh]) !== JSON.stringify([...(snapshot ?? [])])) version += 1;
+        if (JSON.stringify([...fresh]) !== JSON.stringify([...(snapshot ?? [])])) changed();
         snapshot = fresh;
     }
 
@@ -110,7 +121,7 @@ export function createChatDirectory(
                 db.exec("ROLLBACK");
                 throw error;
             }
-            version += 1;
+            changed();
             return { id: request.chatId, subscribed: false };
         }
         if (request.action === "archive_list" || request.action === "archive_read") return archive(request);
@@ -122,11 +133,13 @@ export function createChatDirectory(
         if (request.action === "resolve_chat") {
             const query = typeof request.query === "string" ? request.query.trim().toLocaleLowerCase() : null;
             const entries = [...snapshot.values()].filter(item => request.self !== true || item.isSelf);
-            const matches = request.remoteId
-                ? entries.filter(item => item.remote === request.remoteId || item.alias === request.remoteId)
-                : query
-                  ? entries.filter(item => item.name.toLocaleLowerCase().includes(query))
-                  : entries;
+            const matches = request.chatId
+                ? entries.filter(item => item.id === request.chatId)
+                : request.remoteId
+                  ? entries.filter(item => item.remote === request.remoteId || item.alias === request.remoteId)
+                  : query
+                    ? entries.filter(item => item.name.toLocaleLowerCase().includes(query))
+                    : entries;
             const exact = query ? matches.filter(item => item.name.toLocaleLowerCase() === query) : [];
             const candidates = exact.length ? exact : matches;
             const offset = Number.isSafeInteger(request.offset) ? Math.max(0, request.offset) : 0;
@@ -196,7 +209,8 @@ export function createChatDirectory(
         if (request.action === "subscribe") {
             const chat = snapshot.get(request.chatId);
             if (!chat) return { error: "Ese chat ya no está disponible en el listado actual." };
-            if (save.run(chat.id, chat.remote, chat.name, chat.kind, Date.now(), containerId).changes) version += 1;
+            const since = Number.isSafeInteger(request.since) && request.since > 0 ? request.since : Date.now();
+            if (save.run(chat.id, chat.remote, chat.name, chat.kind, since, containerId).changes) changed();
             return { subscription: publicEntry(chat, true), delivery: "new_messages_with_content" };
         }
         if (request.action !== "list") return { error: "Operación desconocida." };
@@ -225,6 +239,37 @@ export function createChatDirectory(
 
     return {
         update,
+        reconcile(selections, preserveExisting = false) {
+            if (!snapshot) return false;
+            const wanted = new Set(selections.map(selection => selection.chatId));
+            for (const row of all.all(containerId))
+                if (!snapshot.has(row.id) || (!preserveExisting && !wanted.has(row.id)))
+                    manage({ owner, containerId, action: "unsubscribe", chatId: row.id });
+            for (const selection of selections) {
+                // A removed conversation must not stop unrelated listeners.
+                // The requesting host gets a scope-specific readiness error.
+                if (!snapshot.has(selection.chatId)) continue;
+                const current = find.get(containerId, selection.chatId);
+                const since =
+                    preserveExisting && current ? Math.min(current.since, selection.startedAt) : selection.startedAt;
+                if (current && changeStart.run(since, containerId, selection.chatId, since).changes) changed();
+                const result = manage({
+                    owner,
+                    containerId,
+                    action: "subscribe",
+                    chatId: selection.chatId,
+                    since,
+                });
+                if (result.error) return false;
+            }
+            return true;
+        },
+        get listening() {
+            return snapshot !== null && appliedVersion >= version;
+        },
+        selfChat() {
+            return snapshot ? [...snapshot.values()].find(chat => chat.isSelf) : undefined;
+        },
         invalidate() {
             snapshot = null;
         },
@@ -232,8 +277,23 @@ export function createChatDirectory(
             const response = await manage(input);
             if (input.action === "subscribe" && response.subscription) {
                 const target = version;
-                const expires = Date.now() + 5000;
-                while (target > appliedVersion && Date.now() < expires) await sleep(100);
+                if (target > appliedVersion) {
+                    await new Promise(resolve => {
+                        const waiter = {
+                            target,
+                            finish: () => {
+                                clearTimeout(timer);
+                                applicationWaiters.delete(waiter);
+                                resolve();
+                            },
+                        };
+                        const timer = setTimeout(waiter.finish, 5000);
+                        applicationWaiters.add(waiter);
+                        // Cover an application performed synchronously during
+                        // registration, without repeatedly querying its state.
+                        if (target <= appliedVersion) waiter.finish();
+                    });
+                }
                 response.listening = target <= appliedVersion;
             }
             return response;
@@ -246,6 +306,7 @@ export function createChatDirectory(
         },
         applied: version => {
             appliedVersion = version;
+            for (const waiter of applicationWaiters) if (waiter.target <= version) waiter.finish();
         },
         markNew(remote, timestamp) {
             if (typeof remote === "string" && chatKind(remote) && Number.isSafeInteger(timestamp))
@@ -257,6 +318,7 @@ export function createChatDirectory(
                 id: row.id,
                 remote: row.remote,
                 alias: snapshot?.get(row.id)?.alias ?? null,
+                isSelf: snapshot?.get(row.id)?.isSelf === true,
                 since: row.since,
             })),
     };
@@ -268,7 +330,9 @@ export function createChatDirectoryServer(
     callBrowser,
     callNative,
     deliveryStatus = () => null,
-    refreshDelivery = () => {}
+    refreshDelivery = () => {},
+    sourceChanged = () => {},
+    beforeRequest = async () => {}
 ) {
     const server = createServer(socket => {
         let request = "";
@@ -285,19 +349,32 @@ export function createChatDirectoryServer(
             let response;
             try {
                 const input = JSON.parse(request.slice(0, end));
+                if (input.action === "refresh_delivery") socket.setTimeout(32_000);
                 if (input.action === "files") socket.setTimeout(46_000);
                 if (input.action === "read_messages") socket.setTimeout(42_000);
                 if (input.action === "read_pdf") socket.setTimeout(175_000);
                 if (input.action === "archive_save") socket.setTimeout(405_000);
                 if (input.action === "archive_read") socket.setTimeout(310_000);
+                if (input.owner === owner) await beforeRequest(input);
                 if (input.owner !== owner) {
                     response = { error: "No autorizado para este perfil." };
                 } else if (input.action === "delivery_info") {
                     const transport = deliveryStatus();
                     response = { event: transport?.event };
                 } else if (input.action === "refresh_delivery") {
-                    refreshDelivery();
-                    response = { refreshing: true };
+                    await refreshDelivery(input);
+                    response = { refreshed: true };
+                } else if (input.action === "source_changed") {
+                    sourceChanged();
+                    response = { accepted: true };
+                } else if (input.action === "attachment_manifest") {
+                    response = {
+                        manifest: await readPublishedAttachmentManifest(owner, input.artifactId, input.filename),
+                    };
+                } else if (
+                    ["native_review_bind", "native_review_publish", "native_permissions_changed"].includes(input.action)
+                ) {
+                    response = await callBrowser(input.action, input);
                 } else if (input.action === "native_mcp") {
                     socket.setTimeout(132_000);
                     if (
@@ -308,6 +385,7 @@ export function createChatDirectoryServer(
                             "skills/list",
                             "skills/get",
                             "resources/list",
+                            "resources/templates/list",
                             "resources/read",
                             "resources/directory/read",
                         ].includes(input.method) ||
@@ -317,7 +395,7 @@ export function createChatDirectoryServer(
                     ) {
                         response = { error: { code: -32602, message: "Solicitud nativa inválida." } };
                     } else {
-                        response = await callNative(input.method, input.params);
+                        response = await callNative(input.method, input.params, input.clientKey);
                     }
                 } else if (input.action === "list_containers") {
                     const result = await callBrowser("list_containers", {});
@@ -352,16 +430,11 @@ export function createChatDirectoryServer(
                             const transport = deliveryStatus();
                             if (transport) {
                                 response.listening = response.listening && transport.ready;
-                                response.status = transport.ready
-                                    ? response.listening
-                                        ? "active"
-                                        : "starting"
-                                    : "event_subscription_required";
+                                response.status = response.listening ? "producer_ready" : "producer_starting";
                                 response.event = transport.event;
                                 response.connectionId = transport.connectionId;
-                                if (!transport.ready)
-                                    response.message =
-                                        "La selección del chat está guardada, pero aún no hay entrega a Dot. Suscríbete desde este Dot al evento MCP indicado y vuelve a comprobar con subscribe. No afirmes que está activa hasta status=active.";
+                                response.message =
+                                    "Estado del productor local únicamente; no identifica al cliente receptor. El cliente completa su alta mediante events/subscribe.";
                             }
                         }
                     }

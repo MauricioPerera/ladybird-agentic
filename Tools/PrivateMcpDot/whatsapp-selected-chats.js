@@ -1,8 +1,11 @@
-function observeSelectedChats(Msg) {
+function observeSelectedChats(Msg, notify = () => {}) {
     const key = Symbol.for("ladybird.whatsapp.selected-chats.observer.v3");
     globalThis[Symbol.for("ladybird.whatsapp.selected-chats.observer.v1")]?.stop();
     globalThis[Symbol.for("ladybird.whatsapp.selected-chats.observer.v2")]?.stop();
-    if (globalThis[key]?.active) return true;
+    if (globalThis[key]?.active) {
+        globalThis[key].setNotifier(notify);
+        return true;
+    }
     if (typeof Msg?.on !== "function" || typeof Msg?.off !== "function") return false;
     const serialize = id =>
         typeof id === "string"
@@ -11,7 +14,6 @@ function observeSelectedChats(Msg) {
     let byRemote = new Map();
     let pdfOwn = new Set();
     let own = new Set();
-    let nextScan = 0;
     const pending = new Map();
     const seen = new Set();
     const messages = [];
@@ -74,6 +76,7 @@ function observeSelectedChats(Msg) {
             filename: typeof message.filename === "string" ? message.filename.slice(0, 240) : "",
         });
         if (messages.length > 150) messages.shift();
+        notify();
     }
 
     function onAdd(message) {
@@ -113,6 +116,9 @@ function observeSelectedChats(Msg) {
     }
     const observer = Object.freeze({
         active: true,
+        setNotifier(callback) {
+            notify = callback;
+        },
         update(watches, self = [], automaticSelfPdfs = false) {
             own = new Set(self);
             pdfOwn = new Set(automaticSelfPdfs ? self : []);
@@ -122,12 +128,11 @@ function observeSelectedChats(Msg) {
                 if (watch.alias && !lookup.has(watch.alias)) lookup.set(watch.alias, watch);
             }
             byRemote = lookup;
+            // One snapshot at activation closes the race between callback
+            // verification and installing the listener. Reads never rescan.
+            if (lookup.size) for (const message of Msg.getModelsArray()) onAdd(message);
         },
         read() {
-            if (Date.now() >= nextScan) {
-                for (const message of Msg.getModelsArray?.() ?? []) onAdd(message);
-                nextScan = Date.now() + 30000;
-            }
             return messages.map(message => ({ ...message }));
         },
         stop() {

@@ -8,14 +8,42 @@ import { createChatDirectory } from "../dot-whatsapp-directory.mjs";
 import { registerLadybirdChatTools } from "../dot-whatsapp-tools.ts";
 import { selectedChatEvent } from "../selected-chat-event.mjs";
 
+test("physical watches advance to the remaining callbacks' start without resetting an idempotent selection", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+        db.exec("CREATE TABLE events(watch_id TEXT,payload BLOB)");
+        const directory = createChatDirectory(db, Buffer.alloc(32, 1), "owner");
+        directory.update([{ remote: "42@lid", name: "Fixture self", isSelf: true }]);
+        const resolved = await directory.request({
+            owner: "owner",
+            containerId: "personal",
+            action: "resolve_chat",
+            self: true,
+        });
+        const chatId = resolved.subscription.id;
+        assert.equal(directory.reconcile([{ chatId, startedAt: 1000 }]), true);
+        const first = directory.version;
+        assert.equal(directory.reconcile([{ chatId, startedAt: 1000 }]), true);
+        assert.equal(directory.version, first);
+        assert.equal(directory.reconcile([{ chatId, startedAt: 3000 }]), true);
+        assert.equal(directory.watches()[0].since, 3000);
+        assert.ok(directory.version > first);
+        directory.reconcile([]);
+        assert.equal(directory.watches().length, 0);
+    } finally {
+        db.close();
+    }
+});
+
 test("selected messages include text, delayed decryption and acknowledged self messages without opening chats", () => {
     const msg = new EventEmitter();
     const models = [];
     msg.getModelsArray = () => models;
     const key = Symbol.for("ladybird.whatsapp.selected-chats.observer.v3");
-    const context = { Msg: msg };
+    let pushes = 0;
+    const context = { Msg: msg, notify: () => pushes++ };
     runInNewContext(
-        "(" + readFileSync(new URL("../whatsapp-selected-chats.js", import.meta.url), "utf8") + ")(Msg)",
+        "(" + readFileSync(new URL("../whatsapp-selected-chats.js", import.meta.url), "utf8") + ")(Msg, notify)",
         context
     );
     const observer = context[key];
@@ -52,14 +80,20 @@ test("selected messages include text, delayed decryption and acknowledged self m
     const result = observer.read();
     assert.deepEqual(
         Array.from(result, row => row.messageId),
-        ["incoming", "delayed", "self", "alias", "missed-event"]
+        ["incoming", "delayed", "self", "alias"]
     );
     assert.equal(result[1].text, encrypted.body);
     assert.equal(result[2].fromMe, true);
-    assert.equal(observer.read().length, 5);
+    assert.equal(pushes, 4);
+    // Reading a queue must never scan the application's models or recover
+    // historical content behind an event subscription.
+    msg.getModelsArray = () => {
+        throw new Error("Polling is forbidden");
+    };
+    assert.equal(observer.read().length, 4);
     observer.update([]);
     msg.emit("add", message("unsubscribed"));
-    assert.equal(observer.read().length, 5);
+    assert.equal(observer.read().length, 4);
     observer.stop();
     assert.equal(msg.eventNames().length, 0);
 });
@@ -156,17 +190,26 @@ test("a deleted or replaced Dot cannot be reported as active from a stale forwar
         JSON.parse((await handler({ action: "subscribe", containerId: "work" }, { authInfo: {} })).content[0].text);
     let result = await subscribe();
     assert.equal(result.status, "event_subscription_required");
+    assert.equal(result.next_action.actor, "requesting_mcp_client");
+    assert.equal(result.next_action.method, "events/subscribe");
+    assert.deepEqual(result.next_action.params.arguments, {
+        topic: "operator-topic",
+        containerId: "work",
+        chatId: "chat",
+    });
+    assert.equal(result.delivery_scope.transport, "authenticated_account_installation");
+    assert.equal(result.delivery_scope.conversation_filter.containerId, "work");
     assert.equal(result.listening, false);
     assert.equal(result.event.arguments.topic, "operator-topic");
     assert.equal(result.connectionId, undefined);
     current = "new-dot";
     result = await subscribe();
-    assert.equal(result.status, "starting");
+    assert.equal(result.status, "event_subscription_required");
     assert.equal(result.listening, false);
     current = "old-dot";
     result = await subscribe();
-    assert.equal(result.status, "active");
-    assert.equal(result.listening, true);
+    assert.equal(result.status, "event_subscription_required");
+    assert.equal(result.listening, false);
 });
 
 test("read-only subscription uses the directory; missing event permission returns an A2F link, never JS", async () => {
@@ -186,14 +229,16 @@ test("read-only subscription uses the directory; missing event permission return
         },
         async request => {
             calls.push(request);
-            return { ok: true };
+            return request.action === "resolve_chat"
+                ? { subscription: { id: request.chatId ?? "chat_" + "0".repeat(36), isSelf: false } }
+                : { event: { name: "demo.message.created", arguments: { topic: "operator-topic" } } };
         }
     );
     const handler = tools.get("set_whatsapp_chat_subscription").handler;
     const ctx = { authInfo: {} };
     await handler({ action: "resolve", containerId: "personal", query: "Self" }, ctx);
     await handler({ action: "subscribe", containerId: "personal", chatId: "chat_" + "0".repeat(36) }, ctx);
-    assert.equal(calls.length, 2);
+    assert.equal(calls.filter(call => call.action === "subscribe").length, 0);
     assert.equal(calls[0].action, "resolve_chat");
     assert.equal(calls[0].query, "Self");
     assert.equal(grants.length, 0);
@@ -212,32 +257,40 @@ test("read-only subscription uses the directory; missing event permission return
             containerId: "personal",
             chatId: "chat_" + "0".repeat(36),
             tool: "set_whatsapp_chat_subscription",
+            self: false,
         },
     });
     assert.equal(calls.at(-1).action, "delivery_info");
-    assert.equal(calls.length, 3);
+    assert.equal(calls.filter(call => call.action === "subscribe").length, 0);
     const missingProfile = await handler({ action: "subscribe" }, ctx);
     assert.equal(missingProfile.isError, true);
-    assert.equal(calls.length, 3);
+    assert.equal(calls.filter(call => call.action === "subscribe").length, 0);
 });
 
 test("read-only catalogue refresh does not require permission to observe message events", async () => {
-    const source = readFileSync(new URL("../dot-forwarder.mjs", import.meta.url), "utf8");
+    const source = readFileSync(new URL("../dot-forwarder.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n");
     const start = source.indexOf("async function observe(profile, tabs)");
-    const end = source.indexOf("let connected = false;", start);
+    const end = source.indexOf("\n}\n", start) + 2;
     let refreshed = 0,
         stopped = 0;
-    const profile = { containerId: "fixture", tabId: 7, nextDirectoryRead: 0, directory: { watches: () => [] } };
+    const profile = { containerId: "fixture", tabId: 7, directory: { ready: false, watches: () => [] } };
     await runInNewContext("(" + source.slice(start, end) + ")(profile,tabs)", {
         profile,
         tabs: [{ id: 7, container_id: "fixture", url: "https://web.whatsapp.com/" }],
         readingAllowed: () => true,
         resolveTab: async () => 7,
+        extract: value => value,
+        tool: async (name, args) => {
+            assert.equal(name, "eval_js");
+            assert.equal(args.tab_id, 7);
+            return { ready: true };
+        },
         socketEnabled: true,
         refreshDirectory: async () => {
             refreshed++;
         },
         eventPermission: () => false,
+        reconcileProfileSubscriptions: () => true,
         stopPageMonitoring: async () => {
             stopped++;
         },
