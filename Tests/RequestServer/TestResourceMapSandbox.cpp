@@ -159,6 +159,10 @@ TEST_CASE(certificate_directory_links_are_readable_without_granting_access_to_ne
     auto directory_link_path = ByteString::formatted("{}/0a1b2c3d.1", store_path);
     auto unrelated_link_path = ByteString::formatted("{}/neighbor.pem", store_path);
     VERIFY(symlink(private_path.characters(), directory_link_path.characters()) == 0);
+    // Recursive removal follows directory links; remove this fixture's link before its root directory.
+    ScopeGuard remove_directory_link = [&] {
+        VERIFY(unlink(directory_link_path.characters()) == 0);
+    };
     VERIFY(symlink("../shared/neighbor.pem", unrelated_link_path.characters()) == 0);
 
     auto child = fork();
