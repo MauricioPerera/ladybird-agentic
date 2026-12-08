@@ -45,7 +45,7 @@ struct NavigationResponseNetworkEventState : RefCounted<NavigationResponseNetwor
 };
 
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigation-params
-struct NavigationParams : GC::Cell {
+struct WEB_API NavigationParams : GC::Cell {
     GC_CELL(NavigationParams, GC::Cell);
     GC_DECLARE_ALLOCATOR(NavigationParams);
 
