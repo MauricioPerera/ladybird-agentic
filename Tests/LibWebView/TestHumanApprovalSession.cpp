@@ -119,22 +119,47 @@ TEST_CASE(human_broker_pending_binding_cannot_extend_the_earlier_arm_deadline)
     auto armed_expiry = *auth.get_integer<i64>("expires_at_ms"sv);
     auto binding = fixture.pending();
     binding.set("expires_at_ms"sv, armed_expiry + 3000);
+    auto before = UnixDateTime::now().milliseconds_since_epoch();
     fixture.register_pending(binding);
-    EXPECT_EQ(binding.get_integer<i64>("expires_at_ms"sv), armed_expiry);
+    auto narrowed = *binding.get_integer<i64>("expires_at_ms"sv);
+    EXPECT(narrowed <= armed_expiry);
+    EXPECT(narrowed <= UnixDateTime::now().milliseconds_since_epoch() + 60000);
+    EXPECT(narrowed >= before + 59000);
     auto matched = fixture.events.last();
     EXPECT_EQ(matched.get_string("state"sv), "matched"sv);
-    EXPECT_EQ(matched.get_object("binding"sv)->get_integer<i64>("expires_at_ms"sv), armed_expiry);
+    EXPECT_EQ(matched.get_object("binding"sv)->get_integer<i64>("expires_at_ms"sv), narrowed);
     binding.set("answer_id"sv, 19);
     fixture.session.ui_bound(binding);
     EXPECT_EQ(fixture.attaches, 1u);
-    EXPECT_EQ(fixture.events.last().get_object("binding"sv)->get_integer<i64>("expires_at_ms"sv), armed_expiry);
+    EXPECT_EQ(fixture.events.last().get_object("binding"sv)->get_integer<i64>("expires_at_ms"sv), narrowed);
+}
+
+TEST_CASE(human_preparation_wait_does_not_consume_the_native_decision_window)
+{
+    Fixture fixture;
+    auto auth = fixture.arm();
+    auto armed_expiry = *auth.get_integer<i64>("expires_at_ms"sv);
+    auto now = UnixDateTime::now().milliseconds_since_epoch();
+    EXPECT(armed_expiry >= now + 299000);
+    EXPECT(armed_expiry <= now + 300000);
+    // Preparation alone grants neither a frame nor input authority.
+    EXPECT_EQ(fixture.request("frame"sv, auth).status, 409u);
+    EXPECT_EQ(fixture.request("click"sv, auth).status, 409u);
+    EXPECT_EQ(fixture.attaches, 0u);
+    EXPECT_EQ(fixture.clicks, 0u);
+    auto binding = fixture.pending();
+    auto decision_expiry = UnixDateTime::now().milliseconds_since_epoch() + 60000;
+    binding.set("expires_at_ms"sv, decision_expiry);
+    fixture.register_pending(binding);
+    EXPECT_EQ(binding.get_integer<i64>("expires_at_ms"sv), decision_expiry);
+    EXPECT_EQ(fixture.events.last().get_integer<i64>("expires_at_ms"sv), decision_expiry);
 }
 
 TEST_CASE(human_broker_retains_a_pending_deadline_shorter_than_the_arm)
 {
     Fixture fixture;
     auto auth = fixture.arm();
-    auto shorter = *auth.get_integer<i64>("expires_at_ms"sv) - 3000;
+    auto shorter = UnixDateTime::now().milliseconds_since_epoch() + 3000;
     auto binding = fixture.pending();
     binding.set("expires_at_ms"sv, shorter);
     fixture.register_pending(binding);

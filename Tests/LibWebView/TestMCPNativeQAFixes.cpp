@@ -83,13 +83,15 @@ JsonObject payload(MCP::ToolCallResult const& result)
 
 class NativeQAFixture {
 public:
-    explicit NativeQAFixture(bool with_agent_policy = false)
+    explicit NativeQAFixture(bool with_agent_policy = false, bool single_tab_limit = false)
         : environment("MCPNativeQAFixes"sv)
         , policy_path(LexicalPath::join(environment.directory(), "agent-permissions.json"sv).string())
     {
         // These arguments affect this isolated test process only. Production
         // SSRF, permissions, flags and approvals must never be changed for QA.
         Vector<StringView> arguments { "--mcp-allow-private-network"sv, "--mcp-allow-eval-js"sv };
+        if (single_tab_limit)
+            arguments.append("--mcp-max-tabs=1"sv);
         if (with_agent_policy) {
             policy.set("version"sv, 1);
             policy.set("revision"sv, 1);
@@ -276,4 +278,109 @@ TEST_CASE(mcp_download_observer_matches_future_terminal_once)
     EXPECT_EQ(payload(*result).get_bool("already_finished"sv), false);
     EXPECT_EQ(payload(*result).get_object("download"sv)->get_u64("download_id"sv), id);
     EXPECT_EQ(callbacks, 1u);
+}
+
+TEST_CASE(mcp_popup_snapshot_preserves_native_modes_profile_and_origin_pin)
+{
+    NativeQAFixture fixture;
+    auto id = *fixture.open().get_u64("tab_id"sv);
+    auto view = WebView::ViewImplementation::find_view_by_id(id);
+    VERIFY(view.has_value());
+    auto origin = URL::Parser::basic_parse("https://popup-fixture.example/"sv)->origin();
+    for (auto mode : { WebView::MCPAccessMode::Full, WebView::MCPAccessMode::ReadOnly, WebView::MCPAccessMode::WebMCPOnly, WebView::MCPAccessMode::SameOrigin }) {
+        view->set_mcp_access_mode(mode);
+        if (mode == WebView::MCPAccessMode::SameOrigin)
+            view->set_mcp_pinned_origin(origin);
+        auto state = view->mcp_popup_access_state();
+        EXPECT_EQ(state.opener_tab_id, id);
+        EXPECT_EQ(state.container_id, "agent"sv);
+        EXPECT_EQ(state.access_mode, mode);
+        VERIFY(state.capability_ceiling.has_value());
+        EXPECT_EQ(state.capability_ceiling->has(WebView::MCPCapability::MutateDOM), mode == WebView::MCPAccessMode::Full || mode == WebView::MCPAccessMode::SameOrigin);
+        EXPECT_EQ(state.capability_ceiling->has(WebView::MCPCapability::ReadDOM), mode != WebView::MCPAccessMode::WebMCPOnly);
+        if (mode == WebView::MCPAccessMode::SameOrigin) {
+            VERIFY(state.pinned_origin.has_value());
+            EXPECT(state.pinned_origin->is_same_origin(origin));
+        }
+    }
+}
+
+TEST_CASE(mcp_popup_snapshot_cannot_expand_an_existing_capability_ceiling)
+{
+    NativeQAFixture fixture;
+    auto id = *fixture.open().get_u64("tab_id"sv);
+    auto view = WebView::ViewImplementation::find_view_by_id(id);
+    VERIFY(view.has_value());
+    auto ceiling = fixture.application->effective_tab_capabilities(*view);
+    ceiling.allowed &= ~(WebView::MCPCapability::MutateDOM | WebView::MCPCapability::EvalJS);
+    ceiling.pin_origin = true;
+    auto origin = URL::Parser::basic_parse("https://popup-fixture.example/"sv)->origin();
+    view->set_mcp_capability_ceiling(ceiling);
+    view->set_mcp_pinned_origin(origin);
+    auto state = view->mcp_popup_access_state();
+    VERIFY(state.capability_ceiling.has_value());
+    EXPECT(!state.capability_ceiling->has(WebView::MCPCapability::MutateDOM));
+    EXPECT(!state.capability_ceiling->has(WebView::MCPCapability::EvalJS));
+    EXPECT(state.capability_ceiling->pin_origin);
+    VERIFY(state.pinned_origin.has_value());
+    EXPECT(state.pinned_origin->is_same_origin(origin));
+}
+
+TEST_CASE(mcp_popup_snapshot_fails_closed_for_blocked_paused_and_secret_sources)
+{
+    NativeQAFixture fixture;
+    auto id = *fixture.open().get_u64("tab_id"sv);
+    auto view = WebView::ViewImplementation::find_view_by_id(id);
+    VERIFY(view.has_value());
+    fixture.application->set_mcp_paused(true);
+    EXPECT_EQ(view->mcp_popup_access_state().access_mode, WebView::MCPAccessMode::Blocked);
+    fixture.application->set_mcp_paused(false);
+    fixture.application->mark_view_mcp_secret_tainted(id);
+    EXPECT_EQ(view->mcp_popup_access_state().access_mode, WebView::MCPAccessMode::Blocked);
+    fixture.application->clear_view_mcp_secret_taint(id);
+    view->set_mcp_access_mode(WebView::MCPAccessMode::Blocked);
+    auto blocked = view->mcp_popup_access_state();
+    EXPECT_EQ(blocked.access_mode, WebView::MCPAccessMode::Blocked);
+    EXPECT(!blocked.opener_tab_id.has_value());
+}
+
+TEST_CASE(mcp_popup_snapshot_respects_current_operator_page_permission)
+{
+    NativeQAFixture fixture(true);
+    ReportServerTest::ReportServer server;
+    server.respond_with({ .status = 200, .body = "QA-POPUP-PARENT"sv, .extra_headers = {} });
+    auto url = URL::Parser::basic_parse(server.endpoint()).value();
+    auto id = *fixture.open(MUST(String::from_byte_string(server.endpoint()))).get_u64("tab_id"sv);
+    auto view = WebView::ViewImplementation::find_view_by_id(id);
+    VERIFY(view.has_value());
+    // A source may be readable without an operator write grant. The snapshot
+    // preserves the native ceiling; the child still needs its own page grant.
+    EXPECT_EQ(view->mcp_popup_access_state().opener_tab_id, id);
+    fixture.grant("agent"sv, url, "blocked"sv);
+    EXPECT_EQ(view->mcp_popup_access_state().access_mode, WebView::MCPAccessMode::Blocked);
+    EXPECT_EQ(view->mcp_access_mode(), WebView::MCPAccessMode::Full);
+}
+
+TEST_CASE(mcp_popup_snapshot_does_not_bypass_native_tab_quota)
+{
+    NativeQAFixture fixture(false, true);
+    auto id = *fixture.open().get_u64("tab_id"sv);
+    auto view = WebView::ViewImplementation::find_view_by_id(id);
+    VERIFY(view.has_value());
+    auto state = view->mcp_popup_access_state();
+    EXPECT_EQ(state.access_mode, WebView::MCPAccessMode::Blocked);
+    EXPECT(!state.opener_tab_id.has_value());
+    EXPECT_EQ(view->mcp_access_mode(), WebView::MCPAccessMode::Full);
+}
+
+TEST_CASE(mcp_private_popup_source_never_acquires_mcp_lineage)
+{
+    NativeQAFixture fixture;
+    auto theme = MUST(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes, "agent"_string);
+    view->set_mcp_access_mode(WebView::MCPAccessMode::Full);
+    auto state = view->mcp_popup_access_state();
+    EXPECT_EQ(state.access_mode, WebView::MCPAccessMode::Blocked);
+    EXPECT(!state.opener_tab_id.has_value());
+    EXPECT(!state.capability_ceiling.has_value());
 }

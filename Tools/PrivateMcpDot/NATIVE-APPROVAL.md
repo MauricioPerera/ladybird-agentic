@@ -24,6 +24,11 @@ receptor público adicional. Su existencia no acredita una aprobación real: vé
    relay abre el SSE nativo antes de armar una lease ligada al documento real.
    `native_review_ready` permite al cliente ejecutar la herramienta exacta una
    sola vez. El perfil, URL, argumentos o `intent` no sustituyen identidad.
+   La preparación dispone de hasta cinco minutos para ese viaje por eventos y
+   el cliente, sin píxeles ni autoridad de entrada. Al aparecer el Pending exacto
+   se estrecha el plazo al menor entre el vencimiento de preparación, el del
+   Pending y sesenta segundos desde ese momento. La decisión nativa conserva
+   su límite original de sesenta segundos; no se renueva una operación vencida.
 6. Solo ese RPC recibe una correlación interna generada por el servidor. Aunque
    viaje por `/mcp/service`, conserva la autoridad y política del **agente**.
    La correlación no concede escritura, documentos ni administración.

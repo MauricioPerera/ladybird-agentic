@@ -13,6 +13,9 @@
 
 namespace WebView {
 
+static constexpr i64 preparation_window_ms = 300000;
+static constexpr i64 decision_window_ms = 60000;
+
 static MCP::HumanApprovalReply failure(u32 status, StringView error)
 {
     JsonObject body;
@@ -140,9 +143,13 @@ void HumanApprovalSession::request(StringView action, JsonObject const& args, Co
         lease->actor = *actor;
         lease->stream = *stream;
         lease->expected = *scope;
-        lease->expires_at_ms = UnixDateTime::now().milliseconds_since_epoch() + 60000;
+        // Preparing the exact next operation can involve an event round-trip
+        // through the client. This wait has no pixels or input authority and
+        // must not consume the later Pending's original decision window.
+        lease->expires_at_ms = UnixDateTime::now().milliseconds_since_epoch() + preparation_window_ms;
+        lease->deadline = MonotonicTime::now() + AK::Duration::from_milliseconds(preparation_window_ms);
         auto id = lease->id;
-        lease->expiry = Core::Timer::create_single_shot(AK::Duration::from_seconds(60), [weak = make_weak_ptr(), id] { if (weak) weak->finish(id, "expired"sv, true); });
+        lease->expiry = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(preparation_window_ms), [weak = make_weak_ptr(), id] { if (weak) weak->finish(id, "expired"sv, true); });
         lease->expiry->start();
         JsonObject result;
         result.set("lease_id"sv, id);
@@ -253,11 +260,15 @@ void HumanApprovalSession::register_pending(JsonObject& binding, Function<bool()
         }
         if (lease->closed || lease->bound || !same_scope(lease->expected, binding))
             continue;
+        auto now = UnixDateTime::now().milliseconds_since_epoch();
+        lease->expires_at_ms = min(lease->expires_at_ms, now + decision_window_ms);
         if (auto native_expiry = binding.get_integer<i64>("expires_at_ms"sv); native_expiry.has_value())
             lease->expires_at_ms = min(lease->expires_at_ms, *native_expiry);
-        // The later Pending must not publish a deadline beyond the earlier
-        // human arm. Return the same narrowed binding to its native Qt caller;
-        // matched, paired, the widget and input validation use one identity.
+        auto remaining = AK::Duration::from_milliseconds(max<i64>(0, lease->expires_at_ms - now));
+        lease->deadline = min(lease->deadline, MonotonicTime::now() + remaining);
+        lease->expiry->restart(lease->deadline - MonotonicTime::now());
+        // Only narrow: no renewal of the arm, native Pending, actor or stream.
+        // Matched, paired, the widget and input use the same bounded deadline.
         binding.set("expires_at_ms"sv, lease->expires_at_ms);
         lease->binding = binding;
         lease->current = move(current);

@@ -102,6 +102,16 @@ enum class MCPAccessMode : u8 {
     WebMCPOnly = 4,
 };
 
+// Captured only by the native opener, before its related top-level view is made.
+// Operator page grants are deliberately absent: the child uses its own origin.
+struct MCPPopupAccessState {
+    Optional<u64> opener_tab_id {};
+    String container_id {};
+    MCPAccessMode access_mode { MCPAccessMode::Blocked };
+    Optional<MCPCapabilitySet> capability_ceiling {};
+    Optional<URL::Origin> pinned_origin {};
+};
+
 class MicrophoneAuthorizerForTesting;
 
 struct GeolocationRequestKey {
@@ -263,6 +273,10 @@ public:
     static bool mcp_artifact_preview_url_matches(URL::URL const& preview_url, URL::URL const& target_url);
     bool mcp_artifact_preview_allows(URL::URL const& url) const;
     Optional<MCPCapabilitySet> const& mcp_capability_ceiling() const { return m_mcp_capability_ceiling; }
+    Optional<u64> mcp_opener_tab_id() const { return m_mcp_opener_tab_id; }
+    MCPPopupAccessState mcp_popup_access_state() const;
+    void initialize_mcp_popup_access(MCPPopupAccessState const&);
+    void activate_mcp_popup_access();
     void set_mcp_access_allowed(bool);
     void set_mcp_access_mode(MCPAccessMode);
     void update_mcp_network_body_observer();
@@ -1427,6 +1441,8 @@ protected:
     RefPtr<Gfx::Bitmap const> m_favicon;
     bool m_pinned { false };
     MCPAccessMode m_mcp_access_mode { MCPAccessMode::Blocked };
+    Optional<u64> m_mcp_opener_tab_id;
+    void did_change_mcp_access_state();
     Optional<URL::Origin> m_mcp_pinned_origin;
     Optional<URL::URL> m_mcp_artifact_preview_url;
     Optional<MCPCapabilitySet> m_mcp_capability_ceiling;

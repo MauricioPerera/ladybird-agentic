@@ -146,6 +146,8 @@ class LoopbackHumanTransport:
         self._token = human_token
         self._stream = None
         self._response = None
+        self._event_socket = None
+        self._event_lock = threading.Lock()
 
     def _connection(self, timeout=5):
         return http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
@@ -155,36 +157,68 @@ class LoopbackHumanTransport:
 
     def open_events(self):
         conn = self._connection(5)
-        self._stream = conn
-        path = self.BASE + ("events" if self.BASE.endswith("/") else "/events")
-        conn.request(
-            "GET", path, headers={**self._headers(), "Accept": "text/event-stream", "Connection": "keep-alive"}
-        )
-        response = conn.getresponse()
-        self._response = response
-        if response.status != 200 or response.getheader("Content-Type", "").split(";")[0] != "text/event-stream":
-            self.close_events()
-            raise ProtocolError("Human event channel rejected")
-        for event in sse_objects(response, self.EVENT_NAME):
-            yield event
-            if conn.sock:
-                conn.sock.settimeout(self.EVENT_IDLE_TIMEOUT)
+        response = None
+        with self._event_lock:
+            if self._stream is not None:
+                raise ProtocolError("Human event channel already open")
+            self._stream = conn
+        try:
+            path = self.BASE + ("events" if self.BASE.endswith("/") else "/events")
+            conn.request(
+                "GET",
+                path,
+                headers={
+                    **self._headers(),
+                    "Accept": "text/event-stream",
+                    "Connection": "keep-alive",
+                },
+            )
+            # getresponse() may detach conn.sock for Connection: close even
+            # while the SSE response still owns the live socket through fp.
+            stream_socket = conn.sock
+            if stream_socket is None:
+                raise ProtocolError("Human event socket unavailable")
+            with self._event_lock:
+                if self._stream is not conn:
+                    raise ProtocolError("Human event channel closed")
+                self._event_socket = stream_socket
+            response = conn.getresponse()
+            if response.status != 200 or response.getheader("Content-Type", "").split(";")[0] != "text/event-stream":
+                raise ProtocolError("Human event channel rejected")
+            with self._event_lock:
+                if self._stream is not conn:
+                    return
+                self._response = response
+                stream_socket.settimeout(self.EVENT_IDLE_TIMEOUT)
+            for event in sse_objects(response, self.EVENT_NAME):
+                with self._event_lock:
+                    if self._stream is not conn:
+                        return
+                yield event
+                with self._event_lock:
+                    if self._stream is not conn:
+                        return
+        except (http.client.HTTPException, OSError) as error:
+            raise ProtocolError("Human event channel lost") from error
+        finally:
+            # Only the iterator owner may close HTTPResponse. Concurrent close
+            # during readline races inside CPython's chunked response reader.
+            try:
+                if response is not None:
+                    response.close()
+            finally:
+                conn.close()
+                with self._event_lock:
+                    if self._stream is conn:
+                        self._stream = self._response = self._event_socket = None
 
     def close_events(self):
-        connection = self._stream
-        self._stream = None
-        if connection:
+        with self._event_lock:
+            stream_socket = self._event_socket
+            self._stream = self._response = self._event_socket = None
+        if stream_socket is not None:
             try:
-                if connection.sock:
-                    connection.sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            connection.close()
-        response = self._response
-        self._response = None
-        if response:
-            try:
-                response.close()
+                stream_socket.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
 
@@ -243,6 +277,8 @@ class ExistingHumanSessionTransport(LoopbackHumanTransport):
         self._cookie = session_cookie_value
         self._stream = None
         self._response = None
+        self._event_socket = None
+        self._event_lock = threading.Lock()
 
     def _headers(self):
         return {"Cookie": "__Host-ladybird-human=" + self._cookie, "Connection": "close"}
@@ -604,7 +640,7 @@ class ApprovalRelay:
         if not binding.get("request_id") or not binding.get("browser_generation"):
             return False
         expiry = binding.get("expires_at_ms")
-        if type(expiry) is not int or not self.clock_ms() < expiry <= deadline:
+        if type(expiry) is not int or not self.clock_ms() < expiry <= min(deadline, self.clock_ms() + 60000):
             return False
         if paired and (type(binding.get("answer_id")) is not int or binding["answer_id"] < 0):
             return False
@@ -626,6 +662,8 @@ class ApprovalRelay:
                     terminal = "channel-closed"
                 elif type(event.get("expires_at_ms")) is not int:
                     terminal = "invalid-frame"
+                elif self.binding is not None and event["expires_at_ms"] != self.expires:
+                    terminal = "invalid-frame"
                 elif state in TERMINAL:
                     if state.startswith("decision-"):
                         if not self.binding or event.get("binding") != self.binding:
@@ -637,7 +675,10 @@ class ApprovalRelay:
                         terminal = state
                 elif state in ("matched", "paired"):
                     binding = event.get("binding")
-                    if not self._validate_binding(binding, paired=state == "paired"):
+                    if (
+                        not self._validate_binding(binding, paired=state == "paired")
+                        or event["expires_at_ms"] != binding["expires_at_ms"]
+                    ):
                         terminal = "invalid-frame"
                     elif self.binding and binding != self.binding:
                         terminal = "invalid-frame"
@@ -647,8 +688,10 @@ class ApprovalRelay:
                         ):
                             terminal = "invalid-frame"
                         else:
+                            self.expires = binding["expires_at_ms"]
                             self.binding = copy.deepcopy(binding)
                     else:
+                        self.expires = binding["expires_at_ms"]
                         self.matched = copy.deepcopy(binding)
                 elif state in ("invalidated", "frame"):
                     if not self.binding or event.get("binding") != self.binding:

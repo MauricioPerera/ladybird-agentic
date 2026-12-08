@@ -5928,6 +5928,7 @@ static MCP::TabInfo view_to_mcp_tab_info(ViewImplementation const& view, Optiona
         .mcp_access_mode = String::from_utf8_without_validation(mcp_access_mode_name(view.mcp_access_mode()).bytes()),
         .is_loading = view.is_loading(),
         .is_active = active_view_id.has_value() && *active_view_id == view.view_id(),
+        .opener_tab_id = view.mcp_opener_tab_id(),
     };
 }
 
@@ -7240,6 +7241,12 @@ void Application::will_close_mcp_view(Badge<ViewImplementation>, u64 view_id)
     // A native browsing-context close removes the view from routing before the
     // frontend releases it. Seal while the original view is still registered.
     seal_flow_history_for_view(view_id);
+}
+
+void Application::did_change_mcp_tab_metadata(Badge<ViewImplementation>, u64)
+{
+    if (m_mcp)
+        m_mcp->notify_resource_updated("ladybird://tabs"sv);
 }
 
 void Application::did_close_mcp_view(u64 view_id)

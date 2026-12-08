@@ -485,6 +485,7 @@ public:
     void request_mcp_user_approval_any_view(String action_kind, String summary, String details, Function<void(bool approved)> callback);
     void did_restrict_mcp_network_access_for_view(u64 view_id);
     void did_revoke_mcp_access_for_view(u64 view_id);
+    void did_change_mcp_tab_metadata(Badge<ViewImplementation>, u64 view_id);
     void did_change_mcp_document(u64 view_id, Web::HTML::CrossProcessId active_document_id);
     void will_close_mcp_view(Badge<ViewImplementation>, u64 view_id);
     void did_close_mcp_view(u64 view_id);

@@ -364,7 +364,8 @@ void View::forward_callbacks_to_ui(bool is_tab)
         };
 
         on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints, WebView::CanonicalTraversable& traversable) {
-            auto& view = Application::the().create_view(initial_state_for_related_view(), traversable);
+            auto popup_access = mcp_popup_access_state();
+            auto& view = Application::the().create_view(initial_state_for_related_view(), traversable, move(popup_access));
             if (auto* ui = ConnectionFromUI::the()) {
                 push_state_to_ui();
                 ui->async_view_open_new_view(view_id(), view.view_id(), view.current_state(), activate_tab, hints);

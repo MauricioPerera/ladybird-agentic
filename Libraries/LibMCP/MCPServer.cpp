@@ -1449,6 +1449,8 @@ static JsonObject tab_info_to_json(TabInfo const& info)
     object.set("title"sv, info.title);
     object.set("url"sv, info.url);
     object.set("container_id"sv, info.container_id);
+    if (info.opener_tab_id.has_value())
+        object.set("opener_tab_id"sv, *info.opener_tab_id);
     object.set("mcp_access_mode"sv, info.mcp_access_mode);
     if (info.agent_permission_mode.has_value())
         object.set("agent_permission_mode"sv, *info.agent_permission_mode);

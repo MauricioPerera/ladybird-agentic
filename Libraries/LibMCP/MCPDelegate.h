@@ -42,6 +42,7 @@ struct TabInfo {
     Optional<String> agent_permission_mode {};
     bool eval_js_allowed { false };
     bool permissions_provisional { false };
+    Optional<u64> opener_tab_id {};
 };
 
 struct ContainerInfo {

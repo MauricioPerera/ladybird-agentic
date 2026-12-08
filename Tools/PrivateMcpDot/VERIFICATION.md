@@ -19,6 +19,7 @@ chat no acreditan que Dot haya recibido y procesado el evento.
 | Leer cuerpos de red no requiere abrir DevTools                                     | Observador MCP en el pipeline Fetch original, conservando validación de documento, origen y taint                             | `TestRendererResponseBodyClaims.cpp`                                                        |
 | La inicialización del historial respeta el orden de comandos y eventos del usuario | Espera acotada en `PageClient`, sin modificar `HistoryExecutor`                                                               | `TestClientScriptHistory.cpp` y suites originales de input, ViewSource y Picture-in-Picture |
 | Cerrar una vista previa no concede escritura                                       | Autorización de ciclo de vida distinta de mutación; conserva pausa, bloqueo y techo WebMCPOnly                                | `TestMCPNativeQAFixes.cpp`                                                                  |
+| Un popup autorizado conserva perfil y techo sin heredar concesiones de otro sitio | Hub crea la vista hija con metadata del opener nativo antes de inicializarla; `opener_tab_id` es de solo salida y las invalidaciones usan `ladybird://tabs` | `TestMCPNativeQAFixes.cpp`: modos/pin/techo, pausa, taint, bloqueo, cuota y perfil privado; prueba GUI/Hub aislada adicional |
 
 ## Límites que deben conservarse
 
