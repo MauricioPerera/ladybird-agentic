@@ -16,7 +16,7 @@ se conservan entre acciones.
 | Descubrir skills         | `list_skills` y `read_skill` comprueban el perfil y la URL real de la pestaña. Las capacidades de documentos dependen del permiso guardado para ese perfil y página.                                                                                                         |
 | Vincular Work            | `open_whatsapp_link_view` devuelve un enlace HTTPS de un solo canje, válido durante diez minutos, y un `link_request_id`. El usuario escanea el QR en la vista temporal. La vista cierra la captura al confirmarse la sesión.                             |
 | Confirmar la vinculación | Ladybird requiere una identidad autenticada y la lista de chats visible durante varios segundos. El registro persistente de confirmación alimenta el evento `whatsapp_linked`. La solicitud se puede correlacionar con el aviso mediante `linkRequestId`. |
-| Explorar WhatsApp por perfil        | `list_whatsapp_profiles` descubre los perfiles habilitados en Dot. Las skills `whatsapp-chats-native` y `whatsapp-files-native` consultan el perfil seleccionado con las herramientas nativas. `set_whatsapp_chat_subscription` habilita avisos de actividad por conversación. Abrir un chat para buscar archivos puede marcarlo como leído.        |
+| Explorar WhatsApp por perfil        | `list_whatsapp_profiles` descubre los perfiles habilitados en Dot. Las skills `whatsapp-chats-native` y `whatsapp-files-native` consultan el perfil seleccionado con las herramientas nativas. `set_whatsapp_chat_subscription` entrega mensajes nuevos con texto de conversaciones seleccionadas. Abrir un chat para buscar archivos puede marcarlo como leído.        |
 | Leer un PDF bajo pedido  | `read_whatsapp_shared_pdf` comprueba el permiso de documentos del perfil y página, incluso al llamar directo. Si falta, solicita el formulario A2F; una concesión continua evita códigos por cada PDF.                                               |
 | Extraer el texto         | El PDF pasa por un socket Unix a Poppler dentro de un invitado de Unkernel aislado. La lectura acepta 8 MiB, procesa hasta 50 páginas y devuelve texto y estado de truncamiento. Un escaneo requiere lectura visual; la ausencia de texto extraíble no significa que el documento esté vacío.                    |
 
@@ -42,7 +42,7 @@ La instalación del visor requiere que el gateway ya tenga `live_form_view`, `li
 
 Si la instancia utiliza lectores automáticos de páginas sensibles, configura las pestañas iniciales autorizadas antes de arrancarlos. La unidad del navegador ejecuta `bootstrap-browser-tabs.py` como `ExecStartPost` y lee opcionalmente `browser-tabs.env`. Por ejemplo, `LADYBIRD_BOOTSTRAP_TABS='[{"container_id":"personal","url":"https://www.linkedin.com/feed/"}]'` abre LinkedIn por el MCP nativo durante el arranque. El Egress Guard sigue aplicándose al resto de la sesión.
 
-Los eventos, las suscripciones y el archivo permanecen como servicios de integración. La skill de catálogo usa `set_whatsapp_chat_subscription(action="resolve")` para convertir un ID de WhatsApp observado en el perfil en un ID opaco de suscripción. Resolver conserva el estado de suscripción.
+Los eventos, las suscripciones y el archivo permanecen como servicios de integración. La skill de catálogo usa `set_whatsapp_chat_subscription(action="resolve", query="nombre")` para obtener los IDs opacos por nombre, también en modo lectura sin JavaScript. Resolver conserva el estado de suscripción.
 
 ## Lectura de mensajes recientes en Dot
 
@@ -135,16 +135,18 @@ with sqlite3.connect("/var/lib/codex-webhook/events.sqlite", timeout=5) as datab
 PY
 ```
 
-Vuelve al formulario, escanea el QR de alta y autoriza con el código de tu app. Para renovar el catálogo del plugin, usa **Refresh tools**. Suscribe a Dot a `demo.message.created` con el `topic` del forwarder. La entrega firma el cuerpo por HTTPS y deduplica cada evento por su identificador. El forwarder pide cada envío al conector por un socket Unix privado. El conector comprueba la suscripción vigente antes de entregar y cancela los intentos en curso cuando procesa la baja. Activa una sola vez la regla para PDFs de la [plantilla de Dot](DOT-TASK.md). Usa la copia que personalizó el instalador o reemplaza `<ORIGEN_HTTPS>` y `<TOPIC>` en la plantilla. Si ya tienes una tarea en el mismo tema, agrega la regla a esa tarea. El forwarder selecciona una suscripción vigente por operador y tema.
+Vuelve al formulario, escanea el QR de alta y autoriza con el código de tu app. El MCP anuncia la extensión nativa `io.modelcontextprotocol/skills`: el cliente descubre las guías con `skills/list` y `skills/get`, y verifica/lee sus archivos con `resources/read`; `resources/directory/read` conserva los recursos de apoyo. Las herramientas nativas `list_skills` y `read_skill` siguen disponibles como compatibilidad. La guía `ladybird-agentic-guide` es la original del navegador; `ladybird-connector-guide` explica perfiles, permisos, eventos y documentos de esta instalación. Se conservan todos los esquemas y resultados del catálogo nativo.
 
-El forwarder obtiene la identidad del chat propio de la sesión vinculada de WhatsApp Web en cada perfil con PDFs automáticos habilitados. Solo prepara PDFs nuevos que ya estén disponibles para esa sesión. El conector conserva temporalmente el PDF de hasta 32 MiB y verifica que la suscripción siga activa. El primer evento incluye `tipo: whatsapp_attachment`, `containerId`, `nombre`, `mime`, `enlace` y `expires_at` en `data.text`. No se emite un aviso previo ni se requiere otro evento para abrir el enlace. Si el envío falla, el servicio reintenta con el mismo identificador. La cola guarda un descriptor cifrado y deduplica los documentos que ya entregó. El enlace vence a los diez minutos y deja de servir si se revoca la suscripción. La autorización inicial cubre los PDFs automáticos de ese chat. Leer otros PDFs a pedido sigue requiriendo Google Authenticator.
+El usuario pide a Dot que siga una conversación. Dot resuelve el chat y registra su callback y secreto mediante MCP Events; el usuario no aporta esos datos técnicos. La selección de un chat no se confirma como activa hasta que el observador y el destino vigente estén listos. El evento de conversación suscrita entrega texto y conserva su ID en los reintentos. El conector verifica y firma HTTPS, comprueba la suscripción vigente y cancela las entregas al revocarla. La [plantilla de Dot](DOT-TASK.md) documenta la lógica de mensajes y PDFs para los clientes que necesiten instrucciones explícitas; no es un paso manual requerido para cada usuario ni para cada Dot nuevo.
+
+El forwarder obtiene la identidad del chat propio de la sesión vinculada de WhatsApp Web en cada perfil con PDFs automáticos habilitados. Solo prepara PDFs nuevos que ya estén disponibles para esa sesión. El conector conserva temporalmente el PDF de hasta 32 MiB y verifica que la suscripción siga activa. El primer evento incluye `tipo: whatsapp_attachment`, `containerId`, `nombre`, `mime`, `enlace` y `expires_at` en `data.text`. No se emite un aviso previo ni se requiere otro evento para abrir el enlace. Si el envío falla, el servicio reintenta con el mismo identificador. La cola guarda un descriptor cifrado y deduplica los documentos que ya entregó. El enlace vence a los diez minutos y deja de servir si se revoca la suscripción. La autorización inicial cubre los PDFs automáticos de ese chat. Leer otros PDFs usa el permiso continuo de documentos por perfil y página, concedido una vez con Google Authenticator.
 
 Puedes conservar en la misma tarea las reglas de los eventos existentes.
 
 - `source: "ladybird", tipo: "whatsapp_linked"`. Avisa del perfil indicado por `containerId` y conserva `linkRequestId` para correlación.
 - `source: "ladybird", tipo: "whatsapp_pdf_approved"`. Si la aprobación sigue vigente, llama a `read_whatsapp_shared_pdf` con los campos `containerId`, `chatId`, `filename` y `approvalId` del evento. Informa del estado, las páginas y la extracción parcial.
 - `source: "ladybird", tipo: "whatsapp_archive_approved"`. Si la aprobación sigue vigente, llama a la herramienta indicada por `tool` únicamente cuando sea `archive_whatsapp_attachment` o `read_archived_attachment`. Envía `tool_args` más `approvalId` y responde en el chat con el resultado de esa operación.
-- `source: "whatsapp"`. Los eventos `group_joined`, `new_conversation` y `subscribed_activity` llevan metadatos de actividad y el `containerId` del perfil de origen.
+- `source: "whatsapp"`. Los eventos `group_joined` y `new_conversation` llevan metadatos sin mensajes. `subscribed_message` entrega texto nuevo y `containerId` solo de conversaciones suscritas, sin abrirlas ni marcar leídos. La resolución por nombre de `set_whatsapp_chat_subscription(action=resolve, query=nombre)` funciona en lectura sin JavaScript; suscribir requiere el permiso de eventos, concedido una vez con A2F.
 
 La herramienta que emite el enlace de Work pertenece al gateway privado. El ID de solicitud permite que una futura integración de Dot vincule el evento al enlace que emita. La extensión del catálogo público de Dot para generar enlaces queda como paso siguiente.
 
@@ -251,3 +253,35 @@ perfil y con el disco en snapshot. No reemplaces una imagen en uso al prepararla
 El worker admite `LADYBIRD_UNKERNEL_INSTALL`, `LADYBIRD_UNKERNEL_SIDECAR` y
 `LADYBIRD_UNKERNEL_NODE` para los directorios y el ejecutable de una instalación
 existente. Los valores predeterminados conservan el diseño de esta referencia.
+
+### Cambio de Dot
+
+No se fija un identificador de Dot ni un webhook en el instalador o en la skill. La herramienta de suscripción devuelve el evento MCP y su filtro para la cuenta e instalación actuales. Si no hay destino vigente responde `event_subscription_required`; si está actualizándose responde `starting`; solo `active` confirma observador y destino vigentes. El Dot actual registra su callback mediante `events/subscribe`. Tras verificar el desafío HTTPS, ese destino sustituye al anterior del mismo operador y tema y revoca sus entregas en curso. OAuth, A2F, perfiles y selección de chats persisten; borrar y recrear Dot no requiere cambiar el código del VPS. Renovar la misma suscripción conserva su generación y la deduplicación.
+
+Las opciones nativas de skills, extensiones y aprobaciones de interfaz están habilitadas en el arranque de referencia para uso del agente. La política A2F por perfil/página y la concesión separada de administración siguen autorizando cada operación. `upload_file` queda confinado al directorio privado de cargas. Publicar las skills no concede permisos ni sustituye sus controles.
+
+
+### Descubrimiento nativo y alta de una suscripción
+
+El conector publica `io.modelcontextprotocol/skills` mediante `skills/list`,
+`skills/get` y `resources/read`, incluidos los manifiestos, hashes y archivos de
+apoyo originales del navegador. `list_skills` y `read_skill` son alternativas de
+compatibilidad. La guía `ladybird-connector-guide` explica el catálogo nativo
+completo y los flujos genéricos; no contiene datos privados de una instalación.
+`tools/list` sigue siendo la autoridad sobre las capacidades de cada compilación.
+Un error nativo de catálogo se informa, sin ocultar silenciosamente herramientas.
+
+El catálogo de conversaciones se actualiza con permiso de lectura aunque todavía
+no se hayan concedido eventos. `set_whatsapp_chat_subscription(action="resolve")`
+resuelve nombres, admite `self=true` y permite recorrer todas las conversaciones
+con `offset=nextOffset`; no devuelve mensajes ni requiere JavaScript o números.
+Los perfiles persistentes se descubren del navegador, sin una lista fija de cuentas.
+
+`events/list` anuncia el filtro del transporte de esta instalación. Dot crea y
+verifica su propio destino HTTPS mediante `events/subscribe`. Si falta A2F para
+activar eventos, Dot registra primero ese destino y luego presenta el formulario:
+el evento `whatsapp_subscription_authorized` permite continuar con el perfil y
+chat exactos. Una llamada solo devuelve `status="active"` cuando el observador y
+el destino vigente están listos. Las conversaciones suscritas entregan mensajes
+nuevos con texto, identificadores estables y deduplicación; no una variante de
+avisos sin contenido. El descubrimiento de conversaciones nuevas permanece aparte.

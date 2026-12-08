@@ -10,10 +10,10 @@ const deliveryRequest = z.strictObject({
     subscriptionId: z.string().regex(/^[a-f0-9]{64}$/),
     generation: z.string().regex(/^[a-f0-9]{32}$/),
     event: z.strictObject({
-        eventId: z.string().regex(/^(wa_|wa_link_|wa_file_|pdf_)[a-f0-9]{64}$/),
+        eventId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/),
         name: z.literal(eventName),
         timestamp: z.iso.datetime(),
-        data: z.strictObject({ topic: z.string().min(1).max(64), text: z.string().min(1).max(1000) }),
+        data: z.strictObject({ topic: z.string().min(1).max(64), text: z.string().min(1).max(512000) }),
         cursor: z.null(),
     }),
 });
@@ -109,7 +109,7 @@ export function createEventDeliveryApp(
     const app = express();
     app.disable("x-powered-by");
     pdfEvents?.registerPrivate(app);
-    app.post("/deliver", express.json({ limit: "8kb" }), async (req, res) => {
+    app.post("/deliver", express.json({ limit: "1mb" }), async (req, res) => {
         const input = deliveryRequest.safeParse(req.body);
         if (!input.success) {
             res.sendStatus(400);

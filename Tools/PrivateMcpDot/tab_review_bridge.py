@@ -30,9 +30,11 @@ def linkedin_surface(gateway, browser, tab, current_browser, allow_input):
                 return None
             snapshot = self.browser.call("get_page_snapshot", tab_id=self.tab)
             elements = snapshot.get("elements", [])
-            identity = any(
-                item.get("role") == "button"
-                and " ".join(item.get("text", "").split()) == "Mauricio Perera Automatiza y Potencia"
+            fields = [item for item in elements if item.get("role") == "textbox"]
+            # Pin the authenticated tab's editor structure, not a particular
+            # person's name or newsletter. The profile and URL are checked above.
+            identity = len(fields) >= 2 and any(
+                item.get("role") == "button" and item.get("text", "").strip() in ("Siguiente", "Next")
                 for item in elements
             )
             modal = any(
@@ -43,7 +45,6 @@ def linkedin_surface(gateway, browser, tab, current_browser, allow_input):
                 modal and self.editor_verified and self.next_requested and self.path == address.path.rstrip("/")
             ):
                 return None
-            fields = [item for item in elements if item.get("role") == "textbox"]
             # Snapshot handles carry same-origin iframe provenance and viewport bounds.
             # This avoids evaluating page scripts against the parent document.
             if not fields and not modal:

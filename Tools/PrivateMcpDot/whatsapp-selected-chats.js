@@ -1,12 +1,17 @@
 function observeSelectedChats(Msg) {
-    const key = Symbol.for("ladybird.whatsapp.selected-chats.observer.v2");
+    const key = Symbol.for("ladybird.whatsapp.selected-chats.observer.v3");
     globalThis[Symbol.for("ladybird.whatsapp.selected-chats.observer.v1")]?.stop();
+    globalThis[Symbol.for("ladybird.whatsapp.selected-chats.observer.v2")]?.stop();
     if (globalThis[key]?.active) return true;
     if (typeof Msg?.on !== "function" || typeof Msg?.off !== "function") return false;
     const serialize = id =>
-        typeof id === "string" ? id : (id?._serialized ?? (id?.user && id?.server ? id.user + "@" + id.server : null));
+        typeof id === "string"
+            ? id
+            : (id?._serialized ?? id?.$1 ?? (id?.user && id?.server ? id.user + "@" + id.server : null));
     let byRemote = new Map();
     let pdfOwn = new Set();
+    let own = new Set();
+    let nextScan = 0;
     const pending = new Map();
     const seen = new Set();
     const messages = [];
@@ -21,11 +26,14 @@ function observeSelectedChats(Msg) {
     ]);
 
     function selected(message) {
-        if (message?.id?.fromMe !== false || !Number.isSafeInteger(message.t)) return null;
+        if (typeof message?.id?.fromMe !== "boolean" || !Number.isSafeInteger(message.t)) return null;
+        if (message.isViewOnce || message.isViewOnceV2 || message.isEphemeral || Number(message.ephemeralDuration) > 0)
+            return null;
         const remote = serialize(message.id.remote) ?? serialize(message.from);
         const watch = byRemote.get(remote);
         if (!watch || message.t < Math.floor(watch.since / 1000)) return null;
-        const messageId = message.id._serialized ?? message.id.id;
+        if (message.id.fromMe && !(message.ack > 0)) return null;
+        const messageId = serialize(message.id) ?? message.id.id;
         return typeof messageId === "string" ? { watch, messageId } : null;
     }
 
@@ -42,14 +50,33 @@ function observeSelectedChats(Msg) {
         if (observed < watch.since) return;
         const identity = watch.id + ":" + messageId;
         if (seen.has(identity)) return;
+        const text =
+            typeof message.body === "string"
+                ? message.body
+                : typeof message.caption === "string"
+                  ? message.caption
+                  : "";
+        if (message.type === "chat" && !text) return;
         seen.add(identity);
         if (seen.size > 512) seen.delete(seen.values().next().value);
-        messages.push({ watchId: watch.id, messageId, timestamp: message.t, observed });
+        messages.push({
+            watchId: watch.id,
+            messageId,
+            stanzaId: typeof message.id.id === "string" ? message.id.id : messageId,
+            self: own.has(remote),
+            timestamp: message.t,
+            observed,
+            text: text.slice(0, 65536),
+            truncated: text.length > 65536,
+            messageType: message.type,
+            fromMe: message.id.fromMe,
+            sender: typeof message.notifyName === "string" ? message.notifyName.slice(0, 140) : "",
+            filename: typeof message.filename === "string" ? message.filename.slice(0, 240) : "",
+        });
         if (messages.length > 150) messages.shift();
     }
 
     function onAdd(message) {
-        if (!message?.isNewMsg) return;
         const match = selected(message);
         if (!match) return;
         const observed = Date.now();
@@ -68,21 +95,27 @@ function observeSelectedChats(Msg) {
         if (!match || message.type === "ciphertext") return;
         const identity = match.watch.id + ":" + match.messageId;
         const observed = pending.get(identity);
-        pending.delete(identity);
         if (observed !== undefined) collect(message, match, observed);
+        else onAdd(message);
     }
 
     Msg.on("add", onAdd);
     try {
         Msg.on("change:type", onType);
+        Msg.on("change:body", onType);
+        Msg.on("change:ack", onType);
     } catch (error) {
         Msg.off("add", onAdd);
+        Msg.off("change:type", onType);
+        Msg.off("change:body", onType);
+        Msg.off("change:ack", onType);
         throw error;
     }
     const observer = Object.freeze({
         active: true,
-        update(watches, own = []) {
-            pdfOwn = new Set(own);
+        update(watches, self = [], automaticSelfPdfs = false) {
+            own = new Set(self);
+            pdfOwn = new Set(automaticSelfPdfs ? self : []);
             const lookup = new Map();
             for (const watch of watches) {
                 lookup.set(watch.remote, watch);
@@ -91,11 +124,17 @@ function observeSelectedChats(Msg) {
             byRemote = lookup;
         },
         read() {
+            if (Date.now() >= nextScan) {
+                for (const message of Msg.getModelsArray?.() ?? []) onAdd(message);
+                nextScan = Date.now() + 30000;
+            }
             return messages.map(message => ({ ...message }));
         },
         stop() {
             Msg.off("add", onAdd);
             Msg.off("change:type", onType);
+            Msg.off("change:body", onType);
+            Msg.off("change:ack", onType);
             delete globalThis[key];
         },
     });

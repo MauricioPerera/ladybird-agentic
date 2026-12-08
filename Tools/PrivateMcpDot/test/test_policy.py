@@ -67,6 +67,8 @@ class DeploymentPolicyTests(unittest.TestCase):
         skills = policy.ScopedSkills(ROOT / "skills")
         tab = {"url": "https://web.whatsapp.com/", "mcp_access_mode": "same_origin"}
         self.assertEqual([row["id"] for row in skills.matching("work", tab)], ["documentos-whatsapp"])
+        self.assertEqual([row["id"] for row in skills.matching("personal", tab)], ["documentos-whatsapp"])
+        skills.bindings[0]["container_id"] = "work"
         self.assertFalse(skills.matching("personal", tab))
         self.assertFalse(skills.matching("work", {**tab, "url": "https://mail.google.com/"}))
         self.assertFalse(skills.matching("work", {**tab, "mcp_access_mode": "blocked"}))

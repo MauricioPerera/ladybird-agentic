@@ -1,6 +1,7 @@
 import { createConnection } from "node:net";
 import { workflowSkills } from "./native-workflow-skills.mjs";
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 
 export function requestNative(owner, method, params = {}) {
     return new Promise((resolve, reject) => {
@@ -65,14 +66,56 @@ export function registerNativeTools(mcp, accountFromAuth, registerExisting, requ
         if (!owner) throw new McpError(ErrorCode.InvalidRequest, "Se requiere la cuenta autorizada.");
         return owner;
     };
+    server.registerCapabilities?.({
+        tools: { listChanged: false },
+        resources: { listChanged: false },
+        extensions: { "io.modelcontextprotocol/skills": { directoryRead: true } },
+    });
+    // Preserve Ladybird's Skills extension and Resources protocol, including
+    // its manifests, digests, pagination, errors and native access checks.
+    for (const method of [
+        "skills/list",
+        "skills/get",
+        "resources/list",
+        "resources/read",
+        "resources/directory/read",
+    ]) {
+        server.setRequestHandler(
+            z.object({ method: z.literal(method), params: z.record(z.string(), z.unknown()).optional() }),
+            (input, ctx) => request(authorized(ctx), method, input.params ?? {})
+        );
+    }
+    server.setRequestHandler(z.object({ method: z.literal("server/discover") }), async (_input, ctx) => {
+        const result = await request(authorized(ctx), "server/discover", {});
+        return {
+            ...result,
+            capabilities: {
+                ...result.capabilities,
+                // The public connector delivers events through verified HTTPS
+                // webhooks. It does not advertise native SSE on this endpoint.
+                resources: { listChanged: false },
+                events: {},
+            },
+        };
+    });
+    async function catalogue(owner) {
+        const tools = [];
+        const cursors = new Set();
+        let cursor;
+        do {
+            const page = await request(owner, "tools/list", cursor ? { cursor } : {});
+            if (!Array.isArray(page?.tools)) throw new McpError(ErrorCode.InternalError, "Catálogo nativo incompleto.");
+            tools.push(...page.tools);
+            cursor = page.nextCursor;
+            if (cursor && cursors.has(cursor))
+                throw new McpError(ErrorCode.InternalError, "Paginación nativa inválida.");
+            cursors.add(cursor);
+        } while (cursor);
+        return { tools };
+    }
     server.setRequestHandler(ListToolsRequestSchema, async (input, ctx) => {
         const owner = authorized(ctx);
-        let native;
-        try {
-            native = await request(owner, "tools/list", {});
-        } catch {
-            native = { tools: [] };
-        }
+        const native = await catalogue(owner);
         const existing = handlers.has("tools/list") ? await handlers.get("tools/list")(input, ctx) : { tools: [] };
         const names = new Set(native.tools.map(tool => tool.name));
         return {
@@ -84,6 +127,10 @@ export function registerNativeTools(mcp, accountFromAuth, registerExisting, requ
     });
     server.setRequestHandler(CallToolRequestSchema, async (input, ctx) => {
         const owner = authorized(ctx);
+        const catalog = await catalogue(owner);
+        if (catalog.tools.some(tool => tool.name === input.params.name)) {
+            return request(owner, "tools/call", input.params);
+        }
         if (workflowSkills.has(input.params.name)) {
             throw new McpError(
                 ErrorCode.InvalidParams,
@@ -91,12 +138,6 @@ export function registerNativeTools(mcp, accountFromAuth, registerExisting, requ
                     workflowSkills.get(input.params.name) +
                     "') y las herramientas nativas."
             );
-        }
-        if (input.params.name === "manage_browser_permissions" && handlers.has("tools/call"))
-            return handlers.get("tools/call")(input, ctx);
-        const catalog = await request(owner, "tools/list", {});
-        if (catalog.tools.some(tool => tool.name === input.params.name)) {
-            return request(owner, "tools/call", input.params);
         }
         if (handlers.has("tools/call")) return handlers.get("tools/call")(input, ctx);
         throw new McpError(ErrorCode.InvalidParams, "Herramienta desconocida.");

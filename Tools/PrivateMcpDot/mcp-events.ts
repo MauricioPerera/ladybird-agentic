@@ -12,7 +12,7 @@ import type { createEventDelivery } from "./event-delivery.ts";
 
 export const eventName = "demo.message.created";
 const filter = z.strictObject({ topic: z.string().min(1).max(64) });
-const payload = filter.extend({ text: z.string().min(1).max(1000) });
+const payload = filter.extend({ text: z.string().min(1).max(512000) });
 const destination = z.object({ mode: z.literal("webhook"), url: z.url() });
 const identity = z.object({
     name: z.literal(eventName),
@@ -26,7 +26,7 @@ const subscribe = identity.extend({
 });
 const eventDefinition = {
     name: eventName,
-    description: "Actividad de Ladybird en tu cuenta. data.text contiene un objeto JSON; whatsapp_attachment incluye el enlace temporal al PDF desde el primer evento.",
+    description: "Eventos de la instalación y cuenta autenticadas. data.text es JSON: subscribed_message entrega texto de conversaciones elegidas en texto, whatsapp_attachment incluye su URL temporal desde el primer evento y los avisos de conversaciones nuevas solo anuncian el cambio. El topic es un canal de transporte, no el nombre de un chat. Suscríbete desde el Dot actual con el filtro devuelto por set_whatsapp_chat_subscription y procesa los eventos sin intervención de otro agente.",
     delivery: ["webhook"],
     inputSchema: z.toJSONSchema(filter),
     payloadSchema: z.toJSONSchema(payload),
@@ -49,7 +49,9 @@ export function registerMcpEvents(
     mcp: McpServer,
     db: DatabaseSync,
     accountIdFromAuth: (auth: AuthInfo) => string | undefined,
-    delivery: ReturnType<typeof createEventDelivery>
+    delivery: ReturnType<typeof createEventDelivery>,
+    onConnectionChanged?: (owner: string) => Promise<unknown>,
+    eventContext?: (owner: string) => Promise<Record<string, unknown>>
 ) {
     const upsert = db.prepare(`INSERT INTO demo_subscriptions VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, expires_at = excluded.expires_at`);
@@ -74,9 +76,18 @@ export function registerMcpEvents(
     }
 
     mcp.server.registerCapabilities({ events: {} } as ServerCapabilities & { events: object });
-    mcp.server.setRequestHandler(z.object({ method: z.literal("events/list") }), (_, ctx) => {
-        requireAccount(ctx.authInfo);
-        return { events: [eventDefinition] };
+    async function contextFor(owner: string) {
+        const context = await eventContext?.(owner);
+        const event = context?.event as { arguments?: { topic?: string } } | undefined;
+        return event?.arguments?.topic;
+    }
+    mcp.server.setRequestHandler(z.object({ method: z.literal("events/list") }), async (_, ctx) => {
+        const topic = await contextFor(requireAccount(ctx.authInfo));
+        const definition = topic ? {
+            ...eventDefinition,
+            inputSchema: z.toJSONSchema(z.strictObject({ topic: z.literal(topic).default(topic) })),
+        } : eventDefinition;
+        return { events: [definition] };
     });
 
     mcp.server.setRequestHandler(
@@ -86,6 +97,9 @@ export function registerMcpEvents(
         }),
         async ({ params }, ctx) => {
             const owner = requireAccount(ctx.authInfo);
+            const topic = await contextFor(owner);
+            if (topic && params.arguments.topic !== topic)
+                throw new McpError(ErrorCode.InvalidParams, "Usa el filtro anunciado por events/list para esta instalación.", { arguments: { topic } });
             const { url, secret } = params.delivery;
             const callback = dotCallback(url);
             if (!callback) throw new McpError(ErrorCode.InvalidParams, "El destino debe ser el webhook HTTPS de Dot.");
@@ -125,12 +139,15 @@ export function registerMcpEvents(
             const oneDayMs = 24 * 60 * 60 * 1000;
             const startedAt = Date.now();
             const expiresAt = startedAt + Math.min(params.ttlMs ?? oneDayMs, oneDayMs);
+            // A verified subscription from the operator's current Dot replaces
+            // the previous destination for this account/topic. No stale callback
+            // can keep receiving after the handover.
+            for (const slot of activeForTopic.all(owner, params.arguments.topic, startedAt)) {
+                if (slot.id !== id) delivery.revoke(String(slot.id), owner);
+            }
             db.exec("BEGIN IMMEDIATE");
             try {
                 const slots = activeForTopic.all(owner, params.arguments.topic, startedAt);
-                if (slots.some(slot => slot.id !== id)) {
-                    throw new McpError(ErrorCode.InvalidParams, "El tema ya tiene una suscripción activa. Revócala antes de cambiar de destino.");
-                }
                 if (slots.length === 0) {
                     rememberStart.run(id, startedAt);
                     rememberGrant.run(id, randomUUID().replaceAll("-", ""));
@@ -141,6 +158,7 @@ export function registerMcpEvents(
                 db.exec("ROLLBACK");
                 throw error;
             }
+            try { await onConnectionChanged?.(owner); } catch { /* The forwarder also refreshes periodically. */ }
             console.info("callback.verified", { subscriptionId: id, host: new URL(url).hostname });
             return { id, refreshBefore: new Date(expiresAt).toISOString(), cursor: null, truncated: false };
         }

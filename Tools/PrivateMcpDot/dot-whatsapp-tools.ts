@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { createConnection } from "node:net";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -7,7 +8,7 @@ import { profilePattern } from "./dot-whatsapp-profiles.mjs";
 const socketPath = "/run/ladybird-whatsapp-tools.sock";
 const errorResult = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
 
-function requestDirectory(request: Record<string, unknown>): Promise<Record<string, unknown>> {
+export function requestDirectory(request: Record<string, unknown>): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
         const client = createConnection(socketPath);
         let response = "";
@@ -40,25 +41,83 @@ function requestDirectory(request: Record<string, unknown>): Promise<Record<stri
 
 export function registerLadybirdChatTools(mcp: McpServer, accountIdFromAuth: (auth: AuthInfo) => string | undefined,
     permissions?: { current: (profile: string, url: string) => Record<string, unknown>;
-        request: (profile: string, url: string, path?: string, requested?: Record<string, unknown>) => Record<string, unknown> }) {
+        request: (profile: string, url: string, path?: string, requested?: Record<string, unknown>) => Record<string, unknown> },
+    directoryRequest = requestDirectory,
+    activeEventConnection?: (owner: string, topic: string) => string | undefined,
+    refreshEventConnection?: (owner: string) => Promise<unknown>) {
     async function call(auth: AuthInfo | undefined, request: Record<string, unknown>) {
         const owner = auth && accountIdFromAuth(auth);
         if (!owner) return errorResult("Se requiere la cuenta autorizada.");
         try {
+            if (permissions && !request.containerId && !["list_containers", "profiles"].includes(String(request.action)))
+                return errorResult("Selecciona containerId con list_whatsapp_profiles para aplicar los permisos del perfil.");
+            const query = async (selection = request) => {
+                const until = Date.now() + 8000;
+                for (;;) {
+                    const result = await directoryRequest({ ...selection, owner });
+                    if (result.code !== "directory_loading" || Date.now() >= until) return result;
+                    await sleep(500);
+                }
+            };
             if (permissions && typeof request.containerId === "string") {
                 const permission = permissions.current(request.containerId, "https://web.whatsapp.com/");
                 if (permission.mode === "blocked" && !["open_tab", "list_tabs", "list_containers", "unsubscribe"].includes(String(request.action)))
                     return errorResult("El agente no tiene acceso a WhatsApp en este perfil. Cambia el permiso con A2F.");
+            }
+            if (request.action === "subscribe" && !request.chatId && (request.self === true || request.query)) {
+                const found = await query({ ...request, action: "resolve_chat" });
+                const chat = found.subscription as { id?: string } | undefined;
+                if (!chat?.id) return { content: [{ type: "text" as const, text: JSON.stringify({ ...found, status: "chat_selection_required" }) }] };
+                request = { ...request, chatId: chat.id };
+            }
+            if (permissions && typeof request.containerId === "string") {
+                const permission = permissions.current(request.containerId, "https://web.whatsapp.com/");
                 const documents = ["read_pdf", "archive_save", "archive_read"].includes(String(request.action));
                 const events = request.action === "subscribe";
                 if ((documents && permission.documents !== true && permission.mode !== "full") || (events && permission.events !== true)) {
-                    const change = permissions.request(request.containerId, "https://web.whatsapp.com/", "/", { documents, events, continuation: documents ? { ...request, tool: ({ read_pdf: "read_whatsapp_shared_pdf", archive_save: "archive_whatsapp_attachment", archive_read: "read_archived_attachment" } as Record<string, string>)[String(request.action)] } : undefined });
+                    const pendingTool = events ? "set_whatsapp_chat_subscription" : ({ read_pdf: "read_whatsapp_shared_pdf", archive_save: "archive_whatsapp_attachment", archive_read: "read_archived_attachment" } as Record<string, string>)[String(request.action)];
+                    const change = permissions.request(request.containerId, "https://web.whatsapp.com/", "/", {
+                        ...(documents ? { documents: true } : {}), ...(events ? { events: true } : {}),
+                        continuation: { ...request, tool: pendingTool },
+                    });
+                    const info = await directoryRequest({ owner, action: "delivery_info" });
                     return { content: [{ type: "text" as const, text: JSON.stringify({ ...change, status: "permission_required",
-                        message: "Entrega settings_url para autorizar esta capacidad con A2F una vez. Después repite la operación; no se necesita un código por cada acción ya autorizada." }) }] };
+                        event: info.event,
+                        message: "Completa la suscripción MCP al event indicado desde este Dot antes de presentar settings_url. Así recibirás el evento al guardar A2F y continuarás automáticamente la operación pendiente. El usuario solo aprueba el permiso; no proporciona IDs, callbacks ni códigos por cada acción ya autorizada." }) }] };
                 }
             }
-            const result = await requestDirectory({ ...request, owner });
+            let result = await query();
+            if (request.action === "subscribe" && activeEventConnection && refreshEventConnection) {
+                const deadline = Date.now() + 25000;
+                let refreshed = false;
+                while (Date.now() < deadline) {
+                    const event = result.event as { arguments?: { topic?: string } } | undefined;
+                    const current = event?.arguments?.topic ? activeEventConnection(owner, event.arguments.topic) : undefined;
+                    if (!current || (result.listening === true && current === result.connectionId)) break;
+                    if (!refreshed) { await refreshEventConnection(owner); refreshed = true; }
+                    await sleep(500);
+                    try { result = await query(); } catch { /* Retry a controlled connector refresh. */ }
+                }
+            }
+            if (permissions && typeof request.containerId === "string") {
+                const current = permissions.current(request.containerId, "https://web.whatsapp.com/");
+                const documents = ["read_pdf", "archive_save", "archive_read"].includes(String(request.action));
+                if ((current.mode === "blocked" && !["open_tab", "list_tabs", "list_containers", "unsubscribe"].includes(String(request.action))) ||
+                    (documents && current.mode !== "full" && current.documents !== true) ||
+                    (request.action === "subscribe" && current.events !== true))
+                    return errorResult("El permiso cambió durante la operación. El resultado se ha retenido; consulta el permiso vigente antes de continuar.");
+            }
             if (typeof result.error === "string") return errorResult(result.error);
+            if (request.action === "subscribe" && result.subscription && activeEventConnection) {
+                const event = result.event as { name?: string; arguments?: { topic?: string } } | undefined;
+                const current = event?.arguments?.topic ? activeEventConnection(owner, event.arguments.topic) : undefined;
+                result.listening = result.listening === true && current !== undefined && current === result.connectionId;
+                result.status = current ? (result.listening ? "active" : "starting") : "event_subscription_required";
+                result.message = current
+                    ? (result.listening ? "Entrega activa al Dot vigente." : "El Dot vigente ya tiene suscripción; repite subscribe en unos segundos mientras el reenviador actualiza su conexión.")
+                    : "Suscríbete desde este Dot al evento MCP y arguments indicados en event y repite subscribe. La selección del chat está guardada; la entrega todavía no está activa.";
+            }
+            delete result.connectionId;
             if (request.action === "read_pdf" && result.mode === "visual") {
                 const { page_images, ...metadata } = result;
                 if (!Array.isArray(page_images) || page_images.length < 1 || page_images.length > 6 ||
@@ -146,10 +205,14 @@ export function registerLadybirdChatTools(mcp: McpServer, accountIdFromAuth: (au
         "set_whatsapp_chat_subscription",
         {
             description:
-                "Activa o desactiva exclusivamente los avisos de nueva actividad del chat o grupo que indique el usuario. Obtén remoteId con la skill whatsapp-chats-native y usa action=resolve para obtener el chatId de suscripción del mismo perfil. Usa el listado para resolver nombres y pide aclaración si hay varios resultados posibles. Los avisos contienen metadatos, sin texto, historial ni adjuntos. No envía mensajes a WhatsApp.",
+                "Suscribe o desuscribe el chat indicado por el usuario para entregar a Dot mensajes nuevos con texto y sin duplicados. Primero usa action=resolve con query=nombre y containerId, o self=true para el chat consigo mismo; sin query lista hasta 100 chats, sin mensajes. Devuelve chatId y candidatos si hay nombres ambiguos. No necesitas remoteId, ID de mensaje, JavaScript ni acceso completo: lectura y permiso de eventos bastan. Si devuelve permission_required, registra primero desde este Dot el evento y filtro devueltos; luego presenta settings_url para autorizar eventos con A2F una sola vez y continúa con whatsapp_subscription_authorized. Si status=event_subscription_required, crea desde este Dot la suscripción al evento MCP y filtro indicados en event; luego repite subscribe hasta status=active. Esto funciona para cualquier Dot nuevo del usuario, sin reutilizar destinos anteriores. Nunca anuncies entrega activa si falta esa suscripción. No abre chats, marca leídos ni envía mensajes a WhatsApp.",
             inputSchema: {
                 containerId,
                 chatId: z.string().regex(/^chat_[0-9a-f]{36}$/).optional(),
+                query: z.string().trim().min(1).max(140).optional(),
+                self: z.boolean().optional().describe("En resolve, true selecciona el chat del usuario consigo mismo en este perfil sin conocer su nombre o número."),
+                offset: z.number().int().nonnegative().optional(),
+                limit: z.number().int().min(1).max(100).optional(),
                 remoteId: z.string().regex(/^[0-9-]{1,100}@(g\.us|c\.us|lid|s\.whatsapp\.net)$/).optional(),
                 action: z.enum(["resolve", "subscribe", "unsubscribe"]),
             },

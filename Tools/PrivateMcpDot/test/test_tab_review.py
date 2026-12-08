@@ -83,7 +83,7 @@ class ReviewTests(unittest.TestCase):
             }
 
         editor = [
-            element("button", "Mauricio Perera Automatiza y Potencia"),
+            element("button", "Autora de prueba Newsletter de prueba"),
             element("textbox", "Título", y=100),
             element("textbox", "Contenido", y=200),
             element("button", "Siguiente", x=200),
@@ -104,3 +104,11 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(view.inspect((210, 10))["action"], "publish")
         fresh = bridge.linkedin_surface(gateway, browser, 7, lambda: True, lambda: True)
         self.assertIsNone(fresh.inspect((210, 10)))
+        snapshot["elements"] = [element("textbox", "Un campo"), element("button", "Siguiente")]
+        self.assertIsNone(fresh.inspect())
+        snapshot["elements"] = [
+            element("textbox", "Title"),
+            element("textbox", "Body", y=200),
+            element("button", "Next", x=200),
+        ]
+        self.assertEqual(fresh.inspect((10, 210))["action"], "edit")

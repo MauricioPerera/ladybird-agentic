@@ -1,3 +1,4 @@
+import { connectorInstructions } from "./connector-instructions.mjs";
 import { join } from "node:path";
 import { registerBrowserPermissions } from "./browser-permissions-router.ts";
 import { registerNativeTools } from "./dot-native-tools.mjs";
@@ -14,7 +15,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createDemoAuth, demoAccount, demoScope } from "./dot-demo-auth.ts";
 import { registerMcpEvents } from "./mcp-events.ts";
 import { createEventDelivery, createEventDeliveryApp } from "./event-delivery.ts";
-import { registerLadybirdChatTools } from "./dot-whatsapp-tools.ts";
+import { registerLadybirdChatTools, requestDirectory } from "./dot-whatsapp-tools.ts";
 
 export function createConnector(
     db: DatabaseSync,
@@ -22,7 +23,8 @@ export function createConnector(
     password: string,
     delivery = createEventDelivery(db),
     accountId = demoAccount,
-    pdfEvents?: ReturnType<typeof createPdfEvents>
+    pdfEvents?: ReturnType<typeof createPdfEvents>,
+    directoryRequest = requestDirectory
 ) {
     const app = express();
     app.disable("x-powered-by");
@@ -57,11 +59,14 @@ export function createConnector(
     );
 
     app.post("/mcp", express.json({ limit: "4mb" }), async (req, res) => {
-        const mcp = new McpServer({ name: "ladybird-private-mcp", version: "0.1.0" });
+        const mcp = new McpServer({ name: "ladybird-private-mcp", version: "0.1.0" }, { instructions: connectorInstructions });
         registerNativeTools(mcp, owner, () => {
             if (permissions) registerBrowserPermissions(mcp, owner, permissions);
-            registerMcpEvents(mcp, db, owner, delivery);
-            registerLadybirdChatTools(mcp, owner, permissions);
+            registerMcpEvents(mcp, db, owner, delivery, account => directoryRequest({ owner: account, action: "refresh_delivery" }), account => directoryRequest({ owner: account, action: "delivery_info" }));
+            registerLadybirdChatTools(mcp, owner, permissions, undefined, (account, topic) => {
+                const row = db.prepare("SELECT id FROM demo_subscriptions WHERE owner=? AND topic=? AND expires_at>? ORDER BY expires_at DESC LIMIT 1").get(account, topic, Date.now());
+                return typeof row?.id === "string" ? row.id : undefined;
+            }, account => directoryRequest({ owner: account, action: "refresh_delivery" }));
             if (process.env.LADYBIRD_TAB_REVIEW === "1") registerTabReview(mcp, owner);
         });
         const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });

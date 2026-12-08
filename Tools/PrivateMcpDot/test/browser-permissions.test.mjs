@@ -35,6 +35,29 @@ function fixture() {
 const idOf = row => new URL(row.settings_url).pathname.split("/").pop();
 const grant = { mode: "full", documents: true, events: false, administration: false };
 
+test("an A2F event grant resumes the exact subscription without requiring documents or JavaScript", () => {
+    const f = fixture();
+    try {
+        const chatId = "chat_" + "1".repeat(36);
+        const request = f.store.request("work", "https://web.whatsapp.com/", "/", {
+            events: true,
+            continuation: { tool: "set_whatsapp_chat_subscription", containerId: "work", action: "subscribe", chatId },
+        });
+        f.store.save(
+            idOf(request),
+            { mode: "read_only", documents: false, events: true, administration: false },
+            "accepted"
+        );
+        const event = permissionChangeEvent(readPermissions(f.path));
+        assert.equal(event.tipo, "whatsapp_subscription_authorized");
+        assert.deepEqual(event.tool_args, { containerId: "work", action: "subscribe", chatId });
+        assert.equal(f.store.current("work", "https://web.whatsapp.com/").mode, "read_only");
+        assert.equal(f.store.current("personal", "https://web.whatsapp.com/").events, false);
+    } finally {
+        f.close();
+    }
+});
+
 test("new sites inherit navigation/read while grants are bound to profile, origin and path", () => {
     const f = fixture();
     try {

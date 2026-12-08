@@ -2,8 +2,7 @@
   {
     "id": "documentos-whatsapp",
     "name": "Documentos de WhatsApp",
-    "description": "Busca archivos compartidos y lee PDFs de un chat de WhatsApp en Work.",
-    "container_id": "work",
+    "description": "Busca archivos compartidos y lee PDFs en el perfil solicitado, según sus permisos por página.",
     "origin": "https://web.whatsapp.com",
     "page": "/"
   }

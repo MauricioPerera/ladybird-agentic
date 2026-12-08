@@ -34,7 +34,7 @@ class ScopedSkills:
         return [
             binding
             for binding in self.bindings
-            if binding["container_id"] == container_id
+            if binding.get("container_id", container_id) == container_id
             and binding["origin"] == origin
             and (path == binding["page"].rstrip("/") or path.startswith(binding["page"].rstrip("/") + "/"))
         ]

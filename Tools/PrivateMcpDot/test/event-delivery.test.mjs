@@ -345,7 +345,15 @@ test("the Unix broker stops delivery after the connector acknowledges unsubscrib
         });
         const broker = await listen(createServer(createEventDeliveryApp(delivery)), socket);
         servers.push(broker);
-        const connector = await listen(createServer(createConnector(db, origin, token, delivery)), 0, "127.0.0.1");
+        const connector = await listen(
+            createServer(
+                createConnector(db, origin, token, delivery, owner, undefined, async () => ({
+                    event: { arguments: { topic } },
+                }))
+            ),
+            0,
+            "127.0.0.1"
+        );
         servers.push(connector);
         const resource = new URL("/mcp", origin).href;
         db.prepare("INSERT INTO demo_oauth_tokens VALUES (?, ?, ?, ?, ?)").run(
@@ -357,7 +365,7 @@ test("the Unix broker stops delivery after the connector acknowledges unsubscrib
         );
         const secret = "whsec_" + randomBytes(32).toString("base64");
         let requestId = 0;
-        async function mcp(method, url) {
+        async function mcp(method, url, selectedTopic = topic) {
             const request = await fetch("http://127.0.0.1:" + connector.address().port + "/mcp", {
                 method: "POST",
                 signal: AbortSignal.timeout(5000),
@@ -372,7 +380,7 @@ test("the Unix broker stops delivery after the connector acknowledges unsubscrib
                     method,
                     params: {
                         name: eventName,
-                        arguments: { topic },
+                        arguments: { topic: selectedTopic },
                         delivery: { mode: "webhook", url, ...(method === "events/subscribe" ? { secret } : {}) },
                     },
                 }),
@@ -382,20 +390,32 @@ test("the Unix broker stops delivery after the connector acknowledges unsubscrib
         }
         const generation = db.prepare("SELECT generation FROM demo_subscription_grants WHERE id = ?");
         const subscribe = (url = target) => mcp("events/subscribe", url);
+        const definitions = await mcp("events/list");
+        assert.equal(definitions.result.events[0].inputSchema.properties.topic.const, topic);
+        assert.equal((await mcp("events/subscribe", target, "wrong-topic")).error.code, -32602);
+        assert.equal(verifications, 0);
         assert.equal((await subscribe()).result.id, id);
         const oldGrant = { id, generation: generation.get(id).generation };
         assert.equal((await subscribe()).result.id, id);
         assert.equal(generation.get(id).generation, oldGrant.generation);
         assert.equal((await subscribe("https://example.test/webhook")).error.code, -32602);
         assert.equal(verifications, 2);
-        assert.equal((await subscribe(target + "-second")).error.code, -32602);
+        const replacement = await subscribe(target + "-second");
+        assert.match(replacement.result.id, /^[a-f0-9]{64}$/);
+        assert.notEqual(replacement.result.id, id);
+        assert.equal(await deliverEvent(owner, oldGrant, event("c", "old Dot after replacement"), socket), 410);
         assert.equal(db.prepare("SELECT count(*) AS n FROM demo_subscriptions").get().n, 1);
+        // Repeat the same handover with a third, newly-created Dot.
+        assert.ok((await subscribe(target + "-third")).result.id);
+        assert.equal(db.prepare("SELECT count(*) AS n FROM demo_subscriptions").get().n, 1);
+        assert.equal((await subscribe()).result.id, id);
+        oldGrant.generation = generation.get(id).generation;
 
         assert.equal(
             await deliverEvent(
                 owner,
                 oldGrant,
-                { ...event("a", "active"), eventId: "wa_file_" + "a".repeat(64) },
+                { ...event("a", "active" + "x".repeat(5000)), eventId: "browser_permission_" + "a".repeat(64) },
                 socket
             ),
             204
@@ -421,7 +441,7 @@ test("the Unix broker stops delivery after the connector acknowledges unsubscrib
         assert.notEqual(oldGrant.generation, newGrant.generation);
         assert.equal(await deliverEvent(owner, oldGrant, event("c", "stale after reauthorization"), socket), 410);
         assert.equal(await deliverEvent(owner, newGrant, event("d", "new authorization"), socket), 204);
-        assert.deepEqual(arrivals, ["active", "in-flight", "new authorization"]);
+        assert.deepEqual(arrivals, ["active" + "x".repeat(5000), "in-flight", "new authorization"]);
     } finally {
         finishVerification.resolve();
         for (const server of servers.reverse()) {

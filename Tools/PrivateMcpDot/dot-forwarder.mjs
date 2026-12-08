@@ -1,3 +1,4 @@
+import { selectedChatEvent } from "./selected-chat-event.mjs";
 import { pdfToolResult } from "./pdf-tool-result.mjs";
 import { readPermissions, effectivePermission, permissionChangeEvent } from "./browser-permissions.mjs";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
@@ -14,16 +15,16 @@ import { profileEventParts, profilePattern, whatsappProfiles } from "./dot-whats
 const state = process.env.STATE_DIRECTORY;
 const config = JSON.parse(readFileSync(join(process.env.RUNTIME_DIRECTORY, "subscription.json"), "utf8"));
 const sha256 = value => createHash("sha256").update(value).digest("hex");
-const refreshMs = config.subscription ? 5 * 60_000 : 30_000;
+const refreshMs = 5 * 60_000;
 const deadline = Math.min(config.subscription?.expires ?? Infinity, Date.now() + refreshMs);
 const chatEventsKey = "Symbol.for('ladybird.whatsapp.chat-events.observer.v1')";
 const chatEventsObserver = readFileSync(new URL("./whatsapp-chat-events.js", import.meta.url), "utf8");
-const selectedChatsKey = "Symbol.for('ladybird.whatsapp.selected-chats.observer.v2')";
+const selectedChatsKey = "Symbol.for('ladybird.whatsapp.selected-chats.observer.v3')";
 const selectedChatsSource = readFileSync(new URL("./whatsapp-selected-chats.js", import.meta.url), "utf8");
 const installChatEvents = `const { Chat, Msg } = window.require('WAWebCollections');
 const me = window.require('WAWebUserPrefsMeUser');
 const own = new Set([me.getMaybeMePnUser?.(), me.getMaybeMeLidUser?.(), me.getMaybeMeUser?.()]
-    .map(id => typeof id === 'string' ? id : id?._serialized).filter(Boolean));
+    .map(id => typeof id === 'string' ? id : (id?._serialized ?? id?.$1)).filter(Boolean));
 return (${chatEventsObserver})(Chat, Msg, own, Math.floor(Date.now() / 1000));`;
 let lastStatus;
 
@@ -81,28 +82,26 @@ if (
     db.exec("ALTER TABLE events ADD COLUMN generation TEXT");
 }
 const settings = whatsappProfiles();
-const profiles = new Map(
-    [...settings].map(([containerId, selfPdfNotBefore]) => [
+function profileEntry(containerId, selfPdfNotBefore = 0) {
+    return {
         containerId,
-        {
-            containerId,
-            selfPdfNotBefore,
-            directory: createChatDirectory(
-                db,
-                key,
-                config.owner,
-                findSharedFiles,
-                readSharedPdf,
-                archiveRequest,
-                readMessages,
-                containerId
-            ),
-            tabId: undefined,
-            watchedVersion: -1,
-            nextDirectoryRead: 0,
-        },
-    ])
-);
+        selfPdfNotBefore,
+        directory: createChatDirectory(
+            db,
+            key,
+            config.owner,
+            findSharedFiles,
+            readSharedPdf,
+            archiveRequest,
+            readMessages,
+            containerId
+        ),
+        tabId: undefined,
+        watchedVersion: -1,
+        nextDirectoryRead: 0,
+    };
+}
+const profiles = new Map([...settings].map(([id, since]) => [id, profileEntry(id, since)]));
 const schedule = db.prepare(
     "INSERT OR IGNORE INTO events(id, received, payload, due, watch_id, generation) VALUES (?, ?, ?, ?, ?, ?)"
 );
@@ -197,27 +196,8 @@ function queuePermissionChanges() {
 }
 
 function queueWatched({ directory, containerId }, message) {
-    const watch = typeof message?.watchId === "string" ? directory.active(message.watchId) : null;
-    if (
-        !watch ||
-        typeof message.messageId !== "string" ||
-        !Number.isSafeInteger(message.timestamp) ||
-        !Number.isSafeInteger(message.observed) ||
-        message.observed < watch.since ||
-        message.timestamp < Math.floor(watch.since / 1000)
-    )
-        return;
-    const id = "wa_" + sha256(JSON.stringify(["ladybird-selected-chat", watch.id, message.messageId]));
-    if (bufferedIds.has(id)) return;
-    const envelope = {
-        source: "whatsapp",
-        tipo: "subscribed_activity",
-        containerId,
-        chat_id: watch.id,
-        [watch.kind === "group" ? "grupo" : "chat"]: watch.name,
-        wa_message_id: id,
-    };
-    enqueue(id, message.timestamp, envelope, watch.id);
+    const event = selectedChatEvent(directory, containerId, message);
+    if (event) enqueue(event.id, event.timestamp, event.envelope, event.watchId);
 }
 
 function queueChatEvent({ directory, containerId }, event) {
@@ -571,6 +551,7 @@ async function connect() {
     await rpc("notifications/initialized", {}, true);
 }
 
+const missingTabs = new Map();
 async function resolveTab(containerId, tabs) {
     const options = tabs.filter(tab => {
         try {
@@ -580,6 +561,12 @@ async function resolveTab(containerId, tabs) {
         }
     });
     if (options.length === 0) {
+        // Let configured browser bootstrap restore its tabs before opening one.
+        // This also coalesces repeated attempts while a tab is being created.
+        const missingSince = missingTabs.get(containerId) ?? Date.now();
+        missingTabs.set(containerId, missingSince);
+        if (Date.now() - missingSince < 10000) return undefined;
+        missingTabs.set(containerId, Date.now());
         await tool("open_tab", {
             url: "https://web.whatsapp.com/",
             container_id: containerId,
@@ -588,7 +575,11 @@ async function resolveTab(containerId, tabs) {
         });
         return undefined;
     }
-    if (options.length !== 1) throw new Error("La pestaña de WhatsApp es ambigua");
+    missingTabs.delete(containerId);
+    // Same-origin tabs in one container share the same authenticated account.
+    // Startup restoration and bootstrap may briefly open the same site twice.
+    // Keep a deterministic existing tab instead of disabling all subscriptions.
+    options.sort((a, b) => (a.tab_id ?? a.id) - (b.tab_id ?? b.id));
     return options[0].tab_id ?? options[0].id;
 }
 
@@ -600,7 +591,7 @@ async function refreshDirectory({ tabId, directory }) {
                 tab_id: tabId,
                 script: `
             const { Chat } = window.require('WAWebCollections');
-            const serialize = id => typeof id === 'string' ? id : id?._serialized;
+            const serialize = id => typeof id === 'string' ? id : (id?._serialized ?? id?.$1);
             const me = window.require('WAWebUserPrefsMeUser');
             const own = new Set([me.getMaybeMePnUser?.(), me.getMaybeMeLidUser?.(), me.getMaybeMeUser?.()]
                 .map(serialize).filter(Boolean));
@@ -613,6 +604,7 @@ async function refreshDirectory({ tabId, directory }) {
                     .some(participant => own.has(serialize(participant.id)) || participant.contact?.isMe === true);
             }).map(chat => ({
                 remote:serialize(chat.id), alias:serialize(chat.contact?.id),
+                isSelf:chat.contact?.isMe === true || own.has(serialize(chat.id)) || own.has(serialize(chat.contact?.id)),
                 name:chat.groupMetadata?.subject ?? chat.contact?.name ?? chat.name ?? chat.formattedTitle,
             }));
             return {ladybirdToDot:true, message:{page, total:rows.length}};
@@ -637,12 +629,12 @@ async function configureWatches({ tabId, directory, selfPdfNotBefore }) {
         const installed = (${selectedChatsSource})(Msg);
         if (installed) {
             const own = [];
-            if (${Boolean(selfPdfNotBefore)}) {
+            {
                 const me = window.require("WAWebUserPrefsMeUser");
                 own.push(...[me.getMaybeMePnUser?.(), me.getMaybeMeLidUser?.(), me.getMaybeMeUser?.()]
-                    .map(id => typeof id === "string" ? id : id?._serialized).filter(Boolean));
+                    .map(id => typeof id === "string" ? id : (id?._serialized ?? id?.$1)).filter(Boolean));
             }
-            globalThis[${selectedChatsKey}].update(${JSON.stringify(directory.watches())}, own);
+            globalThis[${selectedChatsKey}].update(${JSON.stringify(directory.watches())}, own, ${Boolean(selfPdfNotBefore)});
         }
         return {ladybirdToDot:true, message:{installed}};
     `,
@@ -653,12 +645,22 @@ async function configureWatches({ tabId, directory, selfPdfNotBefore }) {
     return version;
 }
 
+let refreshRequested = false;
 const socketEnabled = process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === "1";
+const directoryProfiles = new Map([...profiles].map(([id, profile]) => [id, profile.directory]));
 const directoryServer = createChatDirectoryServer(
-    new Map([...profiles].map(([id, profile]) => [id, profile.directory])),
+    directoryProfiles,
     config.owner,
     (method, args) => callPrivateGateway(method, args, 6500),
-    (method, params) => rpc(method, params, false, true)
+    (method, params) => rpc(method, params, false, true),
+    () => ({
+        ready: Boolean(callback()),
+        connectionId: callback()?.id,
+        event: { name: eventName, arguments: { topic: config.topic } },
+    }),
+    () => {
+        refreshRequested = true;
+    }
 );
 if (socketEnabled) await directoryServer.start();
 const target = eventSubscription;
@@ -683,23 +685,55 @@ function invalidate(profile) {
     profile.directory.invalidate();
 }
 
+async function stopPageMonitoring(tabId) {
+    await tool("eval_js", {
+        tab_id: tabId,
+        script: `
+                for (const key of [${chatEventsKey}, ${selectedChatsKey}, Symbol.for('ladybird.whatsapp.self-signal-observer.v2'), Symbol.for('ladybird.whatsapp.self-pdfs.v2'), Symbol.for('ladybird.whatsapp.attachment-links.v3')])
+                    globalThis[key]?.stop?.();
+                return { stopped: true };
+            `,
+    });
+}
+
+function readingAllowed(containerId) {
+    if (!process.env.LADYBIRD_PERMISSIONS_FILE) return true;
+    try {
+        return (
+            effectivePermission(
+                readPermissions(process.env.LADYBIRD_PERMISSIONS_FILE),
+                containerId,
+                "https://web.whatsapp.com/"
+            ).mode !== "blocked"
+        );
+    } catch {
+        return false;
+    }
+}
+
 async function observe(profile, tabs) {
+    if (!readingAllowed(profile.containerId)) {
+        if (profile.tabId !== undefined) await stopPageMonitoring(profile.tabId);
+        invalidate(profile);
+        return;
+    }
+    const hasTab = tabs.some(
+        tab => tab.container_id === profile.containerId && tab.url?.startsWith("https://web.whatsapp.com/")
+    );
+    if (!hasTab && !profile.selfPdfNotBefore && !profile.directory.watches().length) return;
     const tabId = await resolveTab(profile.containerId, tabs);
     if (tabId === undefined || profile.tabId !== tabId) {
         invalidate(profile);
         profile.tabId = tabId;
     }
     if (tabId === undefined) return;
+    if (socketEnabled && Date.now() >= profile.nextDirectoryRead) {
+        await refreshDirectory(profile);
+        profile.nextDirectoryRead = Date.now() + 12_000;
+    }
     if (!eventPermission(profile.containerId)) {
         if (profile.monitoringDisabled !== true) {
-            await tool("eval_js", {
-                tab_id: tabId,
-                script: `
-                for (const key of [${chatEventsKey}, ${selectedChatsKey}, Symbol.for('ladybird.whatsapp.self-signal-observer.v2'), Symbol.for('ladybird.whatsapp.self-pdfs.v2'), Symbol.for('ladybird.whatsapp.attachment-links.v3')])
-                    globalThis[key]?.stop?.();
-                return { stopped: true };
-            `,
-            });
+            await stopPageMonitoring(tabId);
         }
         profile.monitoringDisabled = true;
         return;
@@ -724,10 +758,6 @@ async function observe(profile, tabs) {
     for (const change of result.changes) queueChatEvent(profile, change);
     if (socketEnabled) {
         for (const message of result.watched) queueWatched(profile, message);
-        if (Date.now() >= profile.nextDirectoryRead) {
-            await refreshDirectory(profile);
-            profile.nextDirectoryRead = Date.now() + 12_000;
-        }
         if (!result.watchedActive || profile.watchedVersion !== profile.directory.version) {
             profile.watchedVersion = await configureWatches(profile);
         }
@@ -735,7 +765,7 @@ async function observe(profile, tabs) {
 }
 
 let connected = false;
-while (Date.now() < deadline) {
+while (Date.now() < deadline && !refreshRequested) {
     let browser;
     try {
         if (!connected) await connect();
@@ -753,6 +783,12 @@ while (Date.now() < deadline) {
         status("Esperando el MCP nativo de Ladybird.");
     }
     if (browser) {
+        for (const id of browser.allowed) {
+            if (!profilePattern.test(id) || profiles.has(id)) continue;
+            const profile = profileEntry(id);
+            profiles.set(id, profile);
+            directoryProfiles.set(id, profile.directory);
+        }
         await Promise.all(
             [...profiles.values()].map(async profile => {
                 if (!browser.allowed.has(profile.containerId)) {

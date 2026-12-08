@@ -123,16 +123,30 @@ function continuationFor(value, profile) {
     if (
         !value ||
         value.containerId !== profile ||
-        !["read_whatsapp_shared_pdf", "archive_whatsapp_attachment", "read_archived_attachment"].includes(value.tool)
+        ![
+            "read_whatsapp_shared_pdf",
+            "archive_whatsapp_attachment",
+            "read_archived_attachment",
+            "set_whatsapp_chat_subscription",
+        ].includes(value.tool)
     )
         return undefined;
+    if (value.tool === "set_whatsapp_chat_subscription") {
+        if (
+            value.action !== "subscribe" ||
+            typeof value.chatId !== "string" ||
+            !/^chat_[0-9a-f]{36}$/.test(value.chatId)
+        )
+            return undefined;
+        return { tool: value.tool, containerId: profile, action: "subscribe", chatId: value.chatId };
+    }
     const result = { tool: value.tool, containerId: profile };
     for (const key of ["chatId", "filename", "archiveId", "kind", "mode"]) {
         if (typeof value[key] === "string" && value[key].length <= 300) result[key] = value[key];
     }
     if (Number.isInteger(value.position) && value.position >= 1 && value.position <= 10)
         result.position = value.position;
-    return Buffer.byteLength(JSON.stringify(result)) <= 700 ? result : undefined;
+    return Buffer.byteLength(JSON.stringify(result)) <= 4096 ? result : undefined;
 }
 
 export function permissionChangeEvent(policy) {
@@ -150,6 +164,14 @@ export function permissionChangeEvent(policy) {
     if (!target) return base;
     const { tool, ...args } = target;
     const resume = { source: "ladybird", revision: policy.revision, authorization: "standing_permission" };
+    if (tool === "set_whatsapp_chat_subscription")
+        return {
+            ...resume,
+            tipo: "whatsapp_subscription_authorized",
+            containerId: change.containerId,
+            tool,
+            tool_args: args,
+        };
     return tool === "read_whatsapp_shared_pdf"
         ? { ...resume, tipo: "whatsapp_pdf_approved", ...args }
         : { ...resume, tipo: "whatsapp_archive_approved", containerId: change.containerId, tool, tool_args: args };
@@ -286,7 +308,11 @@ export function createBrowserPermissions(db, { path, origin, owner, now = () => 
                         path: rule.path,
                         mode: rule.mode,
                         changedAt: now(),
-                        ...(rule.documents && rule.mode !== "blocked" && scope.continuation
+                        ...(rule.mode !== "blocked" &&
+                        scope.continuation &&
+                        (scope.continuation.tool === "set_whatsapp_chat_subscription"
+                            ? rule.events
+                            : rule.documents || rule.mode === "full")
                             ? { continuation: scope.continuation }
                             : {}),
                     },

@@ -62,6 +62,7 @@ export function createChatDirectory(
             containerId,
             name: chat.name,
             type: chat.kind,
+            isSelf: chat.isSelf === true,
             subscribed,
             state: discovered ? "new" : "existing",
             ...(discovered ? { first_seen_at: new Date(discovered * 1000).toISOString() } : {}),
@@ -81,6 +82,7 @@ export function createChatDirectory(
                 containerId,
                 kind,
                 name: cleanName(row.name, kind),
+                isSelf: row.isSelf === true && kind === "direct",
                 alias:
                     kind === "direct" &&
                     typeof row.alias === "string" &&
@@ -113,14 +115,38 @@ export function createChatDirectory(
         }
         if (request.action === "archive_list" || request.action === "archive_read") return archive(request);
         if (!snapshot)
-            return { error: "La sesión de WhatsApp de Ladybird está cargando sus chats. Reintenta en unos segundos." };
+            return {
+                code: "directory_loading",
+                error: "La sesión de WhatsApp de Ladybird está cargando sus chats. Reintenta en unos segundos.",
+            };
         if (request.action === "resolve_chat") {
-            const chat = [...snapshot.values()].find(
-                item => item.remote === request.remoteId || item.alias === request.remoteId
-            );
-            return chat
-                ? { subscription: publicEntry(chat, Boolean(find.get(containerId, chat.id))) }
-                : { error: "El chat no figura en el catálogo del perfil seleccionado." };
+            const query = typeof request.query === "string" ? request.query.trim().toLocaleLowerCase() : null;
+            const entries = [...snapshot.values()].filter(item => request.self !== true || item.isSelf);
+            const matches = request.remoteId
+                ? entries.filter(item => item.remote === request.remoteId || item.alias === request.remoteId)
+                : query
+                  ? entries.filter(item => item.name.toLocaleLowerCase().includes(query))
+                  : entries;
+            const exact = query ? matches.filter(item => item.name.toLocaleLowerCase() === query) : [];
+            const candidates = exact.length ? exact : matches;
+            const offset = Number.isSafeInteger(request.offset) ? Math.max(0, request.offset) : 0;
+            const limit = Number.isSafeInteger(request.limit) ? Math.max(1, Math.min(request.limit, 100)) : 100;
+            const rows = candidates
+                .slice(offset, offset + limit)
+                .map(chat => publicEntry(chat, Boolean(find.get(containerId, chat.id))));
+            return {
+                containerId,
+                ...(candidates.length === 1 ? { subscription: rows[0] } : {}),
+                chats: rows,
+                total: candidates.length,
+                nextOffset: offset + limit < candidates.length ? offset + limit : null,
+                ...(candidates.length > 1
+                    ? { message: "Selecciona el chatId correcto; no se modificó ninguna suscripción." }
+                    : {}),
+                ...(candidates.length === 0
+                    ? { error: "El chat no figura en el catálogo del perfil seleccionado." }
+                    : {}),
+            };
         }
         if (["files", "read_pdf", "archive_save", "read_messages"].includes(request.action)) {
             const chat = snapshot.get(request.chatId);
@@ -171,7 +197,7 @@ export function createChatDirectory(
             const chat = snapshot.get(request.chatId);
             if (!chat) return { error: "Ese chat ya no está disponible en el listado actual." };
             if (save.run(chat.id, chat.remote, chat.name, chat.kind, Date.now(), containerId).changes) version += 1;
-            return { subscription: publicEntry(chat, true), delivery: "new_activity_without_content" };
+            return { subscription: publicEntry(chat, true), delivery: "new_messages_with_content" };
         }
         if (request.action !== "list") return { error: "Operación desconocida." };
         const selected = new Set(all.all(containerId).map(row => row.id));
@@ -236,7 +262,14 @@ export function createChatDirectory(
     };
 }
 
-export function createChatDirectoryServer(profiles, owner, callBrowser, callNative) {
+export function createChatDirectoryServer(
+    profiles,
+    owner,
+    callBrowser,
+    callNative,
+    deliveryStatus = () => null,
+    refreshDelivery = () => {}
+) {
     const server = createServer(socket => {
         let request = "";
         socket.setEncoding("utf8");
@@ -259,10 +292,25 @@ export function createChatDirectoryServer(profiles, owner, callBrowser, callNati
                 if (input.action === "archive_read") socket.setTimeout(310_000);
                 if (input.owner !== owner) {
                     response = { error: "No autorizado para este perfil." };
+                } else if (input.action === "delivery_info") {
+                    const transport = deliveryStatus();
+                    response = { event: transport?.event };
+                } else if (input.action === "refresh_delivery") {
+                    refreshDelivery();
+                    response = { refreshing: true };
                 } else if (input.action === "native_mcp") {
                     socket.setTimeout(132_000);
                     if (
-                        !["tools/list", "tools/call"].includes(input.method) ||
+                        ![
+                            "tools/list",
+                            "tools/call",
+                            "server/discover",
+                            "skills/list",
+                            "skills/get",
+                            "resources/list",
+                            "resources/read",
+                            "resources/directory/read",
+                        ].includes(input.method) ||
                         !input.params ||
                         typeof input.params !== "object" ||
                         Array.isArray(input.params)
@@ -300,6 +348,22 @@ export function createChatDirectoryServer(profiles, owner, callBrowser, callNati
                         response = await callBrowser(input.action, args);
                     } else {
                         response = await directory.request({ ...input, containerId });
+                        if (input.action === "subscribe" && response.subscription) {
+                            const transport = deliveryStatus();
+                            if (transport) {
+                                response.listening = response.listening && transport.ready;
+                                response.status = transport.ready
+                                    ? response.listening
+                                        ? "active"
+                                        : "starting"
+                                    : "event_subscription_required";
+                                response.event = transport.event;
+                                response.connectionId = transport.connectionId;
+                                if (!transport.ready)
+                                    response.message =
+                                        "La selección del chat está guardada, pero aún no hay entrega a Dot. Suscríbete desde este Dot al evento MCP indicado y vuelve a comprobar con subscribe. No afirmes que está activa hasta status=active.";
+                            }
+                        }
                     }
                 }
             } catch {
