@@ -41,7 +41,9 @@ human_approval_args=()
 if [[ -r ${CREDENTIALS_DIRECTORY:?}/human-approval-token ]]; then
   human_approval_args=(--mcp-human-approval-token-file "$CREDENTIALS_DIRECTORY/human-approval-token")
 fi
-/usr/bin/dbus-run-session -- "$app" --profile-path "$profile" --mcp=7334 \
+# Only the wrapper may announce readiness after publishing the native token.
+# The private bus otherwise sends READY=1 before the browser listener exists.
+/usr/bin/env -u NOTIFY_SOCKET /usr/bin/dbus-run-session -- "$app" --profile-path "$profile" --mcp=7334 \
   --mcp-container-policies "${mcp_settings[1]}" \
   --mcp-permissions-file "${LADYBIRD_PERMISSIONS_FILE:?Set the operator-owned permissions file}" \
   --mcp-service-token-file "${CREDENTIALS_DIRECTORY:?}/ladybird-native-service" \
