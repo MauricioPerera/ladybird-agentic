@@ -33,6 +33,13 @@ real con un delegate fixture. `resource-http.test.mjs` usa el SDK y HTTP reales;
 `resource-relay.test.mjs` usa HTTP/socket reales con un servidor de navegador
 fixture. Ninguno equivale por sí solo a una recepción de Dot.
 
+`test_display_readiness.py` arranca Xvfb real con una Xauthority temporal y recibe
+el aviso del `systemd-notify` real por su socket, incluido el barrier. Una única
+conexión `xdpyinfo` posterior confirma que la pantalla ya acepta clientes. Los
+casos negativos declaran su servidor ficticio; EOF o pantalla equivocada no
+notifican disponibilidad. Este contrato de arranque no equivale a una prueba del
+gestor systemd completo ni concede permisos del navegador.
+
 La prueba optativa `test/fixtures/native-browser-smoke.py` ejecuta el paquete real
 Qt/renderer con un perfil desechable, OAuth/TOTP y una página ficticia. Comprueba
 la preparación normal por MCP, el gate de sesión humana y la entrega de un clic

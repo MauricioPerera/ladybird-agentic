@@ -3,6 +3,7 @@ Description=Ladybird private VPS display
 
 [Service]
 Type=notify
+NotifyAccess=all
 TimeoutStartSec=15
 User=ladybird-ui
 Group=ladybird-ui

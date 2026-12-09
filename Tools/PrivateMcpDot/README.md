@@ -53,6 +53,10 @@ permisos, reconexión, límites y prueba con renderer real.
 
 Si la instancia utiliza lectores automáticos de páginas sensibles, configura las pestañas iniciales autorizadas antes de arrancarlos. El wrapper anuncia la disponibilidad después de guardar el token del listener nativo y no delega esa señal a su D-Bus privado. La unidad del navegador ejecuta `bootstrap-browser-tabs.py` como `ExecStartPost` y lee opcionalmente `browser-tabs.env`. Por ejemplo, `LADYBIRD_BOOTSTRAP_TABS='[{"container_id":"personal","url":"https://www.linkedin.com/feed/"}]'` abre LinkedIn por el MCP nativo durante el arranque. El Egress Guard sigue aplicándose al resto de la sesión.
 
+La unidad de pantalla espera el evento nativo `-displayfd` de Xvfb antes de
+anunciar disponibilidad a systemd. Un fallo del servidor o una respuesta de otra
+pantalla no emite `READY=1`; la comprobación no consulta la pantalla por reloj.
+
 Los eventos, las suscripciones y el archivo permanecen como servicios de integración. La skill de catálogo usa `set_whatsapp_chat_subscription(action="resolve", query="nombre")` para obtener los IDs opacos por nombre, también en modo lectura sin JavaScript. Resolver conserva el estado de suscripción.
 
 ## Lectura de mensajes recientes en Dot

@@ -159,6 +159,10 @@ jobs:
               run: npm --prefix Tools/PrivateMcpDot test
             - name: Install viewer dependencies
               run: python3 -m pip install -r Tools/PrivateMcpDot/requirements-viewer.txt
+            - name: Install display readiness test dependencies
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils
             - name: Python integration tests
               working-directory: Tools/PrivateMcpDot
               run: python3 -B -m unittest discover -s test -p 'test_*.py'
