@@ -3344,13 +3344,29 @@ mod tests {
 
         let (state, renderer) = new_state(NetworkAccess::Allowed);
         let (msg_tx, mut msg_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (gathered_tx, gathered_rx) = tokio::sync::oneshot::channel();
         let reader_thread = std::thread::spawn(move || {
+            let mut gathered_tx = Some(gathered_tx);
+            let mut gathered_candidates = 0;
             while let Some(received) = renderer.receive() {
                 let (bytes, _) = received.into_parts();
-                if let Ok(message) = ClientMessage::decode(bytes.as_ref(), Vec::new())
-                    && msg_tx.send(message).is_err()
-                {
-                    break;
+                if let Ok(message) = ClientMessage::decode(bytes.as_ref(), Vec::new()) {
+                    let gathering_complete = if let ClientMessage::OnIceCandidate(candidate) = &message {
+                        if candidate.candidate.is_some() {
+                            gathered_candidates += 1;
+                            false
+                        } else {
+                            true
+                        }
+                    } else {
+                        false
+                    };
+                    if msg_tx.send(message).is_err() {
+                        break;
+                    }
+                    if gathering_complete && let Some(sender) = gathered_tx.take() {
+                        let _ = sender.send(gathered_candidates);
+                    }
                 }
             }
         });
@@ -3477,7 +3493,6 @@ mod tests {
         let answer = remote.create_answer(None).await.unwrap();
         assert!(answer.sdp.contains("VP8/90000"));
         assert!(!answer.sdp.contains("H264/90000"));
-        remote.set_local_description(answer.clone()).await.unwrap();
 
         command(
             &state,
@@ -3485,10 +3500,25 @@ mod tests {
                 pc_id: 1,
                 request_id: 3,
                 sdp_type: "answer".to_owned().into(),
-                sdp: answer.sdp.into(),
+                sdp: answer.sdp.clone().into(),
             },
         )
         .await;
+
+        // Both peers must know the remote SDP before trickled candidates are applied.
+        remote.set_local_description(answer).await.unwrap();
+
+        // Exercise the ordering that used to lose every candidate while waiting for the track acknowledgement.
+        // The reader has queued all local candidates before AddVideoTrack can produce its acknowledgement.
+        let gathered_candidates = tokio::time::timeout(Duration::from_secs(5), gathered_rx)
+            .await
+            .expect("timed out gathering local ICE candidates")
+            .expect("ICE gathering reader closed");
+        assert!(
+            gathered_candidates > 0,
+            "expected a local ICE candidate for the loopback peer"
+        );
+        let mut forwarded_early_candidates = 0;
 
         command(
             &state,
@@ -3501,22 +3531,44 @@ mod tests {
         .await;
 
         loop {
-            if let ClientMessage::OnVideoTrackAdded(added) = tokio::time::timeout(Duration::from_secs(5), msg_rx.recv())
+            match tokio::time::timeout(Duration::from_secs(5), msg_rx.recv())
                 .await
                 .expect("timed out waiting for OnVideoTrackAdded")
                 .expect("IPC channel closed")
             {
-                assert_eq!(added.pc_id, 1);
-                assert_eq!(added.sender_id, 1);
-                assert_ne!(added.ssrc, 0);
-                let mime_type = to_string(added.mime_type);
-                assert!(
-                    mime_type.eq_ignore_ascii_case("video/vp8"),
-                    "expected negotiated VP8, got {mime_type}"
-                );
-                break;
+                ClientMessage::OnVideoTrackAdded(added) => {
+                    assert_eq!(added.pc_id, 1);
+                    assert_eq!(added.sender_id, 1);
+                    assert_ne!(added.ssrc, 0);
+                    let mime_type = to_string(added.mime_type);
+                    assert!(
+                        mime_type.eq_ignore_ascii_case("video/vp8"),
+                        "expected negotiated VP8, got {mime_type}"
+                    );
+                    break;
+                }
+                ClientMessage::OnIceCandidate(candidate) => {
+                    if let Some(candidate_value) = to_optional_string(candidate.candidate) {
+                        remote
+                            .add_ice_candidate(RTCIceCandidateInit {
+                                candidate: candidate_value,
+                                sdp_mid: to_optional_string(candidate.sdp_mid),
+                                sdp_mline_index: candidate.sdp_mline_index.map(|value| value as u16),
+                                ..Default::default()
+                            })
+                            .await
+                            .expect("early local ICE candidate rejected by the remote peer");
+                        forwarded_early_candidates += 1;
+                    }
+                }
+                _ => {}
             }
         }
+
+        assert_eq!(
+            forwarded_early_candidates, gathered_candidates,
+            "early ICE candidates were discarded"
+        );
 
         let vp8_keyframe = [0x10u8, 0x00, 0x00, 0x9D, 0x01, 0x2A, 0x10, 0x00, 0x10, 0x00];
         let mut received_assembled = None;
