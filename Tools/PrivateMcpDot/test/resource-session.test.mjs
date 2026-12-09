@@ -361,3 +361,156 @@ test("an old failed snapshot cannot disconnect a replacement subscription", asyn
     assert.deepEqual(sent, []);
     await session.close();
 });
+
+test("a late authorization result cannot deliver a cancelled generation into its replacement stream", async () => {
+    const entered = Promise.withResolvers(),
+        release = Promise.withResolvers();
+    let value = 0,
+        changed,
+        hold = false,
+        checks = 0;
+    const sent = [];
+    const session = new ResourceSession({
+        open: async update => {
+            changed = update;
+            return { change: async () => {}, close() {} };
+        },
+        snapshot: async () => ({ value }),
+        authorized: async () => {
+            if (hold && ++checks === 2) {
+                hold = false;
+                entered.resolve();
+                await release.promise;
+            }
+            return true;
+        },
+        send: async uri => sent.push(uri),
+        disconnected() {},
+    });
+    const uri = "ladybird://tabs";
+    await session.start();
+    await session.subscribe(uri);
+    value++;
+    hold = true;
+    changed(uri);
+    await entered.promise;
+    await session.unsubscribe(uri);
+    await session.subscribe(uri);
+    release.resolve();
+    await session.work.signal(uri);
+    assert.deepEqual(sent, []);
+    assert.equal(session.active, true);
+    assert.equal(session.resources.has(uri), true);
+    await session.close();
+});
+
+test("cancelling during initial authorization prevents a later resource read", async () => {
+    const entered = Promise.withResolvers(),
+        release = Promise.withResolvers();
+    let changed,
+        hold = false,
+        reads = 0;
+    const session = new ResourceSession({
+        open: async update => {
+            changed = update;
+            return { change: async () => {}, close() {} };
+        },
+        snapshot: async () => {
+            reads++;
+            return {};
+        },
+        authorized: async () => {
+            if (hold) {
+                hold = false;
+                entered.resolve();
+                await release.promise;
+            }
+            return true;
+        },
+        send: async () => assert.fail("No cancelled notification"),
+        disconnected() {},
+    });
+    const uri = "ladybird://tabs";
+    await session.start();
+    await session.subscribe(uri);
+    hold = true;
+    changed(uri);
+    await entered.promise;
+    await session.unsubscribe(uri);
+    await session.subscribe(uri);
+    release.resolve();
+    await session.work.signal("barrier");
+    assert.equal(reads, 2);
+    await session.close();
+});
+
+test("a cancelled subscribe cannot acquire its native interest through a replacement connection", async () => {
+    const entered = Promise.withResolvers(),
+        release = Promise.withResolvers();
+    let hold = true;
+    const changes = [];
+    const session = new ResourceSession({
+        open: async () => ({ change: async (method, uri) => changes.push([method, uri]), close() {} }),
+        snapshot: async () => ({}),
+        authorized: async () => {
+            if (hold) {
+                hold = false;
+                entered.resolve();
+                await release.promise;
+            }
+            return true;
+        },
+        send: async () => {},
+        disconnected() {},
+    });
+    const a = "ladybird://console/tab/1",
+        b = "ladybird://console/tab/2";
+    await session.start();
+    const first = Promise.allSettled([session.subscribe(a)]);
+    await entered.promise;
+    await session.unsubscribe(a);
+    await session.subscribe(b);
+    release.resolve();
+    assert.equal((await first)[0].status, "rejected");
+    assert.equal(
+        changes.some(([method, uri]) => method === "resources/subscribe" && uri === a),
+        false
+    );
+    assert.equal(session.resources.has(b), true);
+    await session.close();
+});
+
+for (const initial of [true, false])
+    test(`EOF during ${initial ? "initial" : "duplicate"} reconciliation cannot confirm a disconnected subscription`, async () => {
+        const entered = Promise.withResolvers(),
+            release = Promise.withResolvers();
+        let hold = initial;
+        const session = new ResourceSession({
+            open: async () => ({ change: async () => {}, close() {} }),
+            snapshot: async () => {
+                if (hold) {
+                    hold = false;
+                    entered.resolve();
+                    await release.promise;
+                }
+                return {};
+            },
+            authorized: async () => true,
+            send: async () => {},
+            disconnected() {},
+        });
+        const uri = "ladybird://tabs";
+        await session.start();
+        if (!initial) {
+            await session.subscribe(uri);
+            hold = true;
+        }
+        const result = Promise.allSettled([session.subscribe(uri)]);
+        await entered.promise;
+        session.disconnect();
+        release.resolve();
+        assert.equal((await result)[0].status, "rejected");
+        assert.equal(session.resources.has(uri), !initial);
+        assert.equal(session.active, false);
+        await session.close();
+    });

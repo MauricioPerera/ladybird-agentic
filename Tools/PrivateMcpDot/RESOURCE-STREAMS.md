@@ -21,6 +21,12 @@ text/event-stream`.
 5. `resources/unsubscribe` elimina solo ese interés. `DELETE /mcp` cierra solo
    la sesión pública de ese cliente, sin cerrar sesiones del navegador.
 
+Las comprobaciones posteriores a una espera asíncrona conservan la conexión,
+generación e interés exactos. Un EOF durante el alta o su reconciliación no puede
+confirmar una escucha desconectada; una autorización tardía no inicia una lectura
+o entrega de la generación cancelada. La baja no puede retirar los bytes de una
+entrega que ya se hubiera iniciado antes de observarla.
+
 Los recursos de consola/notificaciones de pestaña quedan vinculados a su perfil y origen iniciales. Una
 migración no traslada la suscripción a otra cuenta. Se comprueban OAuth, la
 lectura nativa y los permisos actuales de eventos de perfil/página antes de

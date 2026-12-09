@@ -94,17 +94,28 @@ export class ResourceSession {
         item.reading = pending;
         return pending;
     }
+    current(uri, item, wire, generation) {
+        return (
+            this.active &&
+            !!wire &&
+            this.wire === wire &&
+            generation === this.generation &&
+            this.resources.get(uri) === item
+        );
+    }
     async inspect(uri, item) {
-        if (this.resources.get(uri) !== item) return;
         const generation = this.generation;
+        const wire = this.wire;
+        if (!this.current(uri, item, wire, generation)) return;
         try {
-            await this.inspectCurrent(uri, item, generation);
+            await this.inspectCurrent(uri, item, wire, generation);
         } catch (error) {
-            if (generation === this.generation && this.resources.get(uri) === item) throw error;
+            if (this.current(uri, item, wire, generation)) throw error;
         }
     }
-    async inspectCurrent(uri, item, generation) {
+    async inspectCurrent(uri, item, wire, generation) {
         if (!(await this.authorized())) throw new Error("Resource authorization expired");
+        if (!this.current(uri, item, wire, generation)) return;
         const value = await this.snapshot(uri);
         if (value === null) throw new ResourceScopeUnavailable("Resource scope unavailable");
         if (item.scope !== undefined && value.scope !== item.scope)
@@ -112,13 +123,14 @@ export class ResourceSession {
         const digest = createHash("sha256")
             .update(JSON.stringify(value.scope === undefined ? value : value.value))
             .digest("hex");
-        if (generation !== this.generation || this.resources.get(uri) !== item) return;
+        if (!this.current(uri, item, wire, generation)) return;
         if (!(await this.authorized())) throw new Error("Resource authorization expired");
+        if (!this.current(uri, item, wire, generation)) return;
         if (value.recheck && !value.recheck())
             throw new ResourceScopeUnavailable("Resource permission changed before delivery");
         const changed = item.digest !== undefined && (item.force || item.digest !== digest);
         if (changed && (await this.send(uri)) === false) return;
-        if (generation !== this.generation || this.resources.get(uri) !== item) return;
+        if (!this.current(uri, item, wire, generation)) return;
         item.scope = value.scope;
         item.digest = digest;
         item.force = false;
@@ -196,8 +208,12 @@ export class ResourceSession {
             await existing.ready.promise;
             if (this.resources.get(uri) !== existing || existing.failed)
                 throw new Error("Initial resource subscription failed or was cancelled");
+            const wire = this.wire;
+            const generation = this.generation;
+            if (!this.current(uri, existing, wire, generation)) throw new Error("Resource stream disconnected");
             try {
                 await this.reconcile(uri, existing);
+                if (!this.current(uri, existing, wire, generation)) throw new Error("Resource stream changed");
             } catch (error) {
                 if (error instanceof ResourceScopeUnavailable && this.resources.get(uri) === existing)
                     await this.unsubscribe(uri);
@@ -212,14 +228,16 @@ export class ResourceSession {
         try {
             if (this.opening) await this.opening;
             else if (!this.wire) await this.connect();
-            if (!this.wire || this.resources.get(uri) !== item || !(await this.authorized()))
-                throw new Error("Resource subscription cancelled or unauthorized");
             wire = this.wire;
+            const generation = this.generation;
+            if (!this.current(uri, item, wire, generation)) throw new Error("Resource subscription cancelled");
+            if (!(await this.authorized()) || !this.current(uri, item, wire, generation))
+                throw new Error("Resource subscription cancelled or unauthorized");
             await this.physical(uri, "resources/subscribe", wire);
             // Native subscribe is acknowledged before this initial read. An
             // invalidation during it waits on ready then performs another read.
             await this.reconcile(uri, item);
-            if (this.resources.get(uri) !== item) throw new Error("Resource subscription cancelled");
+            if (!this.current(uri, item, wire, generation)) throw new Error("Resource subscription cancelled");
             item.initialized = true;
             item.ready.resolve();
             return {};
