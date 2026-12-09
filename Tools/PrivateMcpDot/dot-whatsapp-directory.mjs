@@ -332,7 +332,8 @@ export function createChatDirectoryServer(
     deliveryStatus = () => null,
     refreshDelivery = () => {},
     sourceChanged = () => {},
-    beforeRequest = async () => {}
+    beforeRequest = async () => {},
+    resourceRelay
 ) {
     const server = createServer(socket => {
         let request = "";
@@ -358,6 +359,13 @@ export function createChatDirectoryServer(
                 if (input.owner === owner) await beforeRequest(input);
                 if (input.owner !== owner) {
                     response = { error: "No autorizado para este perfil." };
+                } else if (input.action === "native_resources_info" && resourceRelay) {
+                    response = { available: await resourceRelay.available() };
+                } else if (input.action === "native_resources_open" && resourceRelay) {
+                    await resourceRelay.open(socket);
+                    return;
+                } else if (input.action === "native_resources_change" && resourceRelay) {
+                    response = await resourceRelay.change(input.channel, input.method, input.uri);
                 } else if (input.action === "delivery_info") {
                     const transport = deliveryStatus();
                     response = { event: transport?.event };
@@ -447,11 +455,14 @@ export function createChatDirectoryServer(
     });
 
     return {
-        start: () =>
+        start: (options = { fd: 3 }) =>
             new Promise((resolve, reject) => {
                 server.once("error", reject);
-                server.listen({ fd: 3 }, resolve);
+                server.listen(options, resolve);
             }),
-        close: () => new Promise(resolve => server.close(resolve)),
+        close: () => {
+            resourceRelay?.close();
+            return new Promise(resolve => server.close(resolve));
+        },
     };
 }

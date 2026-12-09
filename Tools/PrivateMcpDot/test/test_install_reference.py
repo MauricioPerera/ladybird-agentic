@@ -55,6 +55,9 @@ class ReferenceInstallerTests(unittest.TestCase):
                 (stage / "etc/systemd/system/ladybird-dot-forwarder.service").read_text(),
             )
             public = (nginx / "ladybird-private-mcp.nginx.conf").read_text()
+            transport = (nginx / "ladybird-mcp-transport.nginx.conf").read_text()
+            self.assertIn("proxy_buffering off;", transport)
+            self.assertIn("proxy_http_version 1.1;", transport)
             self.assertIn("include /etc/nginx/snippets/ladybird-auto-attachment-access.nginx.conf;", public)
             self.assertNotIn("location ^~ /ladybird/auto-attachments/", public)
             self.assertIn(
@@ -63,6 +66,14 @@ class ReferenceInstallerTests(unittest.TestCase):
             )
             self.assertTrue((stage / "usr/local/libexec/ladybird-private-ui/published-attachment-router.ts").is_file())
             runtime = stage / "usr/local/libexec/ladybird-private-ui"
+            for name in (
+                "generic_tab_review.py",
+                "review-http.mjs",
+                "native-resource-relay.mjs",
+                "native-resource-client.mjs",
+                "mcp-resource-http.mjs",
+            ):
+                self.assertEqual((runtime / name).read_bytes(), (ROOT / name).read_bytes())
             self.assertEqual(
                 (runtime / "requirements-viewer.txt").read_bytes(), (ROOT / "requirements-viewer.txt").read_bytes()
             )

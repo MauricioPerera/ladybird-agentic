@@ -2,7 +2,8 @@ import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { connectorInstructions } from "./connector-instructions.mjs";
 import { join } from "node:path";
 import { registerBrowserPermissions } from "./browser-permissions-router.ts";
-import { registerNativeTools } from "./dot-native-tools.mjs";
+import { registerNativeTools, requestNative } from "./dot-native-tools.mjs";
+import { mcpResourceHttp, resourceBackend } from "./mcp-resource-http.mjs";
 import { registerTabReview } from "./dot-tab-review.ts";
 import { createPdfEvents } from "./dot-pdf-event.ts";
 import { whatsappProfiles } from "./dot-whatsapp-profiles.mjs";
@@ -12,7 +13,6 @@ import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middlew
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createDemoAuth, demoAccount, demoScope } from "./dot-demo-auth.ts";
 import { registerMcpEvents } from "./mcp-events.ts";
 import { createEventDelivery, createEventDeliveryApp } from "./event-delivery.ts";
@@ -26,7 +26,8 @@ export function createConnector(
     delivery = createEventDelivery(db),
     accountId = demoAccount,
     pdfEvents?: ReturnType<typeof createPdfEvents>,
-    directoryRequest = requestDirectory
+    directoryRequest = requestDirectory,
+    nativeSocketPath = "/run/ladybird-whatsapp-tools.sock"
 ) {
     const app = express();
     app.disable("x-powered-by");
@@ -34,6 +35,8 @@ export function createConnector(
     const resource = new URL("/mcp", origin);
     const { provider, consent, permissions } = createDemoAuth(db, resource, password, accountId);
     const owner = (auth: AuthInfo) => (auth.extra?.accountId === accountId ? accountId : undefined);
+    const native = (account: string, method: string, params: Record<string, unknown> = {}, clientKey?: string) =>
+        requestNative(account, method, params, clientKey, nativeSocketPath);
     pdfEvents?.registerPublic(app);
     registerPublishedAttachmentAccess(app, accountId, directoryRequest, delivery);
 
@@ -61,67 +64,82 @@ export function createConnector(
         })
     );
 
-    app.post("/mcp", express.json({ limit: "4mb" }), async (req, res) => {
+    const createMcp = (resources?: {
+        subscribe: (uri: string) => Promise<object>;
+        unsubscribe: (uri: string) => Promise<object>;
+    }) => {
         const mcp = new McpServer(
             { name: "ladybird-private-mcp", version: "0.1.0" },
             { instructions: connectorInstructions }
         );
-        registerNativeTools(mcp, owner, () => {
-            if (permissions) registerBrowserPermissions(mcp, owner, permissions);
-            registerMcpEvents(
-                mcp,
-                db,
-                owner,
-                delivery,
-                async (account, scope, registration) => {
-                    if (scope?.operationId) {
-                        if (!registration) throw new Error("Verified operation callback required");
-                        const bound = await directoryRequest({
+        registerNativeTools(
+            mcp,
+            owner,
+            () => {
+                if (permissions) registerBrowserPermissions(mcp, owner, permissions);
+                registerMcpEvents(
+                    mcp,
+                    db,
+                    owner,
+                    delivery,
+                    async (account, scope, registration) => {
+                        if (scope?.operationId) {
+                            if (!registration) throw new Error("Verified operation callback required");
+                            const bound = await directoryRequest({
+                                owner: account,
+                                action: "native_review_bind",
+                                operationId: scope.operationId,
+                                client_key: registration.clientKey,
+                                // Bind only the exact server-validated operation scope.
+                                registration: { ...registration, containerId: scope.containerId, topic: scope.topic },
+                            });
+                            if (bound.bound !== registration.active)
+                                throw new Error("Native review callback was not bound");
+                            return;
+                        }
+                        const applied = await directoryRequest({
                             owner: account,
-                            action: "native_review_bind",
-                            operationId: scope.operationId,
-                            client_key: registration.clientKey,
-                            // Bind only the exact server-validated operation scope.
-                            registration: { ...registration, containerId: scope.containerId, topic: scope.topic },
+                            action: "refresh_delivery",
+                            ...scope,
                         });
-                        if (bound.bound !== registration.active)
-                            throw new Error("Native review callback was not bound");
-                        return;
+                        if (applied.refreshed !== true)
+                            throw new Error("The event source did not acknowledge listener reconciliation");
+                    },
+                    account => directoryRequest({ owner: account, action: "delivery_info" }),
+                    async (account, scope) => {
+                        if (!scope.chatId) return;
+                        const found = await directoryRequest({
+                            owner: account,
+                            action: "resolve_chat",
+                            containerId: scope.containerId,
+                            chatId: scope.chatId,
+                        });
+                        const selected = found.subscription as { id?: string; isSelf?: boolean } | undefined;
+                        if (selected?.id !== scope.chatId || (scope.self && !selected.isSelf))
+                            throw new McpError(
+                                ErrorCode.InvalidParams,
+                                "El filtro no corresponde a una conversación disponible de ese perfil o no es su chat propio."
+                            );
                     }
-                    const applied = await directoryRequest({ owner: account, action: "refresh_delivery", ...scope });
-                    if (applied.refreshed !== true)
-                        throw new Error("The event source did not acknowledge listener reconciliation");
-                },
-                account => directoryRequest({ owner: account, action: "delivery_info" }),
-                async (account, scope) => {
-                    if (!scope.chatId) return;
-                    const found = await directoryRequest({
-                        owner: account,
-                        action: "resolve_chat",
-                        containerId: scope.containerId,
-                        chatId: scope.chatId,
-                    });
-                    const selected = found.subscription as { id?: string; isSelf?: boolean } | undefined;
-                    if (selected?.id !== scope.chatId || (scope.self && !selected.isSelf))
-                        throw new McpError(
-                            ErrorCode.InvalidParams,
-                            "El filtro no corresponde a una conversación disponible de ese perfil o no es su chat propio."
-                        );
-                }
-            );
-            registerLadybirdChatTools(mcp, owner, permissions, directoryRequest);
-            if (process.env.LADYBIRD_TAB_REVIEW !== "0") registerTabReview(mcp, owner);
-        });
-        const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
-        res.once("close", () => {
-            void mcp.close();
-        });
-        await mcp.connect(transport);
-        await transport.handleRequest(req, res, req.body);
-    });
-    app.all("/mcp", (_req, res) => {
-        res.set("Allow", "POST").sendStatus(405);
-    });
+                );
+                registerLadybirdChatTools(mcp, owner, permissions, directoryRequest);
+                if (process.env.LADYBIRD_TAB_REVIEW !== "0") registerTabReview(mcp, owner);
+            },
+            native,
+            resources
+        );
+        return mcp;
+    };
+    app.all(
+        "/mcp",
+        express.json({ limit: "4mb" }),
+        mcpResourceHttp({
+            create: createMcp,
+            owner,
+            verify: (token: string) => provider.verifyAccessToken(token),
+            backend: resourceBackend(accountId, directoryRequest, native, permissions, nativeSocketPath),
+        })
+    );
     return app;
 }
 

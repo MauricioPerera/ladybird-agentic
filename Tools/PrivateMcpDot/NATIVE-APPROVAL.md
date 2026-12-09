@@ -111,8 +111,31 @@ de extensiones. Un flujo que necesite un segundo diálogo requiere otro handoff;
 no se reutiliza la primera decisión. Los prompts demasiado extensos necesitan
 una extensión de inspección/scroll del mismo widget, todavía pendiente. Los
 popovers de permisos de sitios y el alta de Vault son superficies diferentes.
-El modo de revisión de página sin `approvalFor` conserva sus adaptadores
-preexistentes; empaquetar este canal no los fabrica ni los sustituye.
+El modo de revisión de página sin `approvalFor` usa el mismo visor y sesión humana
+con una superficie genérica de una pestaña HTTP(S), incluso en una instalación
+nueva. Conserva los adaptadores preexistentes cuando están instalados. No muestra
+el escritorio, pestañas ajenas ni concede escritura al agente. Los cambios de
+perfil/generación, la revocación y los atajos de la interfaz del navegador no
+adquieren autoridad mediante ese visor.
+
+## Errores de preparación
+
+La ruta normal y la nativa usan `/internal/tab-review`. El cliente verifica estado,
+tamaño y JSON sin publicar cuerpos ni mensajes privados del upstream. Los errores
+incluyen un código estable y `retryable: false`; nunca repiten automáticamente
+una solicitud cuyo efecto pueda ser incierto.
+
+| Código                          | Significado                                                |
+| ------------------------------- | ---------------------------------------------------------- |
+| `REVIEW_CONFIGURATION_REQUIRED` | Falta configuración de instancia o credencial local        |
+| `REVIEW_INVALID_REQUEST`        | Cuerpo o acción de preparación inválidos                   |
+| `REVIEW_SCOPE_UNAVAILABLE`      | Perfil, pestaña o generación no disponibles                |
+| `REVIEW_EXPIRED`                | Revisión vencida                                           |
+| `REVIEW_STATE_CHANGED`          | Cambió el estado; consultar el evento antes de otra acción |
+| `REVIEW_ROUTE_UNAVAILABLE`      | Ruta ausente en un gateway anterior                        |
+| `REVIEW_BRIDGE_UNAUTHORIZED`    | Credencial interna no aceptada                             |
+| `REVIEW_UPSTREAM_UNAVAILABLE`   | Backend no disponible o timeout                            |
+| `REVIEW_INVALID_RESPONSE`       | Respuesta vacía, incompleta, excesiva o no válida          |
 
 Las pruebas Python/Node con backend o proceso simulado verifican sus contratos.
 Las pruebas Qt usan widgets reales. La prueba APT aislada verifica el proxy y

@@ -6,6 +6,7 @@ import { fitEventEnvelope } from "./event-envelope.mjs";
 import { createAttachmentForwarding } from "./dot-attachment-forwarding.mjs";
 import { pdfToolResult } from "./pdf-tool-result.mjs";
 import { consumeResourceEvents, createResourceWorkQueue } from "./native-resource-events.mjs";
+import { createNativeResourceRelay } from "./native-resource-relay.mjs";
 import { readPermissions, effectivePermission, permissionChangeEvent } from "./browser-permissions.mjs";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync, watch } from "node:fs";
@@ -850,7 +851,8 @@ const directoryServer = createChatDirectoryServer(
         if (!["list", "resolve_chat", "subscribe"].includes(input.action)) return;
         const profile = profiles.get(input.containerId);
         if (profile?.tabId !== undefined && readingAllowed(profile.containerId)) await refreshDirectory(profile);
-    }
+    },
+    createNativeResourceRelay()
 );
 if (socketEnabled) await directoryServer.start();
 target = eventSubscription;

@@ -52,6 +52,7 @@ private:
 
     ErrorOr<void> on_new_client();
     void remove_connection(Connection&);
+    RefPtr<Connection> resource_stream(StringView consumer) const;
 
     MCPDelegate& m_delegate;
     NonnullRefPtr<Core::TCPServer> m_server;

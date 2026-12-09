@@ -84,7 +84,9 @@ export function createDemoAuth(db: DatabaseSync, resource: URL, password: string
     const codes = new Map<string, Authorization>();
     const identityDb = process.env.LADYBIRD_IDENTITY_DB ? new DatabaseSync(process.env.LADYBIRD_IDENTITY_DB) : db;
     const authenticator = createTotpGate(identityDb, password, resource.origin, now);
-    const humanSessions = createHumanSessions(db, resource.origin, accountId, otp => authenticator.verify(otp));
+    const humanSessions = createHumanSessions(db, resource.origin, accountId, (otp: string) =>
+        authenticator.verify(otp)
+    );
     const permissions = process.env.LADYBIRD_PERMISSIONS_FILE
         ? createBrowserPermissions(identityDb, {
               path: process.env.LADYBIRD_PERMISSIONS_FILE,

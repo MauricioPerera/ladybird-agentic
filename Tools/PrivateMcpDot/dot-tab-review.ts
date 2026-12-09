@@ -1,6 +1,7 @@
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { authenticatedReviewClient } from "./native-review-dispatch.mjs";
+import { readReviewResponse, reviewFailure } from "./review-http.mjs";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -42,14 +43,21 @@ export function registerTabReview(mcp: McpServer, accountFromAuth: (auth: AuthIn
             if (!ctx.authInfo || !accountFromAuth(ctx.authInfo)) {
                 return { isError: true, content: [{ type: "text", text: "Se requiere la cuenta autorizada." }] };
             }
-            const credentials = process.env.CREDENTIALS_DIRECTORY;
-            if (!credentials) throw new Error("Missing credential directory");
-            const token = readFileSync(join(credentials, "ladybird-document-approval"), "ascii").trim();
-            const response = await fetch(
-                args.approvalFor
-                    ? "http://127.0.0.1:7331/internal/tab-review"
-                    : "http://127.0.0.1:7331/internal/linkedin-publication",
-                {
+            let token;
+            try {
+                const credentials = process.env.CREDENTIALS_DIRECTORY;
+                if (!credentials) throw new Error();
+                token = readFileSync(join(credentials, "ladybird-document-approval"), "ascii").trim();
+                if (!token) throw new Error();
+            } catch {
+                return {
+                    isError: true,
+                    content: [{ type: "text", text: JSON.stringify(reviewFailure("REVIEW_CONFIGURATION_REQUIRED")) }],
+                };
+            }
+            let result;
+            try {
+                const response = await fetch("http://127.0.0.1:7331/internal/tab-review", {
                     method: "POST",
                     headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -60,9 +68,11 @@ export function registerTabReview(mcp: McpServer, accountFromAuth: (auth: AuthIn
                         }),
                     }),
                     signal: AbortSignal.timeout(20_000),
-                }
-            );
-            const result = await response.json();
+                });
+                result = await readReviewResponse(response);
+            } catch {
+                result = reviewFailure("REVIEW_UPSTREAM_UNAVAILABLE");
+            }
             return {
                 ...(result.error && { isError: true }),
                 content: [{ type: "text", text: JSON.stringify(result) }],

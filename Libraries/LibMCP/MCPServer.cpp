@@ -1438,6 +1438,9 @@ static JsonObject build_server_capabilities(bool webmcp_only = false)
     skills_ext.set("directoryRead"sv, true);
     JsonObject extensions_cap;
     extensions_cap.set("io.modelcontextprotocol/skills"sv, move(skills_ext));
+    JsonObject resource_streams;
+    resource_streams.set("version"sv, 1);
+    extensions_cap.set("io.ladybird/resource-streams"sv, move(resource_streams));
     capabilities.set("extensions"sv, move(extensions_cap));
     return capabilities;
 }
@@ -1525,6 +1528,17 @@ public:
     bool is_sse_stream() const { return m_is_sse_stream; }
     bool is_human_stream() const { return m_is_sse_stream && m_human_request; }
     bool owns_human_stream(StringView id) const { return !m_closed && is_human_stream() && m_human_stream_id == id; }
+    bool owns_resource_stream(StringView consumer) const { return !m_closed && m_is_sse_stream && !m_human_request && !m_resource_consumer.is_empty() && m_resource_consumer == consumer; }
+    bool legacy_resource_stream() const { return !m_closed && m_is_sse_stream && !m_human_request && m_resource_consumer.is_empty(); }
+    bool observes_resource(StringView uri) const { return !m_closed && m_resource_subscriptions.contains(uri); }
+    bool subscribe_resource(String uri)
+    {
+        if (!m_resource_subscriptions.contains(uri) && m_resource_subscriptions.size() >= MAX_SUBSCRIBED_RESOURCES)
+            return false;
+        m_resource_subscriptions.set(move(uri));
+        return true;
+    }
+    void unsubscribe_resource(StringView uri) { m_resource_subscriptions.remove(uri); }
     void send_human_event(JsonObject event)
     {
         event.set("seq"sv, ++m_human_sequence);
@@ -1755,6 +1769,20 @@ private:
             return; // Never JSON-RPC, tools/call, artifacts or an agent context.
         }
 
+        if (auto consumer = find_header(request, "X-Ladybird-Resource-Consumer"sv); consumer.has_value()) {
+            if (m_service_request || count_headers(request, "X-Ladybird-Resource-Consumer"sv) != 1 || consumer->length() != 43) {
+                send_http_text_error(400, "Invalid resource stream consumer"sv);
+                return;
+            }
+            for (auto ch : *consumer) {
+                if (!is_ascii_alphanumeric(ch) && ch != '-' && ch != '_') {
+                    send_http_text_error(400, "Invalid resource stream consumer"sv);
+                    return;
+                }
+            }
+            m_resource_consumer = String::from_utf8_without_validation(consumer->bytes());
+        }
+
         if (auto session_header = find_header(request, "Mcp-Session-Id"sv); session_header.has_value()) {
             auto trimmed_session = session_header->trim_whitespace();
             if (!constant_time_equals(trimmed_session.bytes(), m_server->session_id().bytes())) {
@@ -1935,11 +1963,21 @@ private:
                 send_http_text_error(406, "Not Acceptable: Accept header must include text/event-stream"sv);
                 return;
             }
+            if (!m_resource_consumer.is_empty() && m_server->resource_stream(m_resource_consumer)) {
+                send_http_text_error(409, "Resource stream consumer is already connected"sv);
+                return;
+            }
             open_sse_stream();
             return;
         }
 
         if (request.method() == HTTP::HttpRequest::Method::DELETE) {
+            if (!m_resource_consumer.is_empty()) {
+                if (auto stream = m_server->resource_stream(m_resource_consumer))
+                    stream->close_later();
+                send_raw_http_response(200, "application/json; charset=utf-8"sv, "{\"ok\":true}"sv);
+                return;
+            }
             m_server->close_all_sse_streams();
             m_server->m_subscribed_resources.clear();
             m_server->m_delegate.on_mcp_session_closed();
@@ -2283,6 +2321,27 @@ private:
                 send_json_rpc_error(id, -32602, "Invalid params: Unsupported subscribable resource URI (expected ladybird://tabs, ladybird://console/tab/<id>, ladybird://notifications*, or ladybird://downloads*)"sv);
                 return;
             }
+            if (!m_resource_consumer.is_empty()) {
+                auto stream = m_server->resource_stream(m_resource_consumer);
+                if (!stream) {
+                    send_json_rpc_error(id, -32000, "Connect the owned resource stream before subscribing"sv);
+                    return;
+                }
+                m_server->m_delegate.resources_read(*normalized, [weak_self = make_weak_ptr(), stream = stream->make_weak_ptr(), uri = *normalized, id](ProtocolCallResult result) {
+                    if (!weak_self || weak_self->m_closed)
+                        return;
+                    if (!stream || !stream->owns_resource_stream(weak_self->m_resource_consumer) || weak_self->m_server->is_paused() || weak_self->m_server->m_delegate.webmcp_only_mode() || result.is_error) {
+                        weak_self->send_json_rpc_error(id, -32003, "Resource stream is no longer readable"sv);
+                        return;
+                    }
+                    if (!stream->subscribe_resource(uri)) {
+                        weak_self->send_json_rpc_error(id, -32000, "Subscription limit exceeded"sv);
+                        return;
+                    }
+                    weak_self->send_json_rpc_result(id, JsonObject {});
+                });
+                return;
+            }
             if (!m_server->m_subscribed_resources.contains(*normalized) && m_server->m_subscribed_resources.size() >= MAX_SUBSCRIBED_RESOURCES) {
                 send_json_rpc_error(id, -32000, "Subscription limit exceeded"sv);
                 return;
@@ -2300,6 +2359,16 @@ private:
             auto uri = params.has_value() ? params->get_string("uri"sv) : Optional<String> {};
             if (!uri.has_value() || uri->is_empty()) {
                 send_json_rpc_error(id, -32602, "Invalid params: Expected non-empty string 'uri'"sv);
+                return;
+            }
+            if (!m_resource_consumer.is_empty()) {
+                auto stream = m_server->resource_stream(m_resource_consumer);
+                if (!stream) {
+                    send_json_rpc_error(id, -32000, "Resource stream is not connected"sv);
+                    return;
+                }
+                stream->unsubscribe_resource(normalize_subscribable_resource_uri(*uri).value_or(*uri));
+                send_json_rpc_result(id, JsonObject {});
                 return;
             }
             if (auto normalized = normalize_subscribable_resource_uri(*uri); normalized.has_value())
@@ -3655,6 +3724,8 @@ private:
     bool m_human_request { false };
     JsonObject m_trusted_dispatch;
     String m_human_stream_id;
+    String m_resource_consumer;
+    HashTable<String> m_resource_subscriptions;
     u64 m_human_sequence { 0 };
     bool m_is_sse_stream { false };
     bool m_closed { false };
@@ -3736,7 +3807,7 @@ void MCPServer::broadcast_notification(StringView method, JsonValue params)
 
     Vector<NonnullRefPtr<Connection>> sse_clients;
     for (auto const& conn : m_connections) {
-        if (conn->is_sse_stream() && !conn->is_human_stream())
+        if (conn->legacy_resource_stream())
             sse_clients.append(conn);
     }
     for (auto const& conn : sse_clients)
@@ -3777,14 +3848,47 @@ void MCPServer::notify_human_approval_event(StringView stream, JsonObject event)
 
 void MCPServer::notify_resource_updated(StringView uri)
 {
-    if (m_is_shutting_down || m_is_paused)
+    if (m_is_shutting_down || m_is_paused || m_delegate.webmcp_only_mode())
         return;
-    if (!m_subscribed_resources.contains(uri))
-        return;
-
     JsonObject params;
     params.set("uri"sv, uri);
-    broadcast_notification("notifications/resources/updated"sv, JsonValue { move(params) });
+    if (m_subscribed_resources.contains(uri))
+        broadcast_notification("notifications/resources/updated"sv, JsonValue { params });
+
+    // Owned streams cannot cancel the legacy interest set or each other.
+    // Recheck native read authorization at delivery, including pause/taint.
+    Vector<WeakPtr<Connection>> targets;
+    for (auto const& connection : m_connections) {
+        if (!connection->legacy_resource_stream() && !connection->is_human_stream() && connection->observes_resource(uri))
+            targets.append(connection->make_weak_ptr());
+    }
+    if (targets.is_empty())
+        return;
+    auto resource = String::from_utf8_without_validation(uri.bytes());
+    m_delegate.resources_read(resource, [weak_self = make_weak_ptr(), resource, targets = move(targets)](ProtocolCallResult result) {
+        if (!weak_self || weak_self->is_paused() || weak_self->m_delegate.webmcp_only_mode() || result.is_error)
+            return;
+        JsonObject params;
+        params.set("uri"sv, resource);
+        JsonObject rpc;
+        rpc.set("jsonrpc"sv, "2.0"sv);
+        rpc.set("method"sv, "notifications/resources/updated"sv);
+        rpc.set("params"sv, move(params));
+        auto serialized = rpc.serialized();
+        for (auto const& target : targets) {
+            if (target && target->observes_resource(resource))
+                target->send_sse_event("message"sv, serialized);
+        }
+    });
+}
+
+RefPtr<MCPServer::Connection> MCPServer::resource_stream(StringView consumer) const
+{
+    for (auto const& connection : m_connections) {
+        if (connection->owns_resource_stream(consumer))
+            return connection;
+    }
+    return {};
 }
 
 void MCPServer::close_all_sse_streams()

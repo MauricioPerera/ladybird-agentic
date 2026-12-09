@@ -7,9 +7,12 @@ import { profilePattern } from "./dot-whatsapp-profiles.mjs";
 const socketPath = "/run/ladybird-whatsapp-tools.sock";
 const errorResult = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
 
-export function requestDirectory(request: Record<string, unknown>): Promise<Record<string, unknown>> {
+export function requestDirectory(
+    request: Record<string, unknown>,
+    path = socketPath
+): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
-        const client = createConnection(socketPath);
+        const client = createConnection(path);
         let response = "";
         client.setEncoding("utf8");
         const timeout =

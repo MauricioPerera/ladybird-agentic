@@ -4,9 +4,15 @@ import { workflowSkills } from "./native-workflow-skills.mjs";
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
-export function requestNative(owner, method, params = {}, trustedClientKey) {
+export function requestNative(
+    owner,
+    method,
+    params = {},
+    trustedClientKey,
+    socketPath = "/run/ladybird-whatsapp-tools.sock"
+) {
     return new Promise((resolve, reject) => {
-        const socket = createConnection("/run/ladybird-whatsapp-tools.sock");
+        const socket = createConnection(socketPath);
         let response = "";
         socket.setEncoding("utf8");
         socket.setTimeout(135_000);
@@ -56,7 +62,7 @@ export function requestNative(owner, method, params = {}, trustedClientKey) {
 // Capture the SDK's public handlers while the existing tools register, then compose
 // native discovery and execution with those handlers. The native JSON Schemas and
 // CallToolResult (including images and security envelopes) pass through unchanged.
-export function registerNativeTools(mcp, accountFromAuth, registerExisting, request = requestNative) {
+export function registerNativeTools(mcp, accountFromAuth, registerExisting, request = requestNative, resources) {
     const handlers = new Map();
     const server = mcp.server;
     const setHandler = server.setRequestHandler.bind(server);
@@ -77,9 +83,30 @@ export function registerNativeTools(mcp, accountFromAuth, registerExisting, requ
     };
     server.registerCapabilities?.({
         tools: { listChanged: false },
-        resources: { listChanged: false },
+        resources: { listChanged: false, ...(resources && { subscribe: true }) },
         extensions: { "io.modelcontextprotocol/skills": { directoryRead: true } },
     });
+    if (resources) {
+        for (const [method, action] of [
+            ["resources/subscribe", "subscribe"],
+            ["resources/unsubscribe", "unsubscribe"],
+        ]) {
+            server.setRequestHandler(
+                z.object({ method: z.literal(method), params: z.object({ uri: z.string().min(1).max(512) }) }),
+                async (input, ctx) => {
+                    authorized(ctx);
+                    try {
+                        return await resources[action](input.params.uri);
+                    } catch {
+                        throw new McpError(
+                            ErrorCode.InvalidParams,
+                            "La suscripción requiere un stream conectado y un recurso permitido en su ámbito actual."
+                        );
+                    }
+                }
+            );
+        }
+    }
     // Preserve Ladybird's Skills extension and Resources protocol, including
     // its manifests, digests, pagination, errors and native access checks.
     for (const method of [
@@ -97,13 +124,14 @@ export function registerNativeTools(mcp, accountFromAuth, registerExisting, requ
     }
     server.setRequestHandler(z.object({ method: z.literal("server/discover") }), async (_input, ctx) => {
         const result = await request(authorized(ctx), "server/discover", {});
+        const extensions = { ...result.capabilities?.extensions };
+        delete extensions["io.ladybird/resource-streams"];
         return {
             ...result,
             capabilities: {
                 ...result.capabilities,
-                // The public connector delivers events through verified HTTPS
-                // webhooks. It does not advertise native SSE on this endpoint.
-                resources: { listChanged: false },
+                extensions,
+                resources: { listChanged: false, ...(resources && { subscribe: true }) },
                 events: {},
             },
         };

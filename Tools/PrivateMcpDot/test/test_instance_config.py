@@ -5,12 +5,13 @@ import sys
 import tempfile
 import unittest
 
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "instance_config.py"
 spec = importlib.util.spec_from_file_location("instance_config", SCRIPT)
-assert spec is not None and spec.loader is not None
+assert spec is not None and isinstance(spec.loader, SourceFileLoader)
 configuration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(configuration)
 IDENTITY = {"LADYBIRD_PUBLIC_ORIGIN": "https://browser.customer.example", "LADYBIRD_DOT_OWNER": "customer-42"}

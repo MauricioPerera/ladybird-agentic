@@ -57,6 +57,14 @@ SENSITIVE = {
 }
 
 
+class ReviewFailure(ValueError):
+    """Stable diagnostic category; callers must not publish exception text."""
+
+    def __init__(self, code, detail=None):
+        self.review_code = code
+        super().__init__(detail or code)
+
+
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
@@ -155,7 +163,7 @@ class NativeHumanReviews:
             or not isinstance(descriptor.get("arguments"), dict)
             or not isinstance(descriptor["arguments"].get("topic"), str)
         ):
-            raise ValueError("Installation event descriptor unavailable")
+            raise ReviewFailure("REVIEW_CONFIGURATION_REQUIRED")
         operation = secrets.token_urlsafe(32)
         reference = "native-handoff-" + operation
         surface = DeferredApprovalSurface(address.scheme + "://" + address.netloc)
@@ -242,7 +250,7 @@ class NativeHumanReviews:
             entry["destination"] = copy.deepcopy(registration)
             status = self.view.status(entry["reference"])
             if not status or not status.get("review_url"):
-                raise ValueError("Native review link expired")
+                raise ReviewFailure("REVIEW_EXPIRED")
             event = dict(
                 source="ladybird",
                 tipo="native_review_available",
@@ -264,7 +272,7 @@ class NativeHumanReviews:
     @staticmethod
     def _tab(browser, container, tab, current_browser):
         if not current_browser():
-            raise ValueError("Browser generation changed")
+            raise ReviewFailure("REVIEW_SCOPE_UNAVAILABLE", "Browser generation changed")
         # Open, human claim and tool dispatch are separate requests. A cached
         # browser may still carry the expired budget of a previous viewer.
         browser.deadline = time.monotonic() + 8
@@ -281,7 +289,7 @@ class NativeHumanReviews:
             or selected.get("agent_permission_mode") == "blocked"
             or selected.get("mcp_access_mode") in ("none", "blocked")
         ):
-            raise ValueError("Tab/profile is not available")
+            raise ReviewFailure("REVIEW_SCOPE_UNAVAILABLE")
         return selected
 
     def claim(self, entry, handler):

@@ -24,6 +24,12 @@ Consulta `manage_browser_permissions(containerId, url)`. Una web nueva admite na
 
 Para vincular una cuenta o revisar un formulario usa la vista privada, HTTPS, temporal y limitada a una pestaña. El usuario interactúa allí. Para preparar un borrador termina antes de enviarlo/publicarlo y devuelve `open_tab_review`; en acceso con aprobación el usuario realiza el envío final en esa vista. En acceso completo actúa dentro de la orden y del permiso concedidos.
 
+La revisión normal sin `approvalFor` admite una pestaña web genérica y reutiliza la sesión humana de Authenticator. No exige un adaptador de sitio ni amplía los permisos del agente. Si devuelve un error `REVIEW_*`, informa su categoría y consulta el estado antes de repetir una acción incierta; un error no significa que una revisión o una publicación hayan terminado correctamente.
+
+## Recursos nativos y actualizaciones
+
+Comprueba la capacidad negociada `resources.subscribe` antes de usar suscripciones de recursos. El cliente MCP conserva su sesión, abre su SSE y suscribe la URI descubierta antes de leer el estado inicial. `notifications/resources/updated` invalida esa URI: vuelve a leerla, sin escanear por reloj. Se conservan el perfil/origen y los permisos de eventos; una baja no cancela otros clientes. Si el stream cae, el cliente reconecta y reconcilia; si venció la sesión MCP, inicializa de nuevo. Este canal no promete historial ni replay durable. Sus invalidaciones son distintas de MCP Events: suscribir una conversación debe seguir completando la entrega automática de los mensajes con texto mediante el procedimiento siguiente.
+
 ## Suscripción completa a una conversación
 
 1. Resuelve el nombre con `set_whatsapp_chat_subscription(action:"resolve", containerId, query)`. El catálogo devuelve nombres, tipos e IDs opacos sin mensajes y no necesita JavaScript. No pidas al usuario IDs de mensajes, JIDs ni más permisos para resolver el chat.

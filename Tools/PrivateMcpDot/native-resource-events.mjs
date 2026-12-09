@@ -89,6 +89,11 @@ export function createResourceWorkQueue(work, onError = () => {}) {
     }
     return {
         signal,
+        invalidate(resource) {
+            if (closed) return;
+            if (!pending.has(resource)) pending.set(resource, []);
+            start();
+        },
         async close() {
             closed = true;
             for (const waiters of pending.values())

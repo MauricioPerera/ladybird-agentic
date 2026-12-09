@@ -1706,7 +1706,7 @@ class Gateway:
         # Same existing private Unix directory protocol; no listener or callback URL.
         owner = os.environ.get("LADYBIRD_DOT_OWNER")
         if not owner:
-            raise ValueError("Configured instance owner required")
+            raise self.native_review_module.ReviewFailure("REVIEW_CONFIGURATION_REQUIRED")
         packet = json.dumps(dict(request, owner=owner), separators=(",", ":")).encode() + b"\n"
         if sys.platform == "win32":
             raise ToolError("This private Unix transport requires the Linux host")
@@ -1729,6 +1729,40 @@ class Gateway:
         action = request.get("action")
         if action == "open_tab_review":
             browser = self.connect()
+            if request.get("approvalFor") is None:
+                generic = load_local_module("generic_tab_review")
+                legacy = getattr(self, "linkedin_publication_request", None)
+                if callable(legacy):
+                    publication_error = getattr(
+                        getattr(self, "linkedin_publication_module", None), "PublicationError", ToolError
+                    )
+                    generic.SingleTabSurface(
+                        browser,
+                        request.get("container_id"),
+                        request.get("tab_id"),
+                        lambda: self.backend is browser,
+                        self.lock,
+                    ).selected()
+                    try:
+                        result = legacy({key: request[key] for key in ("action", "container_id", "tab_id")})
+                    except (ToolError, publication_error):
+                        pass
+                    else:
+                        generic.protect_existing(
+                            self,
+                            browser,
+                            request.get("container_id"),
+                            request.get("tab_id"),
+                            lambda: self.backend is browser,
+                        )
+                        return result
+                return generic.open_review(
+                    self,
+                    browser,
+                    request.get("container_id"),
+                    request.get("tab_id"),
+                    lambda: self.backend is browser,
+                )
             return self.native_reviews.open(
                 browser,
                 request.get("container_id"),
@@ -2426,14 +2460,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.path == "/internal/tab-review" and request.get("action") != "open_tab_review"
             ):
                 raise ValueError("Private review request invalid")
+        except (OSError, ValueError):
+            return self.respond(400, {"error": {"code": "REVIEW_INVALID_REQUEST", "retryable": False}})
+        try:
             result = self.gateway.native_review_request(request)
-        except (OSError, ValueError, self.gateway.human_relay_module.ProtocolError):
-            return self.respond(
-                409,
-                {
-                    "error": "La revisión nativa no está lista o cambió. Consulta el evento de la operación; no repitas una acción incierta."
-                },
-            )
+        except (OSError, RuntimeError, ToolError):
+            return self.respond(503, {"error": {"code": "REVIEW_UPSTREAM_UNAVAILABLE", "retryable": False}})
+        except (ValueError, self.gateway.human_relay_module.ProtocolError) as error:
+            code = getattr(error, "review_code", "REVIEW_STATE_CHANGED")
+            statuses = {"REVIEW_CONFIGURATION_REQUIRED": 503, "REVIEW_EXPIRED": 410, "REVIEW_SCOPE_UNAVAILABLE": 409}
+            if code not in statuses:
+                code = "REVIEW_STATE_CHANGED"
+            return self.respond(statuses.get(code, 409), {"error": {"code": code, "retryable": False}})
         return self.respond(200, result)
 
     def archive_download(self):
