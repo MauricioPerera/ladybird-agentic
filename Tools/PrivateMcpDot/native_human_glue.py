@@ -265,6 +265,9 @@ class NativeHumanReviews:
     def _tab(browser, container, tab, current_browser):
         if not current_browser():
             raise ValueError("Browser generation changed")
+        # Open, human claim and tool dispatch are separate requests. A cached
+        # browser may still carry the expired budget of a previous viewer.
+        browser.deadline = time.monotonic() + 8
         selected = next(
             (
                 row
