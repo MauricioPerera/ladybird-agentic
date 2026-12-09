@@ -8,9 +8,10 @@ operator=
 topic=whatsapp
 self_pdfs=0
 web_group=www-data
+update_instance=0
 
 usage() {
-    printf '%s\n' 'Usage: install-reference [--stage EMPTY_DIRECTORY] [--web-group GROUP] [--origin https://HOST --owner OPERATOR [--topic TOPIC] [--auto-self-pdfs]]' >&2
+    printf '%s\n' 'Usage: install-reference [--stage EMPTY_DIRECTORY] --origin https://HOST --owner OPERATOR [--topic TOPIC] [--auto-self-pdfs] [--web-group GROUP]' '       install-reference --update-instance [--stage EXISTING_ROOT] [--origin https://HOST --owner OPERATOR]' >&2
     exit 2
 }
 
@@ -22,6 +23,7 @@ while (( $# )); do
         --topic) [[ $# -ge 2 && -n $2 ]] || usage; topic=$2; shift 2 ;;
         --auto-self-pdfs) self_pdfs=1; shift ;;
         --web-group) [[ $# -ge 2 && -n $2 ]] || usage; web_group=$2; shift 2 ;;
+        --update-instance) update_instance=1; shift ;;
         *) usage ;;
     esac
 done
@@ -29,11 +31,20 @@ done
 slug='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
 dns_label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
 [[ $web_group =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || usage
+if (( update_instance )); then
+    [[ $topic == whatsapp && $self_pdfs == 0 && $web_group == www-data ]] || usage
+    [[ -z $prefix || $prefix != / ]] || usage
+    arguments=(update --root "${prefix:-/}")
+    [[ -z $origin ]] || arguments+=(--origin "$origin")
+    [[ -z $operator ]] || arguments+=(--owner "$operator")
+    exec python3 -I -B "$source_dir/instance_config.py" "${arguments[@]}"
+fi
 if [[ -n $origin || -n $operator ]]; then
     [[ $origin =~ ^https://$dns_label(\.$dns_label)+$ && ${#origin} -le 261 && $operator =~ $slug && $topic =~ $slug ]] || usage
 elif [[ $topic != whatsapp || $self_pdfs == 1 ]]; then
     usage
 fi
+[[ -n $prefix || ( -n $origin && -n $operator ) ]] || usage
 
 if [[ -n $prefix ]]; then
     if [[ -n $(find "$prefix" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
@@ -133,6 +144,9 @@ if [[ -n $origin ]]; then
         printf '{"topic":"%s","notBefore":%s}\n' "$topic" "$now" > "$configuration/dot-forwarder.json"
     )
     sed -e "s|<ORIGEN_HTTPS>|$origin|g" -e "s|<TOPIC>|$topic|g" "$source_dir/DOT-TASK.md" > "$dest/DOT-TASK.md"
+    # Use the same shared-identity wiring for fresh installs and legacy updates.
+    root=${prefix:-$staging}
+    python3 -I -B "$source_dir/instance_config.py" update --root "$root" --origin "$origin" --owner "$operator"
 fi
 
 if [[ -z $prefix ]]; then
@@ -143,7 +157,7 @@ if [[ -z $prefix ]]; then
     python3 -m venv /usr/local/libexec/ladybird-private-ui/viewer-venv
     /usr/local/libexec/ladybird-private-ui/viewer-venv/bin/python -m pip install \
         -r /usr/local/libexec/ladybird-private-ui/requirements-viewer.txt
-    install -m 0644 "$units/"* /etc/systemd/system/
+    cp -a -- "$units/." /etc/systemd/system/
     for snippet in "$nginx/"*; do
         mode=0644
         [[ ${snippet##*/} != ladybird-attachment-link-secret.nginx.conf ]] || mode=0600

@@ -102,6 +102,73 @@ class ReferenceInstallerTests(unittest.TestCase):
                 keys.append((Path(temporary) / "etc/ladybird-private-ui/attachment-link-key").read_bytes())
         self.assertNotEqual(keys[0], keys[1])
 
+    def test_fresh_services_require_the_shared_identity_before_startup(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary)
+            result = self.run_installer(stage, "--origin", "https://second.customer.example", "--owner", "operator-two")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name in ("ladybird-private-mcp-gateway", "codex-webhook", "ladybird-dot-forwarder"):
+                unit = (stage / "etc/systemd/system" / (name + ".service")).read_text()
+                self.assertIn("EnvironmentFile=/etc/ladybird-private-ui/instance.env\n", unit)
+                self.assertIn("instance_config.py check-env", unit)
+            check = stage / "usr/local/libexec/ladybird-private-ui/instance_config.py"
+            self.assertTrue(check.is_file())
+
+    def test_update_migrates_legacy_identity_without_resetting_user_state(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary)
+            configuration = stage / "etc/ladybird-private-ui"
+            configuration.mkdir(parents=True)
+            (configuration / "gateway.env").write_text("LADYBIRD_PUBLIC_ORIGIN=https://legacy.customer.example\n")
+            (configuration / "connector.env").write_text(
+                'LADYBIRD_DOT_OWNER="legacy-operator"\nMCP_DEMO_PASSWORD=synthetic-private-secret\n'
+            )
+            state = {
+                "var/lib/ladybird-ui/profile/data/Containers/custom/Ladybird.db": b"synthetic linked session",
+                "var/lib/ladybird-permissions/permissions.json": b'{"revision":17,"rules":["synthetic"]}',
+                "var/lib/ladybird-auth/identity.sqlite": b"synthetic encrypted seed",
+                "var/lib/codex-webhook/events.sqlite": b"synthetic OAuth and subscriptions",
+                "etc/ladybird-private-ui/human-approval-token": b"synthetic existing key",
+                "etc/ladybird-private-ui/dot-forwarder.json": b'{"topic":"own-topic","notBefore":1234}',
+            }
+            for name, data in state.items():
+                path = stage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            result = self.run_installer(stage, "--update-instance")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            instance = (configuration / "instance.env").read_text()
+            self.assertIn("LADYBIRD_DOT_OWNER=legacy-operator\n", instance)
+            self.assertIn("LADYBIRD_PUBLIC_ORIGIN=https://legacy.customer.example\n", instance)
+            self.assertNotIn("synthetic-private-secret", instance)
+            self.assertNotIn("SELF_PDF_NOT_BEFORE", instance)
+            self.assertEqual(stat.S_IMODE((configuration / "instance.env").stat().st_mode), 0o600)
+            for name, data in state.items():
+                self.assertEqual((stage / name).read_bytes(), data, name)
+            for name in ("ladybird-private-mcp-gateway", "codex-webhook", "ladybird-dot-forwarder"):
+                dropin = stage / "etc/systemd/system" / (name + ".service.d/80-instance-environment.conf")
+                self.assertIn("EnvironmentFile=/etc/ladybird-private-ui/instance.env", dropin.read_text())
+            snapshot = {
+                str(p.relative_to(stage)): (p.read_bytes(), p.stat().st_mtime_ns)
+                for p in stage.rglob("*")
+                if p.is_file()
+            }
+            repeated = self.run_installer(stage, "--update-instance")
+            self.assertEqual(repeated.returncode, 0, repeated.stderr)
+            self.assertEqual(
+                snapshot,
+                {
+                    str(p.relative_to(stage)): (p.read_bytes(), p.stat().st_mtime_ns)
+                    for p in stage.rglob("*")
+                    if p.is_file()
+                },
+            )
+
+    def test_update_staging_cannot_select_the_host_root(self):
+        result = self.run_installer(Path("/"), "--update-instance")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Usage:", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

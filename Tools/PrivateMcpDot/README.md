@@ -81,7 +81,7 @@ sudo bash Tools/PrivateMcpDot/install-reference \
 
 El instalador crea además el venv privado `viewer-venv` con el subconjunto de dependencias fijadas en `requirements-viewer.txt`, sin pip global. El modo `--stage` solo copia los archivos y no instala paquetes ni activa unidades. No reinstales el venv de una instancia en ejecución sobre procesos activos: prepara una versión revisable y conserva su rollback antes de cambiar las unidades.
 
-El instalador está pensado para instalaciones nuevas. Usa tu dominio y un identificador local estable para tu cuenta operadora en `--owner`. El identificador no es el número de WhatsApp ni una credencial de ChatGPT. El instalador escribe la configuración local y deja `/usr/local/libexec/ladybird-private-ui/DOT-TASK.md` con ese dominio y tema. Usa `--stage DIRECTORIO_VACÍO` junto con los mismos argumentos para inspeccionar los archivos sin instalar. También se puede ejecutar sin argumentos y configurar la instancia manualmente.
+La instalación nueva requiere tu dominio y un identificador local estable para tu cuenta operadora en `--owner`. El identificador no es el número de WhatsApp ni una credencial de ChatGPT. El instalador escribe la configuración local y deja `/usr/local/libexec/ladybird-private-ui/DOT-TASK.md` con ese dominio y tema. Usa `--stage DIRECTORIO_VACÍO` junto con los mismos argumentos para inspeccionar los archivos sin instalar. El staging sin esos argumentos solo prepara el bundle: sus servicios rechazan el arranque hasta disponer de una identidad completa.
 
 La suscripción verificada por perfil y conversación activa la recepción de mensajes. Si también está concedido el permiso continuo de documentos y eventos de esa página, los adjuntos nuevos se preparan automáticamente. Esto funciona con cualquier perfil persistente descubierto en Ladybird, sin editar variables para cada cuenta. `--auto-self-pdfs` conserva únicamente el instante de corte de la ruta antigua de Personal: no concede permisos A2F ni sustituye una suscripción. El operador configura las cuentas de servicio de Linux, las credenciales y el host HTTPS antes de arrancar.
 
@@ -162,6 +162,43 @@ La herramienta que emite el enlace de Work pertenece al gateway privado. El ID d
 
 ## Actualizar una instalación de referencia
 
+### Identidad compartida del conector y del gateway
+
+Antes de activar el código nuevo, ejecuta desde el checkout revisado:
+
+```sh
+sudo bash Tools/PrivateMcpDot/install-reference --update-instance
+```
+
+Este modo migra únicamente la configuración compartida de la instalación. Reutiliza
+`instance.env`, las declaraciones de `gateway.env`/`connector.env` y, en el servidor
+real, los dos ajustes de identidad del conector/gateway en ejecución. Importa solo
+`LADYBIRD_PUBLIC_ORIGIN` y `LADYBIRD_DOT_OWNER`; no copia contraseñas, tokens ni otras
+variables del proceso. Si los valores discrepan, se detiene antes de modificar
+archivos. No elige otra cuenta ni usa un operador de demostración como sustituto.
+Con el conector detenido basta la configuración persistente existente; si una
+instalación antigua no la conserva, el agente de despliegue puede pasar los mismos
+`--origin` y `--owner` ya autorizados para esa instalación.
+
+El comando instala `instance_config.py` y añade los drop-ins necesarios a las
+unidades existentes de conector, gateway y reenviador, conservando sus demás
+opciones. Los servicios de referencia cargan el mismo `instance.env` obligatorio
+y comprueban su identidad antes de arrancar. Así, una identidad ausente se detecta
+al desplegar/arrancar, antes de que Dot prepare una revisión nativa o un evento.
+
+La migración es idempotente. Conserva las fechas de corte, claves, bases de OAuth,
+Authenticator, suscripciones, permisos y perfiles; no regenera secretos ni ejecuta
+servicios. Para revisar una copia aislada utiliza
+`--update-instance --stage RAÍZ_EXISTENTE` con su propia configuración o los
+argumentos de esa instancia: ese modo nunca consulta procesos del host.
+
+Cuando hayan terminado los trabajos y las revisiones interactivas en curso, aplica
+la actualización de código correspondiente, valida Nginx si cambió y ejecuta
+`systemctl daemon-reload` antes de reiniciar los servicios del conector/gateway y
+reenviador. Esta corrección no requiere reiniciar Ladybird ni su pantalla, copiar
+bases antiguas sobre el estado actual, volver a vincular cuentas ni conceder A2F
+otra vez. No restaures sesiones o permisos antiguos para volver atrás en código.
+
 Para actualizar a una versión con PDFs automáticos, prepara un staging con el mismo dominio, operador y tema del despliegue. Respalda el código y las unidades activas. Actualiza juntos `server.ts`, `mcp-events.ts`, `event-delivery.ts`, `dot-demo-auth.ts`, `dot-event-delivery.mjs`, `dot-forwarder.mjs`, `dot-pdf-event.ts`, `dot-self-pdf-forwarder.mjs`, `whatsapp-self-pdfs.js`, `whatsapp-selected-chats.js`, `prepare-dot-subscription.py` y la plantilla. Copia también las unidades y el fragmento Nginx de la referencia o integra sus cambios en tus archivos activos. Si habilitas el envío, configura `LADYBIRD_DOT_SELF_PDF_NOT_BEFORE` en `instance.env`. Valida Nginx, ejecuta `systemctl daemon-reload` y reinicia el conector y el forwarder. Conserva tus bases y credenciales.
 
 Cada suscripción tiene identidad propia: cuenta operadora, cliente OAuth, URL HTTPS de entrega, nombre del evento y argumentos canónicos. Dos clientes pueden compartir un registro OAuth; eso no los convierte en la misma suscripción. Cada destino verifica su callback y recibe únicamente el perfil y la conversación que seleccionó. La renovación conserva la identidad y la fecha de inicio; cambiar otro destino no cancela suscripciones ajenas. La baja invalida esa entrega y sus envíos en curso. Un enlace temporal deja de servir cuando no queda ningún destinatario coincidente o se revoca el permiso de documentos o eventos.
@@ -176,10 +213,12 @@ Si tu instalación ya tiene el servicio `ladybird-event-delivery.socket` y el le
 src=Tools/PrivateMcpDot
 dest=/usr/local/libexec/ladybird-private-ui
 backup=$(sudo mktemp -d /var/backups/ladybird-recent-messages.XXXXXXXX)
+sudo bash "$src/install-reference" --update-instance
 sudo cp -a "$dest"/whatsapp-read-mcp.py "$dest"/dot-forwarder.mjs \
     "$dest"/dot-whatsapp-directory.mjs "$dest"/dot-whatsapp-tools.ts "$backup/"
 sudo install -m 0644 "$src"/whatsapp-read-mcp.py "$src"/dot-forwarder.mjs \
     "$src"/dot-whatsapp-directory.mjs "$src"/dot-whatsapp-tools.ts "$dest/"
+sudo systemctl daemon-reload
 sudo systemctl restart ladybird-private-mcp-gateway.service ladybird-dot-forwarder.service codex-webhook.service
 curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8791/healthz
 printf 'Respaldo de los archivos anteriores en %s\n' "$backup"
