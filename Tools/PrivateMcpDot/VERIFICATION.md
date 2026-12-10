@@ -77,6 +77,15 @@ la recepción real del usuario en producción.
 
 ## Cierre de la verificación
 
+El ensayo `test/totp-onboarding-automation.test.mjs` automatiza la primera alta
+mediante HTTP real al conector original, con reloj controlado y bases temporales
+en un proceso de fixture. Su autenticador independiente pasa los seis vectores
+SHA1 de RFC 6238 y suministra códigos al formulario original. Incluye referencia
+incorrecta, aprobación vencida, códigos incorrectos/vencidos/reutilizados,
+activación, sesión humana, intercambio PKCE, inicialización MCP y reconexión.
+No instala una identidad en la VPS ni prueba el cliente Dot, la cámara/QR o la
+aplicación Google Authenticator. El reloj controlado existe solo en el fixture.
+
 Antes de declarar un despliegue verificado deben pasar la compilación y las
 suites nativas originales, los controles Local Actions y la CI. Después se
 requiere una prueba desde el cliente real: alta propia, mensaje/archivo nuevo

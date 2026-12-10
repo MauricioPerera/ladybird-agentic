@@ -177,6 +177,30 @@ Puedes conservar en la misma tarea las reglas de los eventos existentes.
 
 La herramienta que emite el enlace de Work pertenece al gateway privado. El ID de solicitud permite que una futura integración de Dot vincule el evento al enlace que emita. La extensión del catálogo público de Dot para generar enlaces queda como paso siguiente.
 
+### Alta A2F automática en pruebas desechables
+
+Desde `Tools/PrivateMcpDot`, ejecuta:
+
+```sh
+node --test test/totp-onboarding-automation.test.mjs
+```
+
+El ensayo arranca el conector original solo en loopback, con bases temporales y
+un reloj controlado dentro del proceso de fixture. Un autenticador TOTP de
+prueba obtiene la clave únicamente del formulario original de alta de esa
+identidad desechable y genera el código en memoria. La clave, los códigos,
+las cookies y los tokens no se imprimen. Los seis vectores SHA1 de RFC 6238
+validan ese autenticador independientemente del verificador del conector.
+
+Se prueban la referencia exacta, la aprobación vencida, el formulario QR real,
+los rechazos de códigos incorrectos/vencidos/reutilizados, el consentimiento,
+PKCE, la inicialización del MCP y una reconexión en el siguiente intervalo.
+La identidad solo se activa mediante `/demo/consent`; no se insertan semillas,
+cookies ni tokens directamente. El reloj de producción y sus verificaciones
+permanecen sin cambios. Esta prueba HTTP se incluye también en `npm test`.
+La conexión del cliente Dot y el uso de la aplicación Google Authenticator se
+verifican por separado: este ensayo no acredita esas interfaces.
+
 ## Actualizar una instalación de referencia
 
 ### Identidad compartida del conector y del gateway
