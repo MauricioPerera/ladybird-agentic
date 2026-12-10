@@ -16,6 +16,7 @@ chat no acreditan que Dot haya recibido y procesado el evento.
 | GET/HEAD revalidan acceso a cada archivo                                           | Firma Nginx + manifiesto privado con cuenta, perfil, chat, canal y vencimiento                                                                              | `published-attachment.test.mjs`; comprobación adicional con Nginx real aislado                                                                              |
 | El instalador no copia secretos de otro usuario ni concede permisos                | Clave nueva por instalación, secretos 0600 y publicación con grupo web separado; configuración A2F inicial sin concesiones                                  | `test_install_reference.py`                                                                                                                                 |
 | Instalar y actualizar mantienen la misma identidad entre componentes               | `instance.env` obligatorio y validación previa al arranque; migración legacy de solo origen/operador, sin reiniciar el navegador ni regenerar datos         | `test_install_reference.py`, `test_instance_config.py`: instalación propia, conflictos, idempotencia, conservación de estado sintético y fallo de escritura |
+| La primera alta usa la identidad A2F del servicio                                  | Usuario de la unidad y `LADYBIRD_IDENTITY_DB`; referencia exacta y ventana de 300 segundos, sin matricular una clave ni emitir tokens                       | `onboarding-doc.test.mjs`: ejecuta el ejemplo del README con HTTP real y bases separadas                                                                    |
 | Una sesión humana no equivale a OAuth o a un ticket del visor                      | Authenticator existente, cookie Secure/HttpOnly/SameSite y solo hash en SQLite; revocación SSE sin sondeo                                                   | `human-session-auth.test.mjs`, `oauth.test.mjs`                                                                                                             |
 | Leer cuerpos de red no requiere abrir DevTools                                     | Observador MCP en el pipeline Fetch original, conservando validación de documento, origen y taint                                                           | `TestRendererResponseBodyClaims.cpp`                                                                                                                        |
 | La inicialización del historial respeta el orden de comandos y eventos del usuario | Espera acotada en `PageClient`, sin modificar `HistoryExecutor`                                                                                             | `TestClientScriptHistory.cpp` y suites originales de input, ViewSource y Picture-in-Picture                                                                 |
@@ -23,6 +24,12 @@ chat no acreditan que Dot haya recibido y procesado el evento.
 | Un popup autorizado conserva perfil y techo sin heredar concesiones de otro sitio  | Hub crea la vista hija con metadata del opener nativo antes de inicializarla; `opener_tab_id` es de solo salida y las invalidaciones usan `ladybird://tabs` | `TestMCPNativeQAFixes.cpp`: modos/pin/techo, pausa, taint, bloqueo, cuota y perfil privado; prueba GUI/Hub aislada adicional                                |
 
 ## Límites que deben conservarse
+
+`onboarding-doc.test.mjs` arranca el conector original en otro proceso con una
+identidad ficticia separada de los eventos. Ejecuta el cuerpo Python documentado:
+la preparación de alta responde 403 antes de la aprobación y 200 después. La
+cuenta permanece sin matricular. Este caso no prueba una app Authenticator en
+un teléfono ni la conexión del host Dot.
 
 El visor normal y SSE de recursos tienen contratos adicionales en
 `RESOURCE-STREAMS.md` y `NATIVE-APPROVAL.md`. `test_review_gateway_http.py` y

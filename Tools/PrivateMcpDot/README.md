@@ -140,8 +140,14 @@ La transcripción de audio del gateway requiere FFmpeg y, de forma opcional, `wh
 
 Configura el plugin de ChatGPT con `https://ladybird.example.com/mcp` en tu dominio. El primer consentimiento de OAuth muestra una referencia de alta. El operador de la VPS debe aprobar esa referencia exacta antes de que se muestre el QR de Google Authenticator. El ejemplo registra la referencia por cinco minutos:
 
+Las unidades de referencia ejecutan el conector como `ladybird-auth` y guardan la
+identidad A2F en `LADYBIRD_IDENTITY_DB`, cuya ruta es
+`/var/lib/ladybird-auth/identity.sqlite`. El comando siguiente usa esa identidad.
+Si personalizaste la unidad, consulta su usuario y ruta efectivos antes de aprobar
+la referencia. Una cuenta ya vinculada conserva su autenticador al reconectar.
+
 ```sh
-sudo -u codex-webhook python3 - REFERENCIA <<'PY'
+sudo -u ladybird-auth python3 - REFERENCIA <<'PY'
 import re
 import sqlite3
 import sys
@@ -150,7 +156,7 @@ import time
 reference = sys.argv[1]
 if not re.fullmatch(r"[a-f0-9]{16}", reference):
     raise SystemExit("La referencia de alta debe tener 16 dígitos hexadecimales.")
-with sqlite3.connect("/var/lib/codex-webhook/events.sqlite", timeout=5) as database:
+with sqlite3.connect("/var/lib/ladybird-auth/identity.sqlite", timeout=5) as database:
     database.execute("INSERT OR REPLACE INTO demo_totp_pairing VALUES (1, ?, ?)",
                      (reference, int(time.time()) + 300))
 PY
