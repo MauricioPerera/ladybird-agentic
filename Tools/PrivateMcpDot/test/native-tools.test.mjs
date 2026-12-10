@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
 
-test("native schemas, arguments, image outputs and native denials pass unchanged with OAuth", async () => {
+test("native schemas, arguments and images pass unchanged; denials use safe protocol errors with OAuth", async () => {
     const handlers = new Map();
     const mcp = {
         server: {
@@ -59,9 +59,9 @@ test("native schemas, arguments, image outputs and native denials pass unchanged
     const input = { params: { name: "click", arguments: { tab_id: 7, ref: "@e2" } } };
     assert.deepEqual(await handlers.get("tools/call")(input, ctx), image);
     assert.deepEqual(calls[0], input.params);
-    assert.equal(
-        (await handlers.get("tools/call")({ params: { name: "click", arguments: { tab_id: 8 } } }, ctx)).isError,
-        true
+    await assert.rejects(
+        handlers.get("tools/call")({ params: { name: "click", arguments: { tab_id: 8 } } }, ctx),
+        error => error.data.reason === "native_operation_rejected" && error.data.retryable === false
     );
     assert.equal((await handlers.get("tools/call")({ params: { name: "custom_pdf" } }, ctx)).content[0].text, "custom");
     await assert.rejects(() => handlers.get("tools/list")({}, {}), /cuenta autorizada/);

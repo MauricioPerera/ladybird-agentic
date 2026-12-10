@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { resourceEventEnvelope } from "./resource-event-contract.mjs";
 import type { DatabaseSync } from "node:sqlite";
 import { initializeLegacyScopeMigration, isUnprovenLegacyScope } from "./legacy-event-scopes.ts";
 
@@ -19,6 +20,10 @@ export function initializeEventRouting(db: DatabaseSync) {
         PRIMARY KEY(subscription_id, generation, event_id)
     );`);
     db.exec("CREATE TABLE IF NOT EXISTS mcp_subscription_operations(id TEXT PRIMARY KEY, operation_id TEXT NOT NULL)");
+    db.exec("CREATE TABLE IF NOT EXISTS mcp_subscription_resources(id TEXT PRIMARY KEY, uri TEXT NOT NULL)");
+    db.exec(`CREATE TABLE IF NOT EXISTS mcp_resource_event_state(
+        id TEXT PRIMARY KEY, grant_generation TEXT NOT NULL, native_epoch TEXT NOT NULL,
+        scope TEXT NOT NULL, digest TEXT NOT NULL, event_id TEXT, timestamp TEXT)`);
     initializeLegacyScopeMigration(db);
     for (const row of db
         .prepare(
@@ -54,6 +59,7 @@ export function eventMatchesScope(
         container_id?: unknown;
         chat_id?: unknown;
         include_self?: unknown;
+        resource_uri?: unknown;
     },
     text: string
 ) {
@@ -71,6 +77,8 @@ export function eventMatchesScope(
         return !scope.operation_id && !scope.container_id && !scope.chat_id;
     }
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    if (scope.resource_uri) return resourceEventEnvelope(scope, value);
+    if (value.tipo === "native_resource_updated") return false;
     if (scope.operation_id || value.tipo === "native_review_available" || value.tipo === "native_review_ready") {
         return Boolean(
             scope.operation_id &&

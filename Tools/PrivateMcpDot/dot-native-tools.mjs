@@ -1,6 +1,7 @@
 import { authenticatedReviewClient, sensitiveNativeTools } from "./native-review-dispatch.mjs";
 import { createConnection } from "node:net";
 import { workflowSkills } from "./native-workflow-skills.mjs";
+import { nativeProtocolError, nativeToolResult } from "./native-tool-errors.mjs";
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
@@ -17,7 +18,15 @@ export function requestNative(
         socket.setEncoding("utf8");
         socket.setTimeout(135_000);
         socket.on("timeout", () => socket.destroy(new Error("Ladybird agotó el tiempo de espera.")));
-        socket.on("error", reject);
+        socket.on("error", () =>
+            reject(
+                new McpError(-32024, "El MCP nativo no está disponible o agotó su tiempo de espera.", {
+                    reason: "native_transport_unavailable",
+                    next_action: "check_native_connection",
+                    retryable: false,
+                })
+            )
+        );
         socket.on("connect", () =>
             socket.write(
                 JSON.stringify({
@@ -40,28 +49,37 @@ export function requestNative(
             try {
                 const reply = JSON.parse(response.slice(0, end));
                 if (reply.error) {
-                    reject(
-                        new McpError(
-                            reply.error.code ?? ErrorCode.InternalError,
-                            typeof reply.error === "string" ? reply.error : reply.error.message,
-                            reply.error.data
-                        )
-                    );
+                    reject(nativeProtocolError(reply.error));
                 } else {
                     resolve(reply.result);
                 }
-            } catch (error) {
-                reject(error);
+            } catch {
+                reject(
+                    new McpError(-32024, "La respuesta del MCP nativo no cumple el protocolo esperado.", {
+                        reason: "native_response_invalid",
+                        next_action: "check_native_connection",
+                        retryable: false,
+                    })
+                );
             }
             socket.destroy();
         });
-        socket.on("end", () => reject(new Error("Respuesta nativa incompleta.")));
+        socket.on("end", () =>
+            reject(
+                new McpError(-32024, "La conexión nativa terminó sin una respuesta completa.", {
+                    reason: "native_response_incomplete",
+                    next_action: "check_native_connection",
+                    retryable: false,
+                })
+            )
+        );
     });
 }
 
 // Capture the SDK's public handlers while the existing tools register, then compose
 // native discovery and execution with those handlers. The native JSON Schemas and
-// CallToolResult (including images and security envelopes) pass through unchanged.
+// Successful CallToolResult (including images/security envelopes) passes unchanged.
+// Native control denials use safe typed protocol errors understood by this host.
 export function registerNativeTools(mcp, accountFromAuth, registerExisting, request = requestNative, resources) {
     const handlers = new Map();
     const server = mcp.server;
@@ -167,13 +185,15 @@ export function registerNativeTools(mcp, accountFromAuth, registerExisting, requ
         const owner = authorized(ctx);
         const catalog = await catalogue(owner);
         if (catalog.tools.some(tool => tool.name === input.params.name)) {
-            return request(
-                owner,
-                "tools/call",
-                input.params,
-                sensitiveNativeTools.has(input.params.name) && ctx.authInfo?.token && ctx.authInfo?.clientId
-                    ? authenticatedReviewClient(owner, ctx.authInfo)
-                    : undefined
+            return nativeToolResult(
+                await request(
+                    owner,
+                    "tools/call",
+                    input.params,
+                    sensitiveNativeTools.has(input.params.name) && ctx.authInfo?.token && ctx.authInfo?.clientId
+                        ? authenticatedReviewClient(owner, ctx.authInfo)
+                        : undefined
+                )
             );
         }
         if (workflowSkills.has(input.params.name)) {

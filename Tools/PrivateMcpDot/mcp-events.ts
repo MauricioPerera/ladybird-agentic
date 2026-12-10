@@ -12,6 +12,12 @@ import { ErrorCode, McpError, type ServerCapabilities } from "@modelcontextproto
 import ipaddr from "ipaddr.js";
 import { Webhook } from "standardwebhooks";
 import { z } from "zod";
+import {
+    ResourceEventFailure,
+    resourceEventFilter,
+    resourceEventName,
+    resourceEventTopic,
+} from "./resource-event-contract.mjs";
 import type { createEventDelivery } from "./event-delivery.ts";
 
 export const eventName = "demo.message.created";
@@ -29,6 +35,18 @@ const filter = z.strictObject({
         .string()
         .regex(/^[A-Za-z0-9_-]{43}$/)
         .optional(),
+    resourceUri: z.string().min(1).max(512).optional(),
+});
+const resourceFilter = z.strictObject({
+    topic: z.literal(resourceEventTopic),
+    containerId: z.string().regex(profilePattern),
+    resourceUri: z
+        .string()
+        .min(1)
+        .max(512)
+        .describe(
+            "URI nativa descubierta: ladybird://tabs, ladybird://downloads/container/<perfil>, ladybird://console/tab/<id> o ladybird://notifications/tab/<id>."
+        ),
 });
 const payload = filter.extend({
     text: z
@@ -39,7 +57,7 @@ const payload = filter.extend({
 });
 const destination = z.object({ mode: z.literal("webhook"), url: z.url() });
 const identity = z.object({
-    name: z.literal(eventName),
+    name: z.enum([eventName, resourceEventName]),
     arguments: filter,
     delivery: destination,
 });
@@ -53,8 +71,16 @@ const eventDefinition = {
     description:
         "Eventos de la instalación y cuenta autenticadas. data.text es JSON: subscribed_message entrega texto de conversaciones elegidas en texto, whatsapp_attachment incluye su URL temporal desde el primer evento y los avisos de conversaciones nuevas solo anuncian el cambio. El topic es el canal de transporte de la cuenta autenticada, no un nombre de chat ni una identidad de Dot. El servidor solo emite subscribed_message para conversaciones seleccionadas y autorizadas. Cada evento indica containerId y chat_id en JSON.parse(data.text); usa esos campos para la tarea concreta. El canal también transporta otros eventos autorizados de la instalación y no requiere una confirmación técnica del usuario. El cliente MCP autorizado aporta su callback y secreto. Para revisiones nativas conserva operationId: ese filtro identifica solo la operación solicitada y nunca entrega sus enlaces/argumentos a suscriptores generales. Conserva los argumentos containerId/chatId/self devueltos por la herramienta: el servidor los aplica antes de entregar, sin una confirmación técnica del usuario.",
     delivery: ["webhook"],
-    inputSchema: z.toJSONSchema(filter),
-    payloadSchema: z.toJSONSchema(payload),
+    inputSchema: z.toJSONSchema(filter.omit({ resourceUri: true })),
+    payloadSchema: z.toJSONSchema(payload.omit({ resourceUri: true })),
+};
+const resourceDefinition = {
+    name: resourceEventName,
+    description:
+        "Cambios de recursos NATIVOS del navegador entregados a este cliente por MCP Events. El servidor consume el SSE original y filtra por containerId y resourceUri antes de entregar; no necesita que el host implemente resources/subscribe, ni usa polling. data.text contiene solo JSON de invalidación (tipo native_resource_updated, resourceUri y containerId), nunca contenido, títulos ni URLs de páginas. Después lee el recurso con las herramientas o resources/read autorizados. Las pestañas siguen el permiso nativo de lectura; consola, notificaciones y descargas conservan los permisos de eventos actuales. Registra tu propio callback HTTPS con este nombre y los tres argumentos exactos. Confirma únicamente cuando events/subscribe termine; la baja elimina solo este destino. No es SSE directo del host y no es un evento creado manualmente.",
+    delivery: ["webhook"],
+    inputSchema: z.toJSONSchema(resourceFilter),
+    payloadSchema: z.toJSONSchema(z.strictObject({ topic: z.literal(resourceEventTopic), text: z.string() })),
 };
 
 type SigningState = { secret: string; previous_secret?: string | null; valid_until?: number | null };
@@ -63,7 +89,7 @@ type Subscription = SigningState & {
     url: string;
     // A queued delivery can wait in DNS while a verified refresh rotates keys.
     // Read the authoritative state immediately before signing, not at fanout.
-    signingState?: () => SigningState | undefined;
+    signingState?: () => SigningState | undefined | Promise<SigningState | undefined>;
 };
 
 export function initializeEventSubscriptions(db: DatabaseSync) {
@@ -92,7 +118,12 @@ export function registerMcpEvents(
         registration?: { id: string; generation: string; clientKey: string; active: boolean }
     ) => Promise<unknown>,
     eventContext?: (owner: string) => Promise<Record<string, unknown>>,
-    validateScope?: (owner: string, scope: z.infer<typeof filter>) => Promise<unknown>
+    validateScope?: (owner: string, scope: z.infer<typeof filter>) => Promise<unknown>,
+    resourceEvents?: {
+        available: () => Promise<boolean>;
+        validate: (owner: string, scope: z.infer<typeof filter>) => Promise<unknown>;
+        reconcile: (target?: string) => Promise<unknown>;
+    }
 ) {
     const upsert = db.prepare(`INSERT INTO demo_subscriptions VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, expires_at = excluded.expires_at`);
@@ -146,10 +177,14 @@ export function registerMcpEvents(
         const definition = topic
             ? {
                   ...eventDefinition,
-                  inputSchema: z.toJSONSchema(filter.extend({ topic: z.literal(topic).default(topic) })),
+                  inputSchema: z.toJSONSchema(
+                      filter.omit({ resourceUri: true }).extend({ topic: z.literal(topic).default(topic) })
+                  ),
               }
             : eventDefinition;
-        return { events: [definition] };
+        return {
+            events: [definition, ...(resourceEvents && (await resourceEvents.available()) ? [resourceDefinition] : [])],
+        };
     });
 
     mcp.server.setRequestHandler(
@@ -161,6 +196,28 @@ export function registerMcpEvents(
             const owner = requireAccount(ctx.authInfo);
             const clientId = ctx.authInfo?.clientId;
             if (!clientId) throw new McpError(ErrorCode.InvalidRequest, "Cliente autenticado requerido");
+            const nativeResource = params.name === resourceEventName;
+            if (nativeResource) {
+                if (!resourceEvents || !resourceEventFilter(params.arguments))
+                    throw new McpError(-32025, "La suscripción necesita un recurso nativo y su perfil exacto.", {
+                        reason: "resource_scope_invalid",
+                        next_action: "discover_native_resource_and_profile",
+                    });
+                try {
+                    await resourceEvents.validate(owner, params.arguments);
+                } catch {
+                    throw new McpError(
+                        -32025,
+                        "El recurso, perfil o transporte nativo no están disponibles; no se inició la escucha.",
+                        { reason: "resource_source_unavailable", next_action: "discover_native_resource_and_profile" }
+                    );
+                }
+            } else if (params.arguments.resourceUri) {
+                throw new McpError(
+                    ErrorCode.InvalidParams,
+                    "Usa ladybird.resource.updated para suscribir recursos nativos."
+                );
+            }
             if (unprovenOriginalDestination(owner, params))
                 throw new McpError(
                     -32017,
@@ -184,8 +241,8 @@ export function registerMcpEvents(
                 throw new McpError(ErrorCode.InvalidParams, "El filtro de conversación requiere containerId");
             if (params.arguments.self && (!params.arguments.chatId || !validateScope))
                 throw new McpError(ErrorCode.InvalidParams, "self requiere el chatId propio del perfil");
-            await validateScope?.(owner, params.arguments);
-            const topic = await contextFor(owner);
+            if (!nativeResource) await validateScope?.(owner, params.arguments);
+            const topic = nativeResource ? resourceEventTopic : await contextFor(owner);
             if (topic && params.arguments.topic !== topic)
                 throw new McpError(
                     ErrorCode.InvalidParams,
@@ -274,6 +331,11 @@ export function registerMcpEvents(
                         id,
                         params.arguments.operationId
                     );
+                if (nativeResource)
+                    db.prepare("INSERT OR REPLACE INTO mcp_subscription_resources VALUES(?,?)").run(
+                        id,
+                        params.arguments.resourceUri!
+                    );
                 // This proof concerns this newly verified modern identity only.
                 // It neither adopts nor grants authority to an older v1 row.
                 rememberVerifiedRegistration.run(id, owner, params.arguments.topic, clientId);
@@ -284,24 +346,41 @@ export function registerMcpEvents(
                 throw error;
             }
             try {
-                await onConnectionChanged?.(
-                    owner,
-                    params.arguments,
-                    params.arguments.operationId
-                        ? {
-                              id,
-                              generation: String(
-                                  db.prepare("SELECT generation FROM demo_subscription_grants WHERE id=?").get(id)
-                                      ?.generation
-                              ),
-                              clientKey: authenticatedReviewClient(owner, ctx.authInfo),
-                              active: true,
-                          }
-                        : undefined
-                );
-            } catch {
+                if (nativeResource) await resourceEvents!.reconcile(id);
+                else
+                    await onConnectionChanged?.(
+                        owner,
+                        params.arguments,
+                        params.arguments.operationId
+                            ? {
+                                  id,
+                                  generation: String(
+                                      db.prepare("SELECT generation FROM demo_subscription_grants WHERE id=?").get(id)
+                                          ?.generation
+                                  ),
+                                  clientKey: authenticatedReviewClient(owner, ctx.authInfo),
+                                  active: true,
+                              }
+                            : undefined
+                    );
+            } catch (error) {
                 // The callback is verified and retained for idempotent retry,
                 // but registration must not claim the producer is ready.
+                if (nativeResource && error instanceof ResourceEventFailure) {
+                    const changed = error.reason === "resource_scope_changed";
+                    throw new McpError(
+                        -32025,
+                        changed
+                            ? "Cambió el origen o la generación de la pestaña. Cancela esta suscripción y vuelve a descubrir su recurso antes de suscribirte."
+                            : "El destino está verificado, pero su escucha nativa no quedó activa. Comprueba el recurso y reintenta este registro.",
+                        {
+                            id,
+                            reason: error.reason,
+                            next_action: changed ? "unsubscribe_and_rediscover" : "retry_registration",
+                            listening: false,
+                        }
+                    );
+                }
                 throw new McpError(
                     -32016,
                     "El destino está verificado, pero la escucha no pudo aplicarse. Reintenta events/subscribe con el mismo filtro y destino.",
@@ -334,18 +413,20 @@ export function registerMcpEvents(
             if (legacyId) delivery.revoke(legacyId, owner);
             // Revocation takes effect before reconciling the shared producer.
             // Other callbacks retain their own watch references.
-            await onConnectionChanged?.(
-                owner,
-                params.arguments,
-                params.arguments.operationId
-                    ? {
-                          id,
-                          generation: String(generation),
-                          clientKey: authenticatedReviewClient(owner, ctx.authInfo),
-                          active: false,
-                      }
-                    : undefined
-            );
+            if (params.name === resourceEventName) await resourceEvents?.reconcile();
+            else
+                await onConnectionChanged?.(
+                    owner,
+                    params.arguments,
+                    params.arguments.operationId
+                        ? {
+                              id,
+                              generation: String(generation),
+                              clientKey: authenticatedReviewClient(owner, ctx.authInfo),
+                              active: false,
+                          }
+                        : undefined
+                );
             console.info("subscription.stopped", { subscriptionId: id });
             return {};
         }
@@ -381,7 +462,9 @@ export async function postSigned(
         throw new Error("El callback debe resolver a una IP pública");
     }
 
-    const current = subscription.signingState ? subscription.signingState() : subscription;
+    let current = subscription.signingState ? subscription.signingState() : subscription;
+    if (current instanceof Promise) current = await current;
+    cancellation?.throwIfAborted();
     if (!current) throw new DOMException("The subscription is no longer authorized", "AbortError");
     const signedAt = new Date();
     const keys = [current.secret];

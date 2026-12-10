@@ -66,9 +66,15 @@ export function resourceWire(owner, request, path = "/run/ladybird-whatsapp-tool
 // desired interests for one reconciliation on the next client GET, never a scan.
 class ResourceScopeUnavailable extends Error {}
 
+export function resourceDigest(value) {
+    return createHash("sha256")
+        .update(JSON.stringify(value.scope === undefined ? value : value.value))
+        .digest("hex");
+}
+
 export class ResourceSession {
-    constructor({ open, snapshot, authorized, send, disconnected, reset = disconnected }) {
-        Object.assign(this, { open, snapshot, authorized, send, disconnected, reset });
+    constructor({ open, snapshot, authorized, send, disconnected, reset = disconnected, scopeLost = () => {} }) {
+        Object.assign(this, { open, snapshot, authorized, send, disconnected, reset, scopeLost });
         this.resources = new Map();
         this.changes = new Map();
         this.generation = 0;
@@ -82,7 +88,10 @@ export class ResourceSession {
                         await this.reconcile(uri, item);
                     } catch (error) {
                         if (!(error instanceof ResourceScopeUnavailable)) throw error;
-                        if (this.resources.get(uri) === item) await this.unsubscribe(uri);
+                        if (this.resources.get(uri) === item) {
+                            await this.unsubscribe(uri);
+                            this.scopeLost(uri);
+                        }
                     }
                 }
             },
@@ -120,16 +129,14 @@ export class ResourceSession {
         if (value === null) throw new ResourceScopeUnavailable("Resource scope unavailable");
         if (item.scope !== undefined && value.scope !== item.scope)
             throw new ResourceScopeUnavailable("Resource scope changed");
-        const digest = createHash("sha256")
-            .update(JSON.stringify(value.scope === undefined ? value : value.value))
-            .digest("hex");
+        const digest = resourceDigest(value);
         if (!this.current(uri, item, wire, generation)) return;
         if (!(await this.authorized())) throw new Error("Resource authorization expired");
         if (!this.current(uri, item, wire, generation)) return;
         if (value.recheck && !value.recheck())
             throw new ResourceScopeUnavailable("Resource permission changed before delivery");
         const changed = item.digest !== undefined && (item.force || item.digest !== digest);
-        if (changed && (await this.send(uri)) === false) return;
+        if (changed && (await this.send(uri, { digest, scope: value.scope })) === false) return;
         if (!this.current(uri, item, wire, generation)) return;
         item.scope = value.scope;
         item.digest = digest;

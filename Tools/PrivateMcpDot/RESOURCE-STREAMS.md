@@ -1,5 +1,47 @@
 # Recursos nativos por SSE
 
+## Entrega a hosts sin cliente SSE de recursos
+
+`events/list` anuncia también `ladybird.resource.updated` si el backend ofrece
+streams nativos con propietario. Se registra por el MCP Events ya existente, con
+el callback HTTPS verificado del host y estos argumentos:
+
+```json
+{ "topic": "ladybird.resources", "containerId": "<perfil descubierto>", "resourceUri": "ladybird://tabs" }
+```
+
+`containerId` es obligatorio y el servidor filtra el snapshot antes de comparar
+cambios. No se retransmite actividad de otro perfil. El evento contiene solo
+`source:ladybird`, `tipo:native_resource_updated`, `containerId`, `resourceUri` y
+correlación con su destinatario; no incluye títulos, URLs ni contenido. El host
+puede leer entonces el recurso autorizado o llamar a las herramientas nativas.
+Esto adapta SSE a MCP Events, no hace pasar webhooks por SSE directo del host.
+
+Se reutilizan `ResourceSession`, el socket privado y el stream original; no hay
+lecturas periódicas. El alta verifica el callback antes de abrir su escucha,
+suscribe antes del snapshot y solo confirma al quedar conectado. Consola y
+notificaciones por pestaña y descargas por perfil conservan sus permisos actuales.
+Las pestañas son metadata autorizada por lectura, como `list_tabs`.
+
+La tabla aditiva `mcp_resource_event_state` conserva el ámbito, época nativa,
+digest e ID pendiente. Los recibos existentes acreditan la entrega: una
+reconciliación del mismo estado confirmado no genera otro aviso; una entrega
+incierta conserva su ID en el reintento. No se promete historial ni exactamente
+una vez tras un fallo remoto. El EOF dispara recuperación de conexión acotada,
+no un escaneo. Los plazos de entrega y vencimiento no adquieren páginas.
+
+El cambio de época invalida las URIs ligadas a IDs de pestaña; el registro falla
+con `resource_scope_changed` hasta cancelar y redescubrir. La metadata por perfil
+puede reconciliar sin heredar IDs de otro navegador. Un registro fallido no
+impide que otros destinos válidos se recuperen. La baja o el vencimiento cancelan
+solo los trabajos de ese destinatario. OAuth, permisos y pausa nativa se
+recomprueban antes de entregar y después de esperas, incluido DNS antes de firmar.
+
+`resource-webhook-http.test.mjs` usa HTTP/SSE y un callback HTTP firmado reales,
+con navegador y autenticación explícitamente ficticios. `resource-webhook.test.mjs`
+controla carreras, reinicio, permisos y reconexión con dobles declarados. Ninguna
+de estas pruebas sustituye la recepción y procesamiento observados en Dot.
+
 El conector conserva `resources/list`, `resources/templates/list` y
 `resources/read`. También publica `resources.subscribe: true` cuando el navegador
 activo anuncia la extensión nativa `io.ladybird/resource-streams` versión 1 y el

@@ -1,6 +1,7 @@
 import { authorizeEventDelivery } from "./event-authorization.ts";
 import { eventMatchesScope } from "./event-routing.ts";
 import { randomUUID } from "node:crypto";
+import { resourceEventName } from "./resource-event-contract.mjs";
 import {
     isLegacyScopeSuspended,
     isUnprovenLegacyScope,
@@ -23,7 +24,7 @@ const deliveryRequest = z.strictObject({
     queuedAt: z.number().int().nonnegative().optional(),
     event: z.strictObject({
         eventId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/),
-        name: z.literal(eventName),
+        name: z.enum([eventName, resourceEventName]),
         timestamp: z.iso.datetime(),
         data: z.strictObject({ topic: z.string().min(1).max(64), text: z.string().min(1).max(512000) }),
         cursor: z.null(),
@@ -39,13 +40,14 @@ export function createEventDelivery(db: DatabaseSync, send: typeof postSigned = 
     )`);
     const active = db.prepare(`
         SELECT sub.id, sub.url, sub.secret, rotation.previous_secret, rotation.valid_until,
-        grant.generation, started.started_at, scope.client_id, scope.container_id, scope.chat_id, scope.include_self, operation.operation_id,
+        grant.generation, started.started_at, scope.client_id, scope.container_id, scope.chat_id, scope.include_self, operation.operation_id, resource.uri AS resource_uri,
         CASE WHEN proof.id IS NOT NULL THEN 1 ELSE 0 END AS registration_verified,
         migration.quarantined_at,migration.original_expires_at FROM demo_subscriptions sub
         JOIN demo_subscription_grants grant ON grant.id = sub.id
         LEFT JOIN demo_subscription_starts started ON started.id=sub.id
         LEFT JOIN mcp_subscription_scopes scope ON scope.id=sub.id
         LEFT JOIN mcp_subscription_operations operation ON operation.id=sub.id
+        LEFT JOIN mcp_subscription_resources resource ON resource.id=sub.id
         LEFT JOIN mcp_subscription_secret_rotation rotation ON rotation.id=sub.id
         LEFT JOIN mcp_legacy_scope_migrations migration ON migration.subscription_id=sub.id
         LEFT JOIN mcp_verified_event_registrations proof ON proof.id=sub.id
@@ -55,13 +57,14 @@ export function createEventDelivery(db: DatabaseSync, send: typeof postSigned = 
     const channel = db.prepare(`SELECT id FROM mcp_event_channels WHERE id=? AND owner=? AND topic=? AND generation=?
         AND EXISTS(SELECT 1 FROM demo_subscriptions WHERE owner=? AND topic=? AND expires_at>?)`);
     const targets = db.prepare(`SELECT sub.id, sub.url, sub.secret, grant.generation, started.started_at,
-        scope.client_id, scope.container_id, scope.chat_id, scope.include_self, operation.operation_id,
+        scope.client_id, scope.container_id, scope.chat_id, scope.include_self, operation.operation_id, resource.uri AS resource_uri,
         CASE WHEN proof.id IS NOT NULL THEN 1 ELSE 0 END AS registration_verified,
         migration.quarantined_at,migration.original_expires_at FROM demo_subscriptions sub
         JOIN demo_subscription_grants grant ON grant.id=sub.id
         LEFT JOIN demo_subscription_starts started ON started.id=sub.id
         LEFT JOIN mcp_subscription_scopes scope ON scope.id=sub.id
         LEFT JOIN mcp_subscription_operations operation ON operation.id=sub.id
+        LEFT JOIN mcp_subscription_resources resource ON resource.id=sub.id
         LEFT JOIN mcp_legacy_scope_migrations migration ON migration.subscription_id=sub.id
         LEFT JOIN mcp_verified_event_registrations proof ON proof.id=sub.id
             AND proof.owner=sub.owner AND proof.topic=sub.topic AND proof.client_id=scope.client_id
@@ -92,6 +95,13 @@ export function createEventDelivery(db: DatabaseSync, send: typeof postSigned = 
     const inFlight = new Map<string, Set<AbortController>>();
     const verifications = new Map<string, AbortController>();
     const pendingSends = new Map<string, Promise<number | undefined | typeof legacyScopeSuspended>>();
+    let authorizeResources: (event: z.infer<typeof deliveryRequest>["event"]) => boolean | Promise<boolean> = () =>
+        false;
+    const revocations = new Set<(id: string) => void>();
+    function authorized(event: z.infer<typeof deliveryRequest>["event"], scope: { resource_uri?: unknown }) {
+        if (event.name !== (scope.resource_uri ? resourceEventName : eventName)) return false;
+        return authorizeEventDelivery(event) && (event.name !== resourceEventName || authorizeResources(event));
+    }
     type Destination = { id: string; url: string; secret: string; generation: string };
     async function sendOnce(
         subscription: Destination,
@@ -106,7 +116,9 @@ export function createEventDelivery(db: DatabaseSync, send: typeof postSigned = 
             const fresh = active.get(subscription.id, owner, event.data.topic, subscription.generation, Date.now());
             if (!fresh) return undefined;
             if (isUnprovenLegacyScope(fresh)) return legacyScopeSuspended;
-            if (!eventMatchesScope(fresh, event.data.text) || !authorizeEventDelivery(event)) return 204;
+            if (!eventMatchesScope(fresh, event.data.text) || !(await authorized(event, fresh))) return 204;
+            if (!active.get(subscription.id, owner, event.data.topic, subscription.generation, Date.now()))
+                return undefined;
             if (received.get(subscription.id, subscription.generation, event.eventId)) return 204;
             if (attemptState.get(subscription.id, subscription.generation, event.eventId)?.terminal_reason) return 204;
             const markTerminal = (status: number, reason: string) =>
@@ -133,20 +145,25 @@ export function createEventDelivery(db: DatabaseSync, send: typeof postSigned = 
                         ...subscription,
                         secret: String(fresh.secret),
                         signingState: () => {
-                            const current = active.get(
-                                subscription.id,
-                                owner,
-                                event.data.topic,
-                                subscription.generation,
-                                Date.now()
-                            );
-                            if (
-                                !current ||
-                                !eventMatchesScope(current, event.data.text) ||
-                                !authorizeEventDelivery(event)
-                            )
-                                return undefined;
-                            return current as { secret: string; previous_secret?: string; valid_until?: number };
+                            const read = () => {
+                                const current = active.get(
+                                    subscription.id,
+                                    owner,
+                                    event.data.topic,
+                                    subscription.generation,
+                                    Date.now()
+                                );
+                                if (
+                                    !current ||
+                                    !eventMatchesScope(current, event.data.text) ||
+                                    !authorizeEventDelivery(event)
+                                )
+                                    return undefined;
+                                return current as { secret: string; previous_secret?: string; valid_until?: number };
+                            };
+                            if (event.name === resourceEventName)
+                                return Promise.resolve(authorizeResources(event)).then(ok => (ok ? read() : undefined));
+                            return read();
                         },
                     },
                     event.eventId,
@@ -185,6 +202,15 @@ export function createEventDelivery(db: DatabaseSync, send: typeof postSigned = 
     }
 
     return {
+        authorizeResources(check: typeof authorizeResources) {
+            authorizeResources = check;
+        },
+        onRevoke(listener: (id: string) => void) {
+            revocations.add(listener);
+        },
+        cancelPending(id: string) {
+            for (const attempt of inFlight.get(id) ?? []) attempt.abort();
+        },
         connection(owner: string, topic: string) {
             recordLegacyCutovers(db);
             const row = db
@@ -288,6 +314,8 @@ export function createEventDelivery(db: DatabaseSync, send: typeof postSigned = 
                     removeAttempts.run(id);
                     removeRotation.run(id);
                     removeRegistrationProof.run(id);
+                    db.prepare("DELETE FROM mcp_subscription_resources WHERE id=?").run(id);
+                    db.prepare("DELETE FROM mcp_resource_event_state WHERE id=?").run(id);
                     db.prepare(
                         "UPDATE mcp_legacy_scope_migrations SET state='retired',reason='explicitly_revoked' WHERE subscription_id=? AND owner=?"
                     ).run(id, owner);
@@ -299,6 +327,7 @@ export function createEventDelivery(db: DatabaseSync, send: typeof postSigned = 
             }
             verifications.get(id)?.abort();
             for (const attempt of inFlight.get(id) ?? []) attempt.abort();
+            for (const listener of revocations) listener(id);
         },
 
         async deliver({ owner, subscriptionId, generation, event, queuedAt }: z.infer<typeof deliveryRequest>) {

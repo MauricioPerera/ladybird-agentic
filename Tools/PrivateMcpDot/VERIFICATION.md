@@ -25,6 +25,16 @@ chat no acreditan que Dot haya recibido y procesado el evento.
 
 ## Límites que deben conservarse
 
+Las causas de error seguras y la adaptación de recursos SSE al MCP Events del
+host se documentan en `NATIVE-ERRORS.md` y `RESOURCE-STREAMS.md`.
+`native-tool-errors.test.mjs` usa el SDK real y un socket nativo de prueba.
+`resource-webhook-http.test.mjs` comprueba HTTP/SSE y callback firmado, con
+adquisición y autenticación ficticias declaradas; `resource-webhook.test.mjs`
+cubre aislamiento, baja independiente, pausa antes de firmar, recuperación,
+IDs estables y rechazo de IDs de pestaña reutilizados. La matriz no convierte
+esos fixtures en evidencia de recepción por Dot: se exige observar aparte su
+registro real, evento de navegador, recibo y turno de procesamiento.
+
 `onboarding-doc.test.mjs` arranca el conector original en otro proceso con una
 identidad ficticia separada de los eventos. Ejecuta el cuerpo Python documentado:
 la preparación de alta responde 403 antes de la aprobación y 200 después. La

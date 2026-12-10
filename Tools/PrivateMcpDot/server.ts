@@ -18,6 +18,7 @@ import { registerMcpEvents } from "./mcp-events.ts";
 import { createEventDelivery, createEventDeliveryApp } from "./event-delivery.ts";
 import { registerLadybirdChatTools, requestDirectory } from "./dot-whatsapp-tools.ts";
 import { registerPublishedAttachmentAccess } from "./published-attachment-router.ts";
+import { createResourceEventSource } from "./resource-event-source.mjs";
 
 export function createConnector(
     db: DatabaseSync,
@@ -37,6 +38,32 @@ export function createConnector(
     const owner = (auth: AuthInfo) => (auth.extra?.accountId === accountId ? accountId : undefined);
     const native = (account: string, method: string, params: Record<string, unknown> = {}, clientKey?: string) =>
         requestNative(account, method, params, clientKey, nativeSocketPath);
+    const backend = resourceBackend(accountId, directoryRequest, native, permissions, nativeSocketPath);
+    const resourceEvents = createResourceEventSource({
+        db,
+        owner: accountId,
+        backend,
+        delivery,
+        permissions,
+        profileExists: async (id: string) => {
+            const reply = await native(accountId, "tools/call", { name: "list_containers", arguments: {} });
+            if (reply?.isError) return false;
+            const value = reply.structuredContent ?? JSON.parse(reply.content[0].text);
+            return (
+                value.containers?.some(
+                    (profile: { id: string; mcp_allowed?: boolean }) =>
+                        profile.id === id && profile.mcp_allowed !== false
+                ) === true
+            );
+        },
+        clientActive: (clientId: string) =>
+            !!db
+                .prepare(
+                    "SELECT 1 FROM demo_oauth_tokens WHERE resource=? AND client_id=? AND kind='access' AND expires_at>? LIMIT 1"
+                )
+                .get(resource.href, clientId, Date.now()),
+    });
+    void resourceEvents.reconcile().catch(() => console.info("resource-events.restore_unavailable"));
     pdfEvents?.registerPublic(app);
     registerPublishedAttachmentAccess(app, accountId, directoryRequest, delivery);
 
@@ -120,7 +147,8 @@ export function createConnector(
                                 ErrorCode.InvalidParams,
                                 "El filtro no corresponde a una conversación disponible de ese perfil o no es su chat propio."
                             );
-                    }
+                    },
+                    resourceEvents
                 );
                 registerLadybirdChatTools(mcp, owner, permissions, directoryRequest);
                 if (process.env.LADYBIRD_TAB_REVIEW !== "0") registerTabReview(mcp, owner);
@@ -137,7 +165,7 @@ export function createConnector(
             create: createMcp,
             owner,
             verify: (token: string) => provider.verifyAccessToken(token),
-            backend: resourceBackend(accountId, directoryRequest, native, permissions, nativeSocketPath),
+            backend,
         })
     );
     return app;
