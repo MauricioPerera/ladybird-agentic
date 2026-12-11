@@ -63,13 +63,56 @@ def running_identity(service):
     selected = pid()
     if not selected:
         return {}
-    data = (Path("/proc") / str(selected) / "environ").read_bytes()
-    identity = {}
-    for item in data.split(b"\0"):
-        key, separator, value = item.partition(b"=")
-        if separator and key in tuple(name.encode() for name in KEYS):
-            identity[key.decode("ascii")] = value.decode("utf-8")
-    if pid() != selected:
+    process = Path("/proc") / str(selected)
+
+    def generation():
+        metadata = process.stat()
+        started = (process / "stat").read_text().rsplit(")", 1)[1].split()[19]
+        return metadata.st_uid, metadata.st_gid, started
+
+    before = generation()
+    try:
+        data = (process / "environ").read_bytes()
+    except PermissionError:
+        # Rootless systemd need not grant CAP_SYS_PTRACE. Read as the original
+        # service UID and emit only the two identity settings, never its full
+        # environment. The verified release may itself be in a private root
+        # staging directory, so this small reader has no import/path dependency.
+        reader = """import json,pathlib,sys
+keys=('LADYBIRD_PUBLIC_ORIGIN','LADYBIRD_DOT_OWNER')
+result={}
+for item in (pathlib.Path('/proc')/sys.argv[1]/'environ').read_bytes().split(b'\\0'):
+ key,separator,value=item.partition(b'=')
+ if separator and key in tuple(name.encode() for name in keys):
+  result[key.decode('ascii')]=value.decode('utf-8')
+print(json.dumps(result))
+"""
+        reply = subprocess.run(
+            ["/usr/bin/python3", "-I", "-B", "-c", reader, str(selected)],
+            user=before[0],
+            group=before[1],
+            extra_groups=[],
+            cwd="/",
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        identity = json.loads(reply.stdout)
+        if (
+            not isinstance(identity, dict)
+            or not set(identity).issubset(KEYS)
+            or not all(isinstance(value, str) for value in identity.values())
+        ):
+            raise ValueError("Invalid service identity response") from None
+    else:
+        identity = {}
+        for item in data.split(b"\0"):
+            key, separator, value = item.partition(b"=")
+            if separator and key in tuple(name.encode() for name in KEYS):
+                identity[key.decode("ascii")] = value.decode("utf-8")
+    if pid() != selected or generation() != before:
         raise ValueError("Service changed during identity discovery; configuration was not modified")
     return identity
 

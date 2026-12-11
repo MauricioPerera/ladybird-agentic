@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -22,6 +23,41 @@ def snapshot(root):
 
 
 class InstanceConfigurationTests(unittest.TestCase):
+    def test_rootless_identity_reader_uses_original_service_uid_and_only_identity_keys(self):
+        selected = os.getpid()
+        reply = subprocess.CompletedProcess([], 0, stdout=str(selected))
+        with (
+            patch.object(Path, "read_bytes", side_effect=PermissionError),
+            patch.object(
+                configuration.subprocess,
+                "run",
+                side_effect=[reply, subprocess.CompletedProcess([], 0, stdout=json.dumps(IDENTITY)), reply],
+            ) as calls,
+        ):
+            self.assertEqual(configuration.running_identity("codex-webhook"), IDENTITY)
+        call = calls.call_args_list[1]
+        self.assertEqual(call.kwargs["user"], os.getuid())
+        self.assertEqual(call.kwargs["group"], os.getgid())
+        self.assertEqual(call.kwargs["extra_groups"], [])
+        self.assertEqual(call.kwargs["cwd"], "/")
+        self.assertNotIn("MCP_DEMO_PASSWORD", call.kwargs["env"])
+
+    def test_rootless_identity_reader_rejects_unexpected_secret_fields(self):
+        reply = subprocess.CompletedProcess([], 0, stdout=str(os.getpid()))
+        with (
+            patch.object(Path, "read_bytes", side_effect=PermissionError),
+            patch.object(
+                configuration.subprocess,
+                "run",
+                side_effect=[
+                    reply,
+                    subprocess.CompletedProcess([], 0, stdout=json.dumps(IDENTITY | {"PASSWORD": "fictitious"})),
+                ],
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "Invalid service identity response"):
+                configuration.running_identity("codex-webhook")
+
     def test_service_preflight_requires_valid_origin_and_operator(self):
         for changes in ({}, {"LADYBIRD_DOT_OWNER": "other-customer"}):
             env = {k: v for k, v in os.environ.items() if k not in configuration.KEYS}
@@ -92,6 +128,17 @@ class InstanceConfigurationTests(unittest.TestCase):
                 subprocess.CompletedProcess([], 0, stdout=str(os.getpid())),
                 subprocess.CompletedProcess([], 0, stdout="0"),
             ],
+        ):
+            with self.assertRaisesRegex(ValueError, "Service changed"):
+                configuration.running_identity("codex-webhook")
+
+    def test_reused_pid_with_changed_start_time_is_rejected(self):
+        reply = subprocess.CompletedProcess([], 0, stdout=str(os.getpid()))
+        first = "fixture) " + " ".join(["0"] * 19 + ["1"])
+        second = "fixture) " + " ".join(["0"] * 19 + ["2"])
+        with (
+            patch.object(configuration.subprocess, "run", return_value=reply),
+            patch.object(Path, "read_text", side_effect=[first, second]),
         ):
             with self.assertRaisesRegex(ValueError, "Service changed"):
                 configuration.running_identity("codex-webhook")
