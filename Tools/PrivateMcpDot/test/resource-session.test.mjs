@@ -1,6 +1,35 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ResourceSession, resourceSnapshot } from "../native-resource-client.mjs";
+import { ResourceSession, resourceSnapshot, resourceDigest } from "../native-resource-client.mjs";
+
+test("restored checkpoints reconcile inside the resource read queue before subscribe confirms", async () => {
+    for (const [value, force, expected] of [
+        [1, false, 0],
+        [2, false, 1],
+        [1, true, 1],
+    ]) {
+        const sent = [];
+        const session = new ResourceSession({
+            open: async () => ({ generation: "fixture", change: async () => {}, close() {} }),
+            initialState: () => ({
+                scope: "fixture-scope",
+                digest: resourceDigest({ scope: "fixture-scope", value: 1 }),
+                force,
+            }),
+            snapshot: async () => ({ scope: "fixture-scope", value }),
+            authorized: async () => true,
+            send: async uri => {
+                sent.push(uri);
+                return true;
+            },
+            disconnected() {},
+        });
+        await session.start();
+        await session.subscribe("ladybird://tabs");
+        assert.equal(sent.length, expected);
+        await session.close();
+    }
+});
 
 // Contract tests with an explicit transport double. HTTP/native integration is
 // tested separately; these barriers control races without sleep/scan timers.

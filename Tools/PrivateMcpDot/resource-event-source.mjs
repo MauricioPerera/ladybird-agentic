@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ResourceSession, resourceDigest } from "./native-resource-client.mjs";
+import { ResourceSession } from "./native-resource-client.mjs";
 import {
     ResourceEventFailure,
     resourceEventEnvelope,
@@ -7,6 +7,16 @@ import {
     resourceEventName,
     resourceEventTopic,
 } from "./resource-event-contract.mjs";
+
+export function resourceClientActive(db, resource, clientId) {
+    // The original OAuth provider stores Unix seconds. Subscription deadlines
+    // elsewhere in this adapter are milliseconds; do not mix the two clocks.
+    return !!db
+        .prepare(
+            "SELECT 1 FROM demo_oauth_tokens WHERE resource=? AND client_id=? AND kind='access' AND expires_at>? LIMIT 1"
+        )
+        .get(resource, clientId, Math.floor(Date.now() / 1000));
+}
 
 // This is an adapter of the ORIGINAL native resource stream to the EXISTING
 // verified MCP Events transport. It never acquires state on a scan timer.
@@ -65,7 +75,9 @@ export function createResourceEventSource({ db, owner, backend, delivery, profil
         if (!tabs || !current(entry)) return null;
         const all = JSON.parse(tabs.value.contents[0].text).tabs;
         if (!Array.isArray(all)) throw new Error("Invalid native tab resource");
-        const selected = all.filter(tab => tab.container_id === profile);
+        // Native registry iteration order can change when another profile adds
+        // a view. Ordering alone must not invalidate this profile's catalogue.
+        const selected = all.filter(tab => tab.container_id === profile).sort((a, b) => a.id - b.id);
         let value;
         if (uri === "ladybird://tabs") {
             value = {
@@ -223,6 +235,13 @@ export function createResourceEventSource({ db, owner, backend, delivery, profil
     async function start(row) {
         const entry = { row, initializing: true, reconnects: 0, checkpoint: prior.get(row.id, row.generation) };
         entry.session = new ResourceSession({
+            initialState: () =>
+                entry.checkpoint && {
+                    scope: entry.checkpoint.scope,
+                    digest: entry.checkpoint.digest,
+                    force:
+                        !!entry.checkpoint.event_id && !received.get(row.id, row.generation, entry.checkpoint.event_id),
+                },
             open: backend.open,
             snapshot: () => snapshot(entry),
             authorized: async () => current(entry),
@@ -263,7 +282,9 @@ export function createResourceEventSource({ db, owner, backend, delivery, profil
             await entry.session.start();
             await entry.session.subscribe(row.resource_uri);
             if (!current(entry) || !entry.session.wire) throw new Error("Resource subscription unavailable");
-            const version = { digest: resourceDigest(entry.snapshot), scope: entry.snapshot.scope };
+            const item = entry.session.resources.get(row.resource_uri);
+            if (!item) throw new Error("Resource interest was removed");
+            const version = { digest: item.digest, scope: item.scope };
             if (!entry.checkpoint)
                 save(entry, {
                     ...version,
@@ -271,7 +292,6 @@ export function createResourceEventSource({ db, owner, backend, delivery, profil
                     event_id: null,
                     timestamp: null,
                 });
-            else if (!(await send(entry, version))) throw new Error("Resource reconciliation delivery unavailable");
             entry.initializing = false;
         } catch {
             await stop(entry);

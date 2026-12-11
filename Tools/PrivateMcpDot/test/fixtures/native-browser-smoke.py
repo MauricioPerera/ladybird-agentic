@@ -253,8 +253,25 @@ def main():
             )
             frontend.stdin.close()
             ready = frontend.stdout.readline()
-            assert ready, "Synthetic frontend did not complete OAuth/TOTP setup"
+            if not ready:
+                # The private pipe must never echo credentials or arbitrary
+                # upstream HTML/errors. Only a test-file line and class help
+                # locate a component failure without disclosing those values.
+                assert frontend.stderr is not None
+                diagnostic = frontend.stderr.read()
+                location = re.search(r"native-browser-frontend\.mjs:(\d+):\d+", diagnostic)
+                raise AssertionError(
+                    json.dumps(
+                        {
+                            "frontend_contract_failed": True,
+                            "frontend_line": int(location[1]) if location else None,
+                            "assertion": "AssertionError" in diagnostic,
+                            "type_error": "TypeError" in diagnostic,
+                        }
+                    )
+                )
             account = json.loads(ready)
+            assert account["nativeResourceWebhook"] and account["distinctNativeErrorCauses"]
             gateway.native_reviews = SimpleNamespace(
                 session_factory=lambda cookie: gateway.human_relay_module.ExistingHumanSessionTransport(
                     account["port"], cookie
@@ -336,6 +353,8 @@ def main():
                 "wrong_profile_click_denied": True,
                 "scoped_browser_click": True,
                 "native_to_public_sse": True,
+                "native_to_verified_resource_events": account["nativeResourceWebhook"],
+                "distinct_native_error_causes": account["distinctNativeErrorCauses"],
                 "marker": MARKER,
                 "png_sha256": hashlib.sha256(png).hexdigest(),
                 "unchanged_fixture_permissions": True,

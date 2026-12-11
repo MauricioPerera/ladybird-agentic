@@ -141,7 +141,12 @@ dependencias de este directorio, el venv del visor, websockify y noVNC del host.
 Falla si el puerto privado de prueba está ocupado; no detiene un servicio ajeno.
 Ejecuta OAuth/Authenticator con una identidad ficticia, prepara la revisión normal
 por MCP, rechaza el claim sin sesión humana, captura el renderer, ejecuta un clic
-acotado sobre el botón ficticio y recibe su evento por el MCP público:
+acotado sobre el botón ficticio y recibe su evento por el MCP público. También
+suscribe el adaptador MCP Events, provoca un cambio de pestaña mediante el
+navegador real y verifica firma, procesamiento y recibo del callback HTTP de
+prueba. Comprueba causas distintas para una pestaña inaccesible y la captura sin
+permiso de documentos. El transporte del callback loopback es exclusivamente
+del fixture; el firmante y validación DNS/HTTPS de producción no se sustituyen:
 
 ```sh
 viewer-venv/bin/python -I -B Tools/PrivateMcpDot/test/fixtures/native-browser-smoke.py \

@@ -73,8 +73,17 @@ export function resourceDigest(value) {
 }
 
 export class ResourceSession {
-    constructor({ open, snapshot, authorized, send, disconnected, reset = disconnected, scopeLost = () => {} }) {
-        Object.assign(this, { open, snapshot, authorized, send, disconnected, reset, scopeLost });
+    constructor({
+        open,
+        snapshot,
+        authorized,
+        send,
+        disconnected,
+        reset = disconnected,
+        scopeLost = () => {},
+        initialState = () => undefined,
+    }) {
+        Object.assign(this, { open, snapshot, authorized, send, disconnected, reset, scopeLost, initialState });
         this.resources = new Map();
         this.changes = new Map();
         this.generation = 0;
@@ -229,7 +238,11 @@ export class ResourceSession {
             return {};
         }
         if (this.resources.size >= 128) throw new Error("Resource subscription limit exceeded");
-        const item = { ready: Promise.withResolvers() };
+        const restored = this.initialState(uri);
+        const item = {
+            ready: Promise.withResolvers(),
+            ...(restored && { scope: restored.scope, digest: restored.digest, force: restored.force }),
+        };
         this.resources.set(uri, item);
         let wire;
         try {

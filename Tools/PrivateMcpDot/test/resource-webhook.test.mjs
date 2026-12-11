@@ -194,6 +194,18 @@ test("verified resource destination receives only native event-triggered changes
     await drain();
     assert.equal(f.sent.length, 1);
 });
+test("another profile cannot create an update solely by reordering the native registry", async t => {
+    const f = fixture(t);
+    const a = { id: 2, container_id: "qa", url: "https://fixture.example/a" },
+        b = { id: 3, container_id: "qa", url: "https://fixture.example/b" };
+    f.tabs([a, b]);
+    f.register("3".repeat(64));
+    await f.source.reconcile();
+    f.tabs([b, { id: 4, container_id: "agent", url: "https://other.example/" }, a]);
+    f.streams[0].update("ladybird://tabs");
+    await drain();
+    assert.equal(f.sent.length, 0);
+});
 test("unsubscribe A preserves B; late notifications and revoked authorization cannot deliver", async t => {
     const f = fixture(t);
     const a = "a".repeat(64),

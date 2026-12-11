@@ -35,6 +35,12 @@ IDs estables y rechazo de IDs de pestaña reutilizados. La matriz no convierte
 esos fixtures en evidencia de recepción por Dot: se exige observar aparte su
 registro real, evento de navegador, recibo y turno de procesamiento.
 
+La prueba optativa del navegador original en `RESOURCE-STREAMS.md` añade
+OAuth/TOTP reales de una identidad ficticia, firmas y recibo HTTP del evento
+producido por el renderer; sigue sin acreditar un turno de Dot.
+`resource-client-auth.test.mjs` exige que el autorizador de eventos coincida con
+el proveedor OAuth original en sus segundos Unix, vencimiento y revocación.
+
 `onboarding-doc.test.mjs` arranca el conector original en otro proceso con una
 identidad ficticia separada de los eventos. Ejecuta el cuerpo Python documentado:
 la preparación de alta responde 403 antes de la aprobación y 200 después. La

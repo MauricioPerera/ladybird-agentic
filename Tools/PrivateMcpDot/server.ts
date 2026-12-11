@@ -18,7 +18,7 @@ import { registerMcpEvents } from "./mcp-events.ts";
 import { createEventDelivery, createEventDeliveryApp } from "./event-delivery.ts";
 import { registerLadybirdChatTools, requestDirectory } from "./dot-whatsapp-tools.ts";
 import { registerPublishedAttachmentAccess } from "./published-attachment-router.ts";
-import { createResourceEventSource } from "./resource-event-source.mjs";
+import { createResourceEventSource, resourceClientActive } from "./resource-event-source.mjs";
 
 export function createConnector(
     db: DatabaseSync,
@@ -56,12 +56,7 @@ export function createConnector(
                 ) === true
             );
         },
-        clientActive: (clientId: string) =>
-            !!db
-                .prepare(
-                    "SELECT 1 FROM demo_oauth_tokens WHERE resource=? AND client_id=? AND kind='access' AND expires_at>? LIMIT 1"
-                )
-                .get(resource.href, clientId, Date.now()),
+        clientActive: (clientId: string) => resourceClientActive(db, resource.href, clientId),
     });
     void resourceEvents.reconcile().catch(() => console.info("resource-events.restore_unavailable"));
     pdfEvents?.registerPublic(app);
