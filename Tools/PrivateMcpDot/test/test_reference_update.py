@@ -265,6 +265,58 @@ class ReferenceUpdateTests(unittest.TestCase):
         self.assertEqual(self.services.events, [])
         self.assertEqual((self.live / update.RUNTIME / "server.ts").read_text(), "old")
 
+    def test_generated_dependencies_remain_service_readable_with_private_installer_umask(self):
+        runtime = self.root / "new-runtime"
+        runtime.mkdir()
+        (runtime / "requirements-viewer.txt").write_text("synthetic dependency fixture\n")
+        (runtime / "package-lock.json").write_text("{}\n")
+        real_run = subprocess.run
+
+        def install(command, **kwargs):
+            if command[0] == "npm":
+                script = (
+                    "from pathlib import Path; "
+                    f"module=Path({str(runtime / 'node_modules/fixture')!r}); "
+                    "module.mkdir(parents=True); "
+                    "(module/'index.js').write_text('export default true;\\n')"
+                )
+                return real_run([sys.executable, "-I", "-B", "-c", script], **kwargs)
+            if command[:4] == ["python3", "-m", "venv", "--copies"]:
+                return real_run([sys.executable, "-m", "venv", "--copies", "--without-pip", command[-1]], **kwargs)
+            self.assertEqual(command[1:4], ["-m", "pip", "install"])
+            return real_run([command[0], "-I", "-B", "--version"], **kwargs)
+
+        previous = os.umask(0o077)
+        try:
+            with patch.object(update.subprocess, "run", side_effect=install):
+                update.prepare_dependencies(runtime)
+            self.assertEqual(os.umask(0o077), 0o077)
+        finally:
+            os.umask(previous)
+        for directory in (
+            runtime / "node_modules",
+            runtime / "node_modules/fixture",
+            runtime / "viewer-venv",
+            runtime / "viewer-venv/bin",
+        ):
+            with self.subTest(directory=directory.name):
+                self.assertEqual(stat.S_IMODE(directory.stat().st_mode) & 0o005, 0o005)
+        self.assertTrue((runtime / "node_modules/fixture/index.js").stat().st_mode & stat.S_IROTH)
+        self.assertTrue((runtime / "viewer-venv/bin/python").stat().st_mode & stat.S_IXOTH)
+
+    def test_dependency_failure_restores_private_installer_umask(self):
+        runtime = self.root / "new-runtime"
+        runtime.mkdir()
+        (runtime / "package-lock.json").write_text("{}\n")
+        previous = os.umask(0o077)
+        try:
+            with patch.object(update.subprocess, "run", side_effect=OSError("Synthetic dependency failure")):
+                with self.assertRaisesRegex(OSError, "Synthetic dependency failure"):
+                    update.prepare_dependencies(runtime)
+            self.assertEqual(os.umask(0o077), 0o077)
+        finally:
+            os.umask(previous)
+
     def test_insufficient_disk_space_fails_before_preparation_or_service_stops(self):
         with patch.object(update.shutil, "disk_usage", return_value=type("Usage", (), {"free": 0})()):
             with self.assertRaisesRegex(ValueError, "Insufficient free space"):

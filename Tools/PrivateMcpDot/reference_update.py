@@ -686,6 +686,8 @@ def remove_prepared(path, runtime):
 
 def prepare_dependencies(runtime):
     """Only the new private runtime is changed; no live pip/npm installation."""
+    # New code must be readable by service users even when the installer keeps
+    # its own staging, backups and state private with umask 077.
     for component in (runtime, runtime / "UnkernelSandboxMCP"):
         if (component / "package-lock.json").exists():
             remove_prepared(component / "node_modules", runtime)
@@ -694,17 +696,25 @@ def prepare_dependencies(runtime):
                 check=True,
                 capture_output=True,
                 timeout=300,
+                umask=0o022,
             )
     requirements = runtime / "requirements-viewer.txt"
     if requirements.exists():
         venv = runtime / "viewer-venv"
         remove_prepared(venv, runtime)
-        subprocess.run(["python3", "-m", "venv", "--copies", str(venv)], check=True, capture_output=True, timeout=90)
+        subprocess.run(
+            ["python3", "-m", "venv", "--copies", str(venv)],
+            check=True,
+            capture_output=True,
+            timeout=90,
+            umask=0o022,
+        )
         subprocess.run(
             [str(venv / "bin/python"), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(requirements)],
             check=True,
             capture_output=True,
             timeout=300,
+            umask=0o022,
         )
 
 
