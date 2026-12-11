@@ -5,14 +5,21 @@
  */
 
 #include <AK/LexicalPath.h>
+#include <AK/Utf16String.h>
 #include <Hub/ConnectionFromUI.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibIPC/TransportHandle.h>
 #include <LibWebCommon/HTML/VisibilityState.h>
+#include <LibWebView/Settings.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
 #include <UI/BareUI/Bridge.h>
+
+#ifdef AK_OS_WINDOWS
+#    include <AK/Windows.h>
+#    include <cwchar>
+#endif
 
 #include <atomic>
 #include <condition_variable>
@@ -271,7 +278,11 @@ void BareUIHubConnection::ui_load_url(u64 view_id, ByteString url)
     if (!m_hub_event_loop)
         return;
     m_hub_event_loop->deferred_invoke([this, view_id, url = move(url)] {
+#ifndef LADYBIRD_HUB_IN_OWN_PROCESS
+        auto target = WebView::sanitize_url(url.view(), WebView::Application::settings().search_engine_settings().engine);
+#else
         auto target = WebView::sanitize_url(url.view());
+#endif
         if (!target.has_value())
             return;
         if (auto it = m_views.find(view_id); it != m_views.end()) {
@@ -293,6 +304,9 @@ void BareUIHubConnection::ui_navigate(u64 view_id, u8 action)
             break;
         case BAREUI_NAV_FORWARD:
             async_view_traverse_the_history_by_delta(view_id, 1);
+            break;
+        case BAREUI_NAV_STOP:
+            async_view_stop_loading(view_id);
             break;
         default:
             async_view_reload(view_id, WebView::BypassCache::No);
@@ -323,6 +337,7 @@ void BareUIHubConnection::ui_mouse_move(u64 view_id, float x, float y)
         auto it = m_views.find(view_id);
         double dpr = it != m_views.end() ? it->value->scale : 1.0;
         u64 input_id = it != m_views.end() ? it->value->next_input_id++ : 1;
+        bool primary_down = it != m_views.end() && it->value->primary_button_down;
         Web::DevicePixelPoint pt {
             static_cast<int>(static_cast<double>(x) * dpr),
             static_cast<int>(static_cast<double>(y) * dpr)
@@ -332,7 +347,7 @@ void BareUIHubConnection::ui_mouse_move(u64 view_id, float x, float y)
             .position = pt,
             .screen_position = pt,
             .button = Web::UIEvents::MouseButton::None,
-            .buttons = Web::UIEvents::MouseButton::None,
+            .buttons = primary_down ? Web::UIEvents::MouseButton::Primary : Web::UIEvents::MouseButton::None,
             .modifiers = Web::UIEvents::KeyModifier::Mod_None,
             .click_count = 0,
             .id = input_id,
@@ -349,6 +364,8 @@ void BareUIHubConnection::ui_mouse_button(u64 view_id, float x, float y, u8 butt
         auto it = m_views.find(view_id);
         double dpr = it != m_views.end() ? it->value->scale : 1.0;
         u64 input_id = it != m_views.end() ? it->value->next_input_id++ : 1;
+        if (it != m_views.end() && button == BAREUI_MOUSE_PRIMARY)
+            it->value->primary_button_down = down;
         auto btn = map_mouse_button(button);
         Web::DevicePixelPoint pt {
             static_cast<int>(static_cast<double>(x) * dpr),
@@ -359,7 +376,7 @@ void BareUIHubConnection::ui_mouse_button(u64 view_id, float x, float y, u8 butt
             .position = pt,
             .screen_position = pt,
             .button = btn,
-            .buttons = down ? btn : Web::UIEvents::MouseButton::None,
+            .buttons = (down || (it != m_views.end() && it->value->primary_button_down)) ? Web::UIEvents::MouseButton::Primary : Web::UIEvents::MouseButton::None,
             .modifiers = Web::UIEvents::KeyModifier::Mod_None,
             .click_count = 1,
             .id = input_id,
@@ -380,8 +397,8 @@ void BareUIHubConnection::ui_wheel(u64 view_id, float x, float y, float dx, floa
             static_cast<int>(static_cast<double>(x) * dpr),
             static_cast<int>(static_cast<double>(y) * dpr)
         };
-        double delta_x = static_cast<double>(dx) * 40.0 * dpr;
-        double delta_y = static_cast<double>(dy) * 40.0 * dpr;
+        double delta_x = static_cast<double>(dx) * dpr;
+        double delta_y = static_cast<double>(dy) * dpr;
         Web::MouseEvent ev {
             .type = Web::MouseEvent::Type::MouseWheel,
             .position = pt,
@@ -451,6 +468,52 @@ void BareUIHubConnection::ui_mcp_approval_answer(u64 view_id, u64 answer_id, boo
         return;
     m_hub_event_loop->deferred_invoke([this, view_id, answer_id, allow] {
         async_view_answer(view_id, answer_id, allow);
+    });
+}
+
+void BareUIHubConnection::ui_mcp_toggle_enabled()
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this] {
+        async_toggle_mcp_enabled();
+    });
+}
+
+void BareUIHubConnection::ui_zoom(u64 view_id, i8 delta)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, delta] {
+        if (delta > 0)
+            async_view_zoom_in(view_id);
+        else if (delta < 0)
+            async_view_zoom_out(view_id);
+        else
+            async_view_reset_zoom(view_id);
+    });
+}
+
+void BareUIHubConnection::ui_find_in_page(u64 view_id, ByteString query, i8 direction)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, query = move(query), direction] {
+        if (direction == 2) {
+            async_view_find_in_page_end(view_id);
+        } else if (direction > 0) {
+            async_view_find_in_page_next_match(view_id);
+        } else if (direction < 0) {
+            async_view_find_in_page_previous_match(view_id);
+        } else if (query.is_empty()) {
+            async_view_find_in_page_end(view_id);
+        } else {
+            async_view_find_in_page(
+                view_id,
+                Utf16String::from_utf8_with_replacement_character(query.view()),
+                AK::CaseSensitivity::CaseInsensitive,
+                true);
+        }
     });
 }
 
@@ -574,8 +637,74 @@ void BareUIHubConnection::app_open_view_in_new_tab(u64 view_id, Optional<u64>, W
     bareui_ladybird_push_tab_created(m_ui, view_id, slot.title.characters(), slot.url.characters(), activate);
 }
 
+void BareUIHubConnection::app_set_clipboard_text(String text, WebView::Application::ClipboardType)
+{
+#ifdef AK_OS_WINDOWS
+    auto utf8 = text.bytes_as_string_view();
+    int wide_len = 0;
+    if (!utf8.is_empty()) {
+        wide_len = MultiByteToWideChar(
+            CP_UTF8,
+            0,
+            utf8.characters_without_null_termination(),
+            static_cast<int>(utf8.length()),
+            nullptr,
+            0);
+        if (wide_len <= 0)
+            return;
+    }
+
+    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(wide_len + 1) * sizeof(wchar_t));
+    if (!hmem)
+        return;
+    auto* dst = static_cast<wchar_t*>(GlobalLock(hmem));
+    if (!dst) {
+        GlobalFree(hmem);
+        return;
+    }
+    if (wide_len > 0) {
+        MultiByteToWideChar(
+            CP_UTF8,
+            0,
+            utf8.characters_without_null_termination(),
+            static_cast<int>(utf8.length()),
+            dst,
+            wide_len);
+    }
+    dst[wide_len] = L'\0';
+    GlobalUnlock(hmem);
+
+    if (OpenClipboard(nullptr)) {
+        EmptyClipboard();
+        if (!SetClipboardData(CF_UNICODETEXT, hmem))
+            GlobalFree(hmem);
+        CloseClipboard();
+    } else {
+        GlobalFree(hmem);
+    }
+#else
+    (void)text;
+#endif
+}
+
 void BareUIHubConnection::app_read_clipboard_text(u64 request_id, WebView::Application::ClipboardType)
 {
+#ifdef AK_OS_WINDOWS
+    if (OpenClipboard(nullptr)) {
+        HANDLE data = GetClipboardData(CF_UNICODETEXT);
+        if (data) {
+            auto const* wide = static_cast<wchar_t const*>(GlobalLock(data));
+            if (wide) {
+                size_t len = wcslen(wide);
+                async_answer_clipboard_text(request_id, Utf16View { reinterpret_cast<char16_t const*>(wide), len });
+                GlobalUnlock(data);
+                CloseClipboard();
+                return;
+            }
+        }
+        CloseClipboard();
+    }
+#endif
     async_answer_clipboard_text(request_id, Utf16View {});
 }
 
@@ -910,12 +1039,70 @@ void cb_mcp_approval_answer(void* user_data, uint64_t view_id, uint64_t answer_i
         ctx->conn->ui_mcp_approval_answer(view_id, answer_id, allow);
 }
 
+void cb_mcp_toggle_enabled(void* user_data)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_mcp_toggle_enabled();
+}
+
+void cb_zoom(void* user_data, uint64_t view_id, int8_t delta)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_zoom(view_id, delta);
+}
+
+void cb_find_in_page(void* user_data, uint64_t view_id, char const* query, int8_t direction)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_find_in_page(view_id, query ? ByteString(query) : ByteString {}, direction);
+}
+
 void cb_quit(void* user_data)
 {
     auto* ctx = static_cast<CallbackContext*>(user_data);
     if (ctx && ctx->conn)
         ctx->conn->ui_request_quit();
 }
+
+#ifndef LADYBIRD_HUB_IN_OWN_PROCESS
+class BareUIMCPAuditObserver final : public WebView::MCPAuditObserver {
+public:
+    BareUIMCPAuditObserver(BareUIAppHandle* ui, Hub::Application& hub)
+        : m_ui(ui)
+        , m_hub(hub)
+    {
+    }
+
+    virtual void mcp_state_changed() override
+    {
+        auto const& entries = m_hub.mcp_audit_entries();
+        if (entries.size() < m_seen_count)
+            m_seen_count = 0;
+        for (size_t i = m_seen_count; i < entries.size(); ++i) {
+            auto const& entry = entries[i];
+            auto tool = entry.tool_name.to_byte_string();
+            auto outcome = entry.outcome.to_byte_string();
+            auto origin = entry.origin.to_byte_string();
+            auto detail = entry.detail.to_byte_string();
+            bareui_ladybird_push_mcp_audit(
+                m_ui,
+                tool.characters(),
+                outcome.characters(),
+                origin.characters(),
+                detail.characters());
+        }
+        m_seen_count = entries.size();
+    }
+
+private:
+    BareUIAppHandle* m_ui { nullptr };
+    Hub::Application& m_hub;
+    size_t m_seen_count { 0 };
+};
+#endif
 
 }
 
@@ -938,6 +1125,9 @@ ErrorOr<int> run_bareui_browser(Main::Arguments arguments)
         .on_commit_text = cb_commit_text,
         .on_mcp_toggle_pause = cb_mcp_toggle_pause,
         .on_mcp_approval_answer = cb_mcp_approval_answer,
+        .on_mcp_toggle_enabled = cb_mcp_toggle_enabled,
+        .on_zoom = cb_zoom,
+        .on_find_in_page = cb_find_in_page,
         .on_quit = cb_quit,
     };
 
@@ -969,6 +1159,11 @@ ErrorOr<int> run_bareui_browser(Main::Arguments arguments)
             ready_cv.notify_one();
             return;
         }
+
+#ifndef LADYBIRD_HUB_IN_OWN_PROCESS
+        BareUIMCPAuditObserver audit_observer(ui_handle, *hub);
+        hub->add_mcp_audit_observer(audit_observer);
+#endif
 
         auto transports_or_error = IPC::TransportHandle::create_pair();
         if (transports_or_error.is_error()) {
@@ -1054,6 +1249,7 @@ ErrorOr<int> run_bareui_browser(Main::Arguments arguments)
         client_conn->transport().close();
         client_conn = nullptr;
 #ifndef LADYBIRD_HUB_IN_OWN_PROCESS
+        hub->remove_mcp_audit_observer(audit_observer);
         server_conn->detach_from_application();
         server_conn->transport().close();
         server_conn = nullptr;

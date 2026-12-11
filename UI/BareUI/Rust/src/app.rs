@@ -70,6 +70,15 @@ const KEY_CODE_MAP: &[(Key, BridgeKeyCode)] = &[
 pub const NAV_BACK: u8 = 0;
 pub const NAV_FORWARD: u8 = 1;
 pub const NAV_RELOAD: u8 = 2;
+pub const NAV_STOP: u8 = 3;
+
+/// Find-in-page directions aligned with `on_find_in_page`.
+pub const FIND_QUERY: i8 = 0;
+pub const FIND_NEXT: i8 = 1;
+pub const FIND_PREV: i8 = -1;
+pub const FIND_END: i8 = 2;
+
+const MAX_MCP_AUDIT_ITEMS: usize = 40;
 
 /// Mouse buttons aligned with `BareUIMouseButton`.
 pub const MOUSE_PRIMARY: u8 = 0;
@@ -105,6 +114,9 @@ pub trait HostBridge: Send + Sync {
     fn commit_text(&self, view_id: u64, text: &str);
     fn mcp_toggle_pause(&self, paused: bool);
     fn mcp_approval_answer(&self, view_id: u64, answer_id: u64, allow: bool);
+    fn mcp_toggle_enabled(&self);
+    fn zoom(&self, view_id: u64, delta: i8);
+    fn find_in_page(&self, view_id: u64, query: &str, direction: i8);
     fn quit(&self);
 }
 
@@ -139,6 +151,14 @@ pub struct McpApproval {
     pub details: String,
 }
 
+#[derive(Clone)]
+pub struct McpAuditItem {
+    pub tool_name: String,
+    pub outcome: String,
+    pub origin: String,
+    pub detail: String,
+}
+
 #[derive(Default)]
 pub struct SharedState {
     pub tabs: Vec<TabState>,
@@ -147,6 +167,7 @@ pub struct SharedState {
     pub mcp_port: u16,
     pub mcp_paused: bool,
     pub pending_approvals: Vec<McpApproval>,
+    pub mcp_audit: Vec<McpAuditItem>,
     pub revision: u64,
 }
 
@@ -353,6 +374,24 @@ impl UiStateHandle {
         }
         self.wake();
     }
+
+    pub fn push_mcp_audit(&self, tool_name: String, outcome: String, origin: String, detail: String) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.mcp_audit.insert(
+                0,
+                McpAuditItem {
+                    tool_name,
+                    outcome,
+                    origin,
+                    detail,
+                },
+            );
+            st.mcp_audit.truncate(MAX_MCP_AUDIT_ITEMS);
+            st.revision += 1;
+        }
+        self.wake();
+    }
 }
 
 /// `BareUI` desktop shell rendering frames produced by Ladybird's `LibWeb`/`Hub` pipeline.
@@ -365,10 +404,17 @@ pub struct LadybirdBareUIApp {
     url_draft: String,
     last_synced_view: Option<u64>,
     last_synced_url: String,
+    last_window_title: String,
     focus_url_next: bool,
+    find_open: bool,
+    focus_find_next: bool,
+    find_query: String,
+    last_find_query: String,
+    mcp_drawer_open: bool,
     viewport_rect: Rect,
     last_viewport_sizes: HashMap<u64, (u32, u32, f32)>,
     last_pointer_down: bool,
+    last_pointer_pos: Option<(f32, f32)>,
     cached_frame: Option<CpuFrame>,
 }
 
@@ -384,10 +430,17 @@ impl LadybirdBareUIApp {
             url_draft: String::new(),
             last_synced_view: None,
             last_synced_url: String::new(),
+            last_window_title: String::new(),
             focus_url_next: false,
+            find_open: false,
+            focus_find_next: false,
+            find_query: String::new(),
+            last_find_query: String::new(),
+            mcp_drawer_open: false,
             viewport_rect: Rect::default(),
             last_viewport_sizes: HashMap::new(),
             last_pointer_down: false,
+            last_pointer_pos: None,
             cached_frame: None,
         }
     }
@@ -444,8 +497,12 @@ impl App for LadybirdBareUIApp {
         if ui.shortcut_pressed(Shortcut::command('l')) {
             self.focus_url_next = true;
         }
+        if ui.shortcut_pressed(Shortcut::command('f')) {
+            self.find_open = true;
+            self.focus_find_next = true;
+        }
 
-        let (tabs, active_id, mcp_enabled, mcp_port, mcp_paused, pending_approval, active_frame) = {
+        let (tabs, active_id, mcp_enabled, mcp_port, mcp_paused, pending_approval, mcp_audit, active_frame) = {
             let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let active_id = st.active_view_id.or_else(|| st.tabs.first().map(|t| t.view_id));
             let active_frame = active_id
@@ -473,12 +530,14 @@ impl App for LadybirdBareUIApp {
                 st.mcp_port,
                 st.mcp_paused,
                 st.pending_approvals.first().cloned(),
+                st.mcp_audit.clone(),
                 active_frame,
             )
         };
         self.cached_frame = active_frame;
 
         let active_tab = active_id.and_then(|id| tabs.iter().find(|t| t.0 == id));
+        let active_title = active_tab.map_or("", |t| t.1.as_str());
         let committed_url = active_tab.map_or("", |t| t.2.as_str());
         let can_go_back = active_tab.is_some_and(|t| t.4);
         let can_go_forward = active_tab.is_some_and(|t| t.5);
@@ -486,6 +545,16 @@ impl App for LadybirdBareUIApp {
         let hovered_url = active_tab.map_or("", |t| t.6.as_str());
         let active_cursor = active_tab.map_or(CursorIcon::Default, |t| t.7);
         let active_rev = active_tab.map_or(0, |t| t.8);
+
+        let desired_title = if active_title.is_empty() {
+            String::from("Ladybird (BareUI)")
+        } else {
+            format!("{active_title} — Ladybird (BareUI)")
+        };
+        if self.last_window_title != desired_title {
+            ui.set_title(&desired_title);
+            self.last_window_title = desired_title;
+        }
 
         self.sync_address_bar(active_id, committed_url);
 
@@ -498,6 +567,15 @@ impl App for LadybirdBareUIApp {
             }
             if ui.shortcut_pressed(Shortcut::command('r')) {
                 self.bridge.navigate(id, NAV_RELOAD);
+            }
+            if ui.shortcut_pressed(Shortcut::command('=')) || ui.shortcut_pressed(Shortcut::command('+')) {
+                self.bridge.zoom(id, 1);
+            }
+            if ui.shortcut_pressed(Shortcut::command('-')) {
+                self.bridge.zoom(id, -1);
+            }
+            if ui.shortcut_pressed(Shortcut::command('0')) {
+                self.bridge.zoom(id, 0);
             }
         }
 
@@ -545,15 +623,27 @@ impl App for LadybirdBareUIApp {
                 ui.spacer();
 
                 if mcp_enabled {
-                    let toggle_label = if mcp_paused { "Resume MCP" } else { "Pause MCP" };
-                    let btn = if mcp_paused {
-                        ui.button(toggle_label).danger()
+                    let pill_label = if mcp_paused {
+                        String::from("MCP PAUSED")
                     } else {
-                        ui.button(toggle_label).outline()
+                        format!("MCP:{mcp_port}")
                     };
-                    if btn.clicked() {
-                        self.bridge.mcp_toggle_pause(!mcp_paused);
+                    let btn = if mcp_paused {
+                        ui.button(pill_label).danger()
+                    } else {
+                        ui.button(pill_label).outline()
+                    };
+                    if btn.tooltip("Toggle Agent / MCP drawer").clicked() {
+                        self.mcp_drawer_open = !self.mcp_drawer_open;
                     }
+                } else if ui
+                    .button("Enable MCP")
+                    .outline()
+                    .tooltip("Start embedded MCP server and open panel")
+                    .clicked()
+                {
+                    self.bridge.mcp_toggle_enabled();
+                    self.mcp_drawer_open = true;
                 }
 
                 let theme_icon = if self.dark_mode { IconName::Sun } else { IconName::Moon };
@@ -602,7 +692,21 @@ impl App for LadybirdBareUIApp {
                     self.bridge.navigate(id, NAV_FORWARD);
                 }
 
-                if ui
+                if is_loading {
+                    if ui
+                        .button("Stop")
+                        .icon(IconName::Close)
+                        .icon_only()
+                        .ghost()
+                        .disabled(active_id.is_none())
+                        .aria_label("Stop")
+                        .tooltip("Stop loading")
+                        .clicked()
+                        && let Some(id) = active_id
+                    {
+                        self.bridge.navigate(id, NAV_STOP);
+                    }
+                } else if ui
                     .button("Reload")
                     .icon(IconName::Refresh)
                     .icon_only()
@@ -648,7 +752,96 @@ impl App for LadybirdBareUIApp {
                         self.bridge.load_url(id, &submitted);
                     }
                 }
+
+                if ui
+                    .button("Find")
+                    .icon(IconName::Search)
+                    .icon_only()
+                    .ghost()
+                    .disabled(active_id.is_none())
+                    .aria_label("Find in page")
+                    .tooltip("Find in page (Ctrl+F)")
+                    .clicked()
+                {
+                    self.find_open = !self.find_open;
+                    if self.find_open {
+                        self.focus_find_next = true;
+                    } else if let Some(id) = active_id {
+                        self.last_find_query.clear();
+                        self.bridge.find_in_page(id, "", FIND_END);
+                    }
+                }
             });
+
+            if self.find_open {
+                ui.separator();
+                ui.row().w_fill().px(10).py(5).gap(6).bg_surface().children(|ui| {
+                    let find_resp = ui
+                        .text_input(&mut self.find_query)
+                        .w(280)
+                        .placeholder("Find in page")
+                        .aria_label("Find query")
+                        .response();
+                    if self.focus_find_next {
+                        ui.focus(&find_resp);
+                        self.focus_find_next = false;
+                    }
+                    if let Some(id) = active_id {
+                        if self.find_query != self.last_find_query {
+                            self.last_find_query = self.find_query.clone();
+                            self.bridge.find_in_page(id, &self.find_query, FIND_QUERY);
+                        }
+                        if find_resp.submitted() && !self.find_query.is_empty() {
+                            self.bridge.find_in_page(id, &self.find_query, FIND_NEXT);
+                        }
+                    }
+
+                    if ui
+                        .button("Previous match")
+                        .icon(IconName::ChevronUp)
+                        .icon_only()
+                        .ghost()
+                        .disabled(active_id.is_none() || self.find_query.is_empty())
+                        .aria_label("Previous match")
+                        .tooltip("Previous match")
+                        .clicked()
+                        && let Some(id) = active_id
+                    {
+                        self.bridge.find_in_page(id, &self.find_query, FIND_PREV);
+                    }
+
+                    if ui
+                        .button("Next match")
+                        .icon(IconName::ChevronDown)
+                        .icon_only()
+                        .ghost()
+                        .disabled(active_id.is_none() || self.find_query.is_empty())
+                        .aria_label("Next match")
+                        .tooltip("Next match")
+                        .clicked()
+                        && let Some(id) = active_id
+                    {
+                        self.bridge.find_in_page(id, &self.find_query, FIND_NEXT);
+                    }
+
+                    ui.spacer();
+                    if ui
+                        .button("Close find")
+                        .icon(IconName::Close)
+                        .icon_only()
+                        .ghost()
+                        .aria_label("Close find")
+                        .tooltip("Close find bar")
+                        .clicked()
+                    {
+                        self.find_open = false;
+                        self.last_find_query.clear();
+                        if let Some(id) = active_id {
+                            self.bridge.find_in_page(id, "", FIND_END);
+                        }
+                    }
+                });
+            }
 
             // 3. Inline MCP Security Shield approval bar when requested by Hub/LibMCP.
             if let Some(req) = &pending_approval {
@@ -671,81 +864,169 @@ impl App for LadybirdBareUIApp {
 
             ui.separator();
 
-            // 4. WebContent CPU viewport.
-            let viewport = ui
-                .custom_area(VIEWPORT_TAG, Sizing::FILL, Sizing::FILL)
-                .opaque()
-                .ime()
-                .keys(VIEWPORT_KEYS)
-                .revision(active_rev)
-                .aria_label("Ladybird web viewport")
-                .response();
+            // 4. WebContent CPU viewport + collapsible Agent / MCP drawer.
+            ui.row().w_fill().h_fill().children(|ui| {
+                let viewport = ui
+                    .custom_area(VIEWPORT_TAG, Sizing::FILL, Sizing::FILL)
+                    .opaque()
+                    .ime()
+                    .keys(VIEWPORT_KEYS)
+                    .revision(active_rev)
+                    .aria_label("Ladybird web viewport")
+                    .response();
 
-            let rect = viewport.rect();
-            self.viewport_rect = rect;
-            let logical_w = rect.w.round().max(0.0) as u32;
-            let logical_h = rect.h.round().max(0.0) as u32;
-            let scale = ui.scale_factor();
+                let rect = viewport.rect();
+                self.viewport_rect = rect;
+                let logical_w = rect.w.round().max(0.0) as u32;
+                let logical_h = rect.h.round().max(0.0) as u32;
+                let scale = ui.scale_factor();
 
-            if let Some(id) = active_id
-                && logical_w > 0
-                && logical_h > 0
-            {
-                let needs_resize = self
-                    .last_viewport_sizes
-                    .get(&id)
-                    .is_none_or(|&(w, h, s)| w != logical_w || h != logical_h || (s - scale).abs() > f32::EPSILON);
-                if needs_resize {
-                    self.last_viewport_sizes.insert(id, (logical_w, logical_h, scale));
-                    self.bridge.resize(id, logical_w, logical_h, scale);
-                }
-
-                let hovered = viewport.hovered();
-                if hovered {
-                    ui.set_cursor(active_cursor);
-                }
-                if let Some((px, py)) = ui.pointer() {
-                    let local_x = (px - rect.x).max(0.0);
-                    let local_y = (py - rect.y).max(0.0);
-                    let in_bounds = rect.contains(px, py);
-
-                    if hovered || in_bounds {
-                        self.bridge.mouse_move(id, local_x, local_y);
+                if let Some(id) = active_id
+                    && logical_w > 0
+                    && logical_h > 0
+                {
+                    let needs_resize = self
+                        .last_viewport_sizes
+                        .get(&id)
+                        .is_none_or(|&(w, h, s)| w != logical_w || h != logical_h || (s - scale).abs() > f32::EPSILON);
+                    if needs_resize {
+                        self.last_viewport_sizes.insert(id, (logical_w, logical_h, scale));
+                        self.bridge.resize(id, logical_w, logical_h, scale);
                     }
-                    if in_bounds && ui.input().pressed {
-                        self.last_pointer_down = true;
-                        self.bridge.mouse_down(id, local_x, local_y, MOUSE_PRIMARY);
+
+                    let hovered = viewport.hovered();
+                    if hovered {
+                        ui.set_cursor(active_cursor);
                     }
-                    if in_bounds && ui.input().secondary {
-                        self.bridge.mouse_down(id, local_x, local_y, MOUSE_SECONDARY);
-                        self.bridge.mouse_up(id, local_x, local_y, MOUSE_SECONDARY);
-                    }
-                    if ui.input().released && self.last_pointer_down {
+                    if let Some((px, py)) = ui.pointer() {
+                        let local_x = (px - rect.x).max(0.0);
+                        let local_y = (py - rect.y).max(0.0);
+                        let in_bounds = rect.contains(px, py);
+
+                        if hovered || in_bounds {
+                            let moved = self
+                                .last_pointer_pos
+                                .is_none_or(|(lx, ly)| (lx - local_x).abs() >= 0.5 || (ly - local_y).abs() >= 0.5);
+                            if moved {
+                                self.last_pointer_pos = Some((local_x, local_y));
+                                self.bridge.mouse_move(id, local_x, local_y);
+                            }
+                        }
+                        if in_bounds && (ui.input().pressed || ui.input().secondary) {
+                            ui.focus(&viewport);
+                        }
+                        if in_bounds && ui.input().pressed {
+                            self.last_pointer_down = true;
+                            self.bridge.mouse_down(id, local_x, local_y, MOUSE_PRIMARY);
+                        }
+                        if in_bounds && ui.input().secondary {
+                            self.bridge.mouse_down(id, local_x, local_y, MOUSE_SECONDARY);
+                            self.bridge.mouse_up(id, local_x, local_y, MOUSE_SECONDARY);
+                        }
+                        if ui.input().released && self.last_pointer_down {
+                            self.last_pointer_down = false;
+                            self.bridge.mouse_up(id, local_x, local_y, MOUSE_PRIMARY);
+                        }
+
+                        let (dx, dy) = (ui.input().scroll_x, ui.input().scroll);
+                        if hovered && (dx.abs() > f32::EPSILON || dy.abs() > f32::EPSILON) {
+                            self.bridge.wheel(id, local_x, local_y, dx, dy);
+                        }
+                    } else {
                         self.last_pointer_down = false;
-                        self.bridge.mouse_up(id, local_x, local_y, MOUSE_PRIMARY);
+                        self.last_pointer_pos = None;
                     }
 
-                    let (dx, dy) = (ui.input().scroll_x, ui.input().scroll);
-                    if hovered && (dx.abs() > f32::EPSILON || dy.abs() > f32::EPSILON) {
-                        self.bridge.wheel(id, local_x, local_y, dx, dy);
+                    for &(key, code) in KEY_CODE_MAP {
+                        if ui.key_pressed_on(&viewport, key) {
+                            self.bridge.key_event(id, code as u32, true);
+                            self.bridge.key_event(id, code as u32, false);
+                        }
                     }
-                } else {
-                    self.last_pointer_down = false;
+                    if let Some(ime) = ui.ime_on(&viewport) {
+                        let committed = ime.text();
+                        if !committed.is_empty() {
+                            self.bridge.commit_text(id, committed);
+                        }
+                    }
                 }
 
-                for &(key, code) in KEY_CODE_MAP {
-                    if ui.key_pressed_on(&viewport, key) {
-                        self.bridge.key_event(id, code as u32, true);
-                        self.bridge.key_event(id, code as u32, false);
-                    }
+                if self.mcp_drawer_open {
+                    ui.separator();
+                    ui.column()
+                        .w(300)
+                        .h_fill()
+                        .px(10)
+                        .py(8)
+                        .gap(6)
+                        .bg_surface()
+                        .children(|ui| {
+                            ui.row().w_fill().gap(6).children(|ui| {
+                                ui.text("Agent / MCP").font_bold();
+                                ui.spacer();
+                                if ui
+                                    .button("Close MCP drawer")
+                                    .icon(IconName::Close)
+                                    .icon_only()
+                                    .ghost()
+                                    .aria_label("Close MCP drawer")
+                                    .tooltip("Close MCP drawer")
+                                    .clicked()
+                                {
+                                    self.mcp_drawer_open = false;
+                                }
+                            });
+
+                            let endpoint_label = if mcp_enabled {
+                                format!("http://127.0.0.1:{mcp_port}/mcp")
+                            } else {
+                                String::from("Server disabled")
+                            };
+                            ui.text(endpoint_label).text_sm().muted();
+
+                            ui.row().w_fill().gap(6).children(|ui| {
+                                let power_label = if mcp_enabled { "Stop MCP" } else { "Start MCP" };
+                                if ui.button(power_label).outline().clicked() {
+                                    self.bridge.mcp_toggle_enabled();
+                                }
+                                if mcp_enabled {
+                                    let pause_label = if mcp_paused { "Resume" } else { "Pause" };
+                                    let pause_btn = if mcp_paused {
+                                        ui.button(pause_label).primary()
+                                    } else {
+                                        ui.button(pause_label).danger()
+                                    };
+                                    if pause_btn.clicked() {
+                                        self.bridge.mcp_toggle_pause(!mcp_paused);
+                                    }
+                                }
+                            });
+
+                            ui.separator();
+                            ui.text("Recent MCP Calls").text_sm().font_bold();
+
+                            ui.scroll().w_fill().h_fill().children(|ui| {
+                                if mcp_audit.is_empty() {
+                                    ui.text("No MCP tool calls yet.").text_sm().muted();
+                                } else {
+                                    for item in &mcp_audit {
+                                        ui.column().w_fill().px(8).py(6).gap(2).bg_muted().children(|ui| {
+                                            ui.text(format_args!("[{}] {}", item.outcome, item.tool_name))
+                                                .text_sm()
+                                                .font_bold();
+                                            if !item.origin.is_empty() {
+                                                ui.text(&item.origin).text_sm().muted();
+                                            }
+                                            if !item.detail.is_empty() {
+                                                ui.text(&item.detail).text_sm();
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                        });
                 }
-                if let Some(ime) = ui.ime_on(&viewport) {
-                    let committed = ime.text();
-                    if !committed.is_empty() {
-                        self.bridge.commit_text(id, committed);
-                    }
-                }
-            }
+            });
 
             // 5. Status bar.
             ui.separator();
@@ -853,6 +1134,15 @@ mod tests {
         }
         fn mcp_approval_answer(&self, view_id: u64, answer_id: u64, allow: bool) {
             self.record(format!("mcp_approval:{view_id}:{answer_id}:{allow}"));
+        }
+        fn mcp_toggle_enabled(&self) {
+            self.record("mcp_toggle_enabled");
+        }
+        fn zoom(&self, view_id: u64, delta: i8) {
+            self.record(format!("zoom:{view_id}:{delta}"));
+        }
+        fn find_in_page(&self, view_id: u64, query: &str, direction: i8) {
+            self.record(format!("find:{view_id}:{direction}:{query}"));
         }
         fn quit(&self) {
             self.record("quit");
@@ -968,5 +1258,46 @@ mod tests {
         let events = bridge.events();
         assert!(events.iter().any(|e| e == "mcp_approval:7:42:true"));
         assert!(events.iter().any(|e| e == "mcp_approval:7:43:false"));
+    }
+
+    #[test]
+    fn mcp_drawer_and_find_bar_dispatch_callbacks_and_render_audit_entries() {
+        let handle = UiStateHandle::new();
+        let bridge = Arc::new(RecordingBridge::default());
+        handle.push_tab_created(9, String::from("Audit Tab"), String::from("https://example.com"), true);
+        handle.push_mcp_status(true, 9234, false);
+        handle.push_mcp_audit(
+            String::from("open_tab"),
+            String::from("ok"),
+            String::from("example.com"),
+            String::from("tab_id=9"),
+        );
+
+        let mut target = Offscreen::new(1000.0, 640.0, 1.0).expect("offscreen surface");
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = LadybirdBareUIApp::new(
+            Arc::clone(&handle.state),
+            Arc::clone(&handle.waker),
+            Arc::clone(&bridge) as Arc<dyn HostBridge>,
+        );
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        click_button(&mut ctx, &mut target, &mut app, "MCP:9234");
+        assert!(
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some("[ok] open_tab")),
+            "expected MCP audit entry inside opened drawer"
+        );
+        click_button(&mut ctx, &mut target, &mut app, "Pause");
+
+        click_button(&mut ctx, &mut target, &mut app, "Find in page");
+        click_button(&mut ctx, &mut target, &mut app, "Close find");
+
+        let events = bridge.events();
+        assert!(events.iter().any(|e| e == "mcp_pause:true"));
+        assert!(events.iter().any(|e| e == "find:9:2:"));
     }
 }

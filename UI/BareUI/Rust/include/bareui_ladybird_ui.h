@@ -50,6 +50,7 @@ enum BareUINavAction {
     BAREUI_NAV_BACK = 0,
     BAREUI_NAV_FORWARD = 1,
     BAREUI_NAV_RELOAD = 2,
+    BAREUI_NAV_STOP = 3,
 };
 
 /* Mouse buttons passed to on_mouse_down / on_mouse_up. */
@@ -75,6 +76,9 @@ typedef struct BareUICallbacks {
     void (*on_commit_text)(void* user_data, uint64_t view_id, const char* text);
     void (*on_mcp_toggle_pause)(void* user_data, bool paused);
     void (*on_mcp_approval_answer)(void* user_data, uint64_t view_id, uint64_t answer_id, bool allow);
+    void (*on_mcp_toggle_enabled)(void* user_data);
+    void (*on_zoom)(void* user_data, uint64_t view_id, int8_t delta);
+    void (*on_find_in_page)(void* user_data, uint64_t view_id, const char* query, int8_t direction);
     void (*on_quit)(void* user_data);
 } BareUICallbacks;
 
@@ -92,6 +96,7 @@ void bareui_ladybird_push_tab_frame(BareUIAppHandle* handle, uint64_t view_id, u
 void bareui_ladybird_push_mcp_status(BareUIAppHandle* handle, bool enabled, uint16_t port, bool paused);
 void bareui_ladybird_push_mcp_approval(BareUIAppHandle* handle, uint64_t view_id, uint64_t answer_id, const char* action_kind, const char* summary, const char* details);
 void bareui_ladybird_cancel_mcp_approval(BareUIAppHandle* handle, uint64_t view_id, uint64_t answer_id);
+void bareui_ladybird_push_mcp_audit(BareUIAppHandle* handle, const char* tool_name, const char* outcome, const char* origin, const char* detail);
 
 #ifdef __cplusplus
 }

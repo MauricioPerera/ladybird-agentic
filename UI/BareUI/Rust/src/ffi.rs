@@ -27,6 +27,9 @@ pub struct BareUICallbacks {
     pub on_commit_text: Option<unsafe extern "C" fn(*mut c_void, u64, *const c_char)>,
     pub on_mcp_toggle_pause: Option<unsafe extern "C" fn(*mut c_void, bool)>,
     pub on_mcp_approval_answer: Option<unsafe extern "C" fn(*mut c_void, u64, u64, bool)>,
+    pub on_mcp_toggle_enabled: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub on_zoom: Option<unsafe extern "C" fn(*mut c_void, u64, i8)>,
+    pub on_find_in_page: Option<unsafe extern "C" fn(*mut c_void, u64, *const c_char, i8)>,
     pub on_quit: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
@@ -146,6 +149,28 @@ impl HostBridge for FfiBridge {
         if let Some(f) = self.cb.on_mcp_approval_answer {
             // SAFETY: Valid host callback and `user_data` per constructor contract.
             unsafe { f(self.cb.user_data, view_id, answer_id, allow) };
+        }
+    }
+
+    fn mcp_toggle_enabled(&self) {
+        if let Some(f) = self.cb.on_mcp_toggle_enabled {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data) };
+        }
+    }
+
+    fn zoom(&self, view_id: u64, delta: i8) {
+        if let Some(f) = self.cb.on_zoom {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, delta) };
+        }
+    }
+
+    fn find_in_page(&self, view_id: u64, query: &str, direction: i8) {
+        if let Some(f) = self.cb.on_find_in_page {
+            let c_query = to_cstring_lossy(query);
+            // SAFETY: Valid host callback and `user_data`; `c_query` is NUL-terminated for call duration.
+            unsafe { f(self.cb.user_data, view_id, c_query.as_ptr(), direction) };
         }
     }
 
@@ -444,4 +469,31 @@ pub unsafe extern "C" fn bareui_ladybird_cancel_mcp_approval(
     // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
     let h = unsafe { &*handle };
     h.ui.cancel_mcp_approval(view_id, answer_id);
+}
+
+/// Appends a live `LibMCP` audit call entry to the `Agent / MCP` drawer feed and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; string pointers must be null or
+/// valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_mcp_audit(
+    handle: *const BareUIAppHandle,
+    tool_name: *const c_char,
+    outcome: *const c_char,
+    origin: *const c_char,
+    detail: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_mcp_audit(
+        cstr_to_string(tool_name),
+        cstr_to_string(outcome),
+        cstr_to_string(origin),
+        cstr_to_string(detail),
+    );
 }

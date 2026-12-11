@@ -75,6 +75,9 @@ public:
     void ui_commit_text(u64 view_id, ByteString text);
     void ui_mcp_toggle_pause(bool paused);
     void ui_mcp_approval_answer(u64 view_id, u64 answer_id, bool allow);
+    void ui_mcp_toggle_enabled();
+    void ui_zoom(u64 view_id, i8 delta);
+    void ui_find_in_page(u64 view_id, ByteString query, i8 direction);
     void ui_request_quit();
 
 private:
@@ -88,6 +91,7 @@ private:
         bool is_loading { false };
         bool can_go_back { false };
         bool can_go_forward { false };
+        bool primary_button_down { false };
         double scale { 1.0 };
         u64 next_input_id { 1 };
     };
@@ -162,7 +166,7 @@ private:
     virtual void app_open_url_in_new_window(URL::URL, WebView::IsPrivate) override;
     virtual void app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor, Web::HTML::ActivateTab, Optional<u64>, WebView::IsPrivate, String) override;
     virtual void app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor, WebView::IsPrivate) override;
-    virtual void app_set_clipboard_text(String, WebView::Application::ClipboardType) override { }
+    virtual void app_set_clipboard_text(String, WebView::Application::ClipboardType) override;
     virtual void app_insert_clipboard_item(Web::Clipboard::SystemClipboardItem) override { }
     virtual void app_update_tabs_display() override { }
     virtual void app_did_clear_history_since(UnixDateTime) override { }
