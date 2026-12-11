@@ -31,6 +31,7 @@ public:
     struct Backend {
         Function<Optional<JsonObject>(JsonObject const&)> resolve_scope;
         Function<void(u64, JsonObject, Function<void(JsonObject)>)> ui_command;
+        Function<void(JsonObject, String lease_id, Complete)> present;
         Function<void(StringView, JsonObject)> publish_event;
     };
     explicit HumanApprovalSession(Backend);
@@ -43,6 +44,9 @@ public:
     void stream_closed(StringView stream_id);
     void close_all();
     void revalidate();
+    bool binding_is_current(JsonObject const&) const;
+    bool claim_vault_view(JsonObject const&, u64 owned_view_id);
+    bool vault_view_is_current(JsonObject const&, u64 owned_view_id) const;
 
 private:
     struct Lease {
@@ -67,6 +71,8 @@ private:
         bool ui_ready { false };
         bool frame_consumed { true };
         bool click_dispatched { false };
+        bool input_in_flight { false };
+        Optional<u64> vault_view_id;
         bool closed { false };
     };
     Lease* authenticated(JsonObject const&);

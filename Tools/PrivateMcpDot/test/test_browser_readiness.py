@@ -41,6 +41,10 @@ class BrowserReadinessTests(unittest.TestCase):
             )
             notify.chmod(0o755)
             source = (ROOT / "start-browser").read_text()
+            # The staged service includes both the provisioning helper and its
+            # packaged skills. Map that runtime prefix into this source fixture;
+            # do not omit the new first-start step or weaken the ready barrier.
+            source = source.replace("/usr/local/libexec/ladybird-private-ui/", str(ROOT) + "/")
             source = source.replace(
                 "export XDG_RUNTIME_DIR=/run/ladybird-private-mcp", "export XDG_RUNTIME_DIR=" + str(runtime)
             )
@@ -78,6 +82,10 @@ class BrowserReadinessTests(unittest.TestCase):
                     token = runtime / "token"
                     self.assertTrue(token.is_file(), "Readiness arrived before the native listener token existed")
                     self.assertEqual(token.read_text().strip(), "7" * 64)
+                    guide = root / "profile/data/skills/ladybird-connector-guide/SKILL.md"
+                    self.assertEqual(
+                        guide.read_bytes(), (ROOT / "native-skills/ladybird-connector-guide/SKILL.md").read_bytes()
+                    )
                     self.assertFalse(json.loads((root / "native-env.json").read_text())["has_notify_socket"])
                     stdout, stderr = process.communicate(timeout=8)
                     self.assertEqual(process.returncode, 0, stderr.decode())

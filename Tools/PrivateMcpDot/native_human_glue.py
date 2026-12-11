@@ -47,9 +47,13 @@ class ReviewEntry(TypedDict):
     relay: Optional["ApprovalRelay"]
     cookie_hash: Optional[bytes]
     dispatched: bool
+    native_surface: Optional[str]
+    terminal_published: bool
 
 
 SENSITIVE = {
+    "fill_credential": ("fill_credential", "page"),
+    "login_with_credential": ("login_with_credential", "page"),
     "upload_file": ("upload_file", "page"),
     "call_page_tool": ("call_page_tool", "page"),
     "install_unpacked_extension": ("install_extension", "browser"),
@@ -111,6 +115,21 @@ class DeferredApprovalSurface:
 
     paste = wheel = drag = key
 
+    def key_with_frame(self, keysym, modifiers, frame_scope):
+        with self.lock:
+            relay = self.relay
+        return bool(relay and relay.surface.key_with_frame(keysym, modifiers, frame_scope))
+
+    def paste_with_frame(self, text, frame_scope):
+        with self.lock:
+            relay = self.relay
+        return bool(relay and relay.surface.paste_with_frame(text, frame_scope))
+
+    def wheel_with_frame(self, point, size, delta, frame_scope):
+        with self.lock:
+            relay = self.relay
+        return bool(relay and relay.surface.wheel_with_frame(point, size, delta, frame_scope))
+
 
 class NativeHumanReviews:
     def __init__(
@@ -126,15 +145,39 @@ class NativeHumanReviews:
         self.lock = threading.RLock()
         self.entries: dict[str, ReviewEntry] = {}
 
-    def open(self, browser, container, tab, approval, intent, client_key, current_browser) -> dict:
+    def open(
+        self,
+        browser,
+        container,
+        tab,
+        approval: Optional[dict],
+        intent,
+        client_key,
+        current_browser,
+        *,
+        native_surface: Optional[str] = None,
+    ) -> dict:
         if not isinstance(client_key, str) or not re.fullmatch(r"[a-f0-9]{64}", client_key):
             raise ValueError("Authenticated connector instance required")
+        if native_surface is not None:
+            if native_surface not in ("notifications", "vault") or approval is not None:
+                raise ValueError("Unsupported native surface")
+            approval = dict(
+                name="site_permission_notifications" if native_surface == "notifications" else "vault_entry",
+                arguments=dict(tab_id=tab),
+            )
         if not isinstance(approval, dict) or set(approval) - {"name", "arguments", "kind"}:
             raise ValueError("Expected next native tool as data")
         name, args = approval.get("name"), approval.get("arguments")
-        if name not in SENSITIVE or not isinstance(args, dict) or len(canonical(args).encode()) > 8192:
+        operations = SENSITIVE if native_surface is None else {approval["name"]: (approval["name"], "page")}
+        if (
+            not isinstance(name, str)
+            or name not in operations
+            or not isinstance(args, dict)
+            or len(canonical(args).encode()) > 8192
+        ):
             raise ValueError("Unsupported native approval operation")
-        kind, scope = SENSITIVE[name]
+        kind, scope = operations[name]
         requested_kind = approval.get("kind", kind)
         if requested_kind != kind and not (name == "call_page_tool" and requested_kind == "egress_call_page_tool"):
             raise ValueError("Native approval kind differs")
@@ -189,6 +232,8 @@ class NativeHumanReviews:
                 relay=None,
                 cookie_hash=None,
                 dispatched=False,
+                native_surface=native_surface,
+                terminal_published=False,
             )
             item["native_approval"] = entry
             item["native_claim"] = lambda handler: self.claim(entry, handler)
@@ -211,14 +256,18 @@ class NativeHumanReviews:
             threading.Thread(target=expired, daemon=True).start()
             threading.Thread(target=closed, daemon=True).start()
         descriptor["arguments"] = dict(descriptor["arguments"], containerId=container, operationId=operation)
-        return dict(
+        result: dict = dict(
             operationId=operation,
             container_id=container,
             tab_id=tab,
             event=descriptor,
             continuation="register_the_returned_event_then_wait_for_native_review_available",
-            tool=name,
         )
+        if native_surface is None:
+            result["tool"] = name
+        else:
+            result["nativeSurface"] = native_surface
+        return result
 
     def bind(self, operation, client_key, registration):
         with self.lock:
@@ -314,6 +363,8 @@ class NativeHumanReviews:
                 operation_scope=entry["scope"],
                 page_url=entry["url"],
             )
+            if entry["kind"] in ("site_permission_notifications", "vault_entry"):
+                relay.present()
             with self.lock:
                 if entry["item"]["closed"].is_set() or entry["relay"]:
                     raise ValueError("Review already claimed or closed")
@@ -329,6 +380,7 @@ class NativeHumanReviews:
             def native_closed():
                 relay.closed.wait()
                 self.view.end(entry["item"], relay.terminal_reason or "closed")
+                self._publish_closed(entry, relay.terminal_reason or "closed")
 
             threading.Thread(target=native_closed, daemon=True).start()
             event = dict(
@@ -345,16 +397,61 @@ class NativeHumanReviews:
                 recipient_subscription_id=entry["destination"]["id"],
                 recipient_generation=entry["destination"]["generation"],
             )
-            if self.publish(event) is not True:
-                raise ValueError("Continuation event was not accepted")
+            if entry["native_surface"] is not None:
+                event.pop("tool", None)
+                event.pop("tool_args", None)
+                event["nativeSurface"] = entry["native_surface"]
+            with self.lock:
+                if relay.closed.is_set() or self.publish(event) is not True:
+                    raise ValueError("Continuation event was not accepted")
             return True
         except (OSError, ValueError, self.module.ProtocolError):
+            self._publish_closed(entry, relay.terminal_reason if relay and relay.terminal_reason else "unavailable")
             if relay:
                 relay.close()
             elif guard is not None:
                 guard.close()
             self.view.end(entry["item"], "failed")
             return False
+
+    def _publish_closed(self, entry, reason):
+        allowed = {
+            "closed",
+            "expired",
+            "revoked",
+            "channel-closed",
+            "surface-ended",
+            "decision-approved",
+            "decision-denied",
+            "ui-unavailable",
+            "input-rejected",
+            "input-unconfirmed",
+            "invalid-frame",
+            "surface-unavailable",
+            "unavailable",
+        }
+        with self.lock:
+            destination = entry["destination"]
+            if not destination or entry["terminal_published"]:
+                return
+            entry["terminal_published"] = True
+            event = dict(
+                source="ladybird",
+                tipo="native_review_closed",
+                operationId=entry["operation"],
+                containerId=entry["container"],
+                recipient_subscription_id=destination["id"],
+                recipient_generation=destination["generation"],
+                reason=reason if reason in allowed else "unavailable",
+            )
+            if entry["native_surface"] is not None:
+                event["nativeSurface"] = entry["native_surface"]
+        # Only terminal metadata, never a page URL, intent, field or credential.
+        # A closed/revoked destination may reject it; do not repeat any action.
+        try:
+            self.publish(event)
+        except (OSError, ValueError):
+            pass
 
     def authorized(self, entry, handler):
         cookie = human_cookie(handler)

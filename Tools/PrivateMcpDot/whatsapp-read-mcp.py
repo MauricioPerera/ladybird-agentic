@@ -1729,7 +1729,7 @@ class Gateway:
         action = request.get("action")
         if action == "open_tab_review":
             browser = self.connect()
-            if request.get("approvalFor") is None:
+            if request.get("approvalFor") is None and request.get("nativeSurface") is None:
                 generic = load_local_module("generic_tab_review")
                 legacy = getattr(self, "linkedin_publication_request", None)
                 if callable(legacy):
@@ -1771,6 +1771,7 @@ class Gateway:
                 request.get("intent", ""),
                 request.get("client_key"),
                 lambda: self.backend is browser,
+                native_surface=request.get("nativeSurface"),
             )
         if action == "native_review_bind":
             return self.native_reviews.bind(

@@ -39,6 +39,10 @@ struct WEBVIEW_API VaultCredential {
     i64 last_used_at_ms { 0 };
 };
 
+// A remote human Vault pane may edit only credentials wholly owned by its
+// exact profile and origin. Multi-origin/global credentials remain local-only.
+WEBVIEW_API bool vault_credential_matches_human_scope(VaultCredential const&, StringView container, StringView origin);
+
 struct WEBVIEW_API VaultAuditEntry {
     i64 timestamp_ms { 0 };
     String action {};

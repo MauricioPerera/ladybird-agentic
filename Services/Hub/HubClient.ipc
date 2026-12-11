@@ -58,6 +58,7 @@ struct WebView::PermissionPromptRequest {
     bool is_file;
     bool show_os_hint;
     WebView::PermissionPromptKind kind;
+    u64 prompt_id;
 }
 
 [ExistingCpp]

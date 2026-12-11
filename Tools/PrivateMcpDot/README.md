@@ -42,7 +42,7 @@ La referencia empaqueta `live_form_view.py`, `tab_review_rfb.py`, `native_human_
 
 El Gateway usa `/usr/local/libexec/ladybird-private-ui/viewer-venv/bin/python`, con las dependencias de `requirements-viewer.txt`; el host necesita `/usr/bin/websockify` y `/usr/share/novnc`. El instalador debe preparar ese entorno según la sección de instalación, sin pip global. El snippet `ladybird-tab-review.nginx.conf` integra las rutas del mismo visor. No hay un visor ni autenticador adicionales. Los avisos de estado del portal y del relay son SSE; RFB lee cache, sin consultar periódicamente pendientes o frames.
 
-Este bundle cubre los QMessageBox de upload, WebMCP y aprobación de instalación/habilitación de extensiones. Los popovers de permisos y la WebUI de alta de Vault son superficies diferentes. El modo normal sin `approvalFor` funciona también en una instalación nueva, sin exigir un adaptador de sitio. No se limita la navegación del navegador a un catálogo de sitios. La instalación inicial indexa las skills; las actualizaciones conservan los perfiles y sus sesiones y siguen el procedimiento de actualización documentado.
+Este bundle cubre los QMessageBox de upload, WebMCP y aprobación de instalación/habilitación de extensiones. También expone el popover original de notificaciones y la WebUI de Vault mediante `nativeSurface`, con el mismo canal autenticado. Los contratos y límites están en [HUMAN-SURFACES.md](HUMAN-SURFACES.md). El modo normal sin `approvalFor` funciona también en una instalación nueva, sin exigir un adaptador de sitio. No se limita la navegación del navegador a un catálogo de sitios. La instalación inicial indexa las skills; las actualizaciones conservan los perfiles y sus sesiones y siguen el procedimiento de actualización documentado.
 
 El protocolo de recursos también permite suscribirse por SSE cuando el backend
 nativo compatible está disponible. Usa el transporte MCP original y distingue
@@ -203,76 +203,75 @@ verifican por separado: este ensayo no acredita esas interfaces.
 
 ## Actualizar una instalación de referencia
 
-### Identidad compartida del conector y del gateway
-
-Antes de activar el código nuevo, ejecuta desde el checkout revisado:
+El instalador incluye una actualización transaccional del código, navegador nativo,
+unidades, guías empaquetadas y dependencias. Ejecuta el instalador del checkout
+revisado y usa un navegador extraído de la **misma revisión**, sin ningún perfil:
 
 ```sh
-sudo bash Tools/PrivateMcpDot/install-reference --update-instance
+sudo bash Tools/PrivateMcpDot/install-reference --update \
+  --native-package /ruta/al/paquete-extraido
 ```
 
-Este modo migra únicamente la configuración compartida de la instalación. Reutiliza
-`instance.env`, las declaraciones de `gateway.env`/`connector.env` y, en el servidor
-real, los dos ajustes de identidad del conector/gateway en ejecución. Importa solo
-`LADYBIRD_PUBLIC_ORIGIN` y `LADYBIRD_DOT_OWNER`; no copia contraseñas, tokens ni otras
-variables del proceso. Si los valores discrepan, se detiene antes de modificar
-archivos. No elige otra cuenta ni usa un operador de demostración como sustituto.
-Con el conector detenido basta la configuración persistente existente; si una
-instalación antigua no la conserva, el agente de despliegue puede pasar los mismos
-`--origin` y `--owner` ya autorizados para esa instalación.
+En una instalación antigua sin `reference-manifest.json`, añade una sola vez
+`--previous-source /ruta/al/checkout-anterior`. Debe corresponder al código
+realmente instalado. Si hay personalizaciones en archivos administrados, el
+comando se detiene antes de parar servicios; no las sobreescribe ni adopta un
+estado desconocido. Las opciones locales de unidades/Nginx se conservan cuando
+la versión nueva no cambia ese mismo archivo de referencia; un cambio en ambos
+requiere integración explícita y se rechaza antes de parar servicios.
+Los adaptadores adicionales conservan sus archivos. No se
+pasa otro dominio ni operador al actualizar.
 
-El comando instala `instance_config.py` y añade los drop-ins necesarios a las
-unidades existentes de conector, gateway y reenviador, conservando sus demás
-opciones. Los servicios de referencia cargan el mismo `instance.env` obligatorio
-y comprueban su identidad antes de arrancar. Así, una identidad ausente se detecta
-al desplegar/arrancar, antes de que Dot prepare una revisión nativa o un evento.
+El actualizador prepara las dependencias antes de interrumpir servicios. Detiene
+sus sockets y consumidores, guarda un respaldo privado en frío, actualiza el
+conjunto y arranca sólo los servicios que estaban activos. Verifica la versión
+del frontend y los bytes de Ladybird/Hub que realmente ejecuta. Un fallo restaura
+sólo código y configuración de despliegue; nunca vuelve a copiar una base antigua
+de sesiones, permisos, OAuth o Authenticator. Si no puede demostrar una
+restauración íntegra, conserva los servicios detenidos y deja un recibo de fallo.
+El directorio privado de respaldo y el runtime anterior se conservan para revisión.
 
-La migración es idempotente. Conserva las fechas de corte, claves, bases de OAuth,
-Authenticator, suscripciones, permisos y perfiles; no regenera secretos ni ejecuta
-servicios. Para revisar una copia aislada utiliza
-`--update-instance --stage RAÍZ_EXISTENTE` con su propia configuración o los
-argumentos de esa instancia: ese modo nunca consulta procesos del host.
+Para distribuir el mismo conjunto sin configuración ni claves de la máquina que
+lo empaqueta:
 
-Cuando hayan terminado los trabajos y las revisiones interactivas en curso, aplica
-la actualización de código correspondiente, valida Nginx si cambió y ejecuta
-`systemctl daemon-reload` antes de reiniciar los servicios del conector/gateway y
-reenviador. Esta corrección no requiere reiniciar Ladybird ni su pantalla, copiar
-bases antiguas sobre el estado actual, volver a vincular cuentas ni conceder A2F
-otra vez. No restaures sesiones o permisos antiguos para volver atrás en código.
+```sh
+stage=$(mktemp -d)
+bash Tools/PrivateMcpDot/install-reference --stage "$stage" \
+  --native-package /ruta/al/paquete-extraido
+python3 -I -B Tools/PrivateMcpDot/reference_update.py bundle \
+  --root "$stage" --output ladybird-reference.tar.gz
+```
 
-Para actualizar a una versión con PDFs automáticos, prepara un staging con el mismo dominio, operador y tema del despliegue. Respalda el código y las unidades activas. Actualiza juntos `server.ts`, `mcp-events.ts`, `event-delivery.ts`, `dot-demo-auth.ts`, `dot-event-delivery.mjs`, `dot-forwarder.mjs`, `dot-pdf-event.ts`, `dot-self-pdf-forwarder.mjs`, `whatsapp-self-pdfs.js`, `whatsapp-selected-chats.js`, `prepare-dot-subscription.py` y la plantilla. Copia también las unidades y el fragmento Nginx de la referencia o integra sus cambios en tus archivos activos. Si habilitas el envío, configura `LADYBIRD_DOT_SELF_PDF_NOT_BEFORE` en `instance.env`. Valida Nginx, ejecuta `systemctl daemon-reload` y reinicia el conector y el forwarder. Conserva tus bases y credenciales.
+El comando devuelve la revisión y SHA-256 del archivo. Desde el checkout de esa
+misma revisión, la actualización puede usar `--release-archive ARCHIVO
+--release-sha256 SHA256`. La extracción comprueba suma, rutas y manifiesto; no
+ejecuta un AppImage como root. El archivo excluye perfiles, permisos, identidad,
+claves, instrucciones de operador y secretos Nginx. Una instalación nueva usa
+`--origin` y `--owner` propios como se describe arriba.
+
+La identidad compartida se migra automáticamente desde la configuración existente.
+Sólo importa `LADYBIRD_PUBLIC_ORIGIN` y `LADYBIRD_DOT_OWNER`; ausencia o conflicto
+se detectan antes de activar. `--update-instance` sigue disponible para una
+migración exclusiva de esos ajustes, sin reiniciar el navegador.
+
+Las guías originales se instalan antes de abrir el almacén nativo. Una actualización
+reemplaza sólo assets empaquetados cuya versión instalada coincide con la anterior
+o con un checksum publicado en `packaged-skill-revisions.json` (para almacenes
+legacy que quedaron con una revisión conocida más antigua);
+conserva los archivos de apoyo del usuario y rechaza guías modificadas antes de
+parar servicios. No usa `save_skill` ni necesita conceder administración. Tras
+actualizar, refresca el catálogo del cliente y verifica las guías mediante el MCP.
+Deja terminar antes las revisiones interactivas y los trabajos en curso: un reinicio
+no conserva leases de aprobación pendientes.
 
 Cada suscripción tiene identidad propia: cuenta operadora, cliente OAuth, URL HTTPS de entrega, nombre del evento y argumentos canónicos. Dos clientes pueden compartir un registro OAuth; eso no los convierte en la misma suscripción. Cada destino verifica su callback y recibe únicamente el perfil y la conversación que seleccionó. La renovación conserva la identidad y la fecha de inicio; cambiar otro destino no cancela suscripciones ajenas. La baja invalida esa entrega y sus envíos en curso. Un enlace temporal deja de servir cuando no queda ningún destinatario coincidente o se revoca el permiso de documentos o eventos.
 
 Los enlaces de adjuntos de 48 caracteres hexadecimales usan firma Nginx y un manifiesto privado con cuenta, perfil, chat, canal, generación y vencimiento. Cada GET/HEAD comprueba el manifiesto, los permisos actuales y el alcance de las suscripciones activas. Los PDFs de la ruta anterior con capacidad de 43 caracteres siguen en el conector, con sus controles de alcance. Conserva ambas rutas al actualizar; no uses un prefijo Nginx `^~` que intercepte la nueva ruta firmada.
 
-Para incorporar este cambio a una instalación existente, detén el reenviador durante la actualización y conserva las bases de OAuth, suscripciones y cola. Instala juntos los módulos del conector y del reenviador de la misma revisión, incluido `prepare-dot-subscription.py`. Arranca el conector antes del reenviador para que migre la base. Los enlaces, aprobaciones pendientes de continuación y eventos en cola emitidos por la versión anterior carecen de esa autorización interna y no se reasignan. Deja que terminen antes del cambio o solicita de nuevo la operación que necesites. En un despliegue con adaptadores locales, migra también sus productores al broker Unix. Conserva sus tipos e identificadores y deja la firma en el conector.
-
-Si tu instalación ya tiene el servicio `ladybird-event-delivery.socket` y el lector de PDFs con identidad verificada, puedes añadir la lectura de mensajes actualizando cuatro archivos. Usa la copia del repo que contiene esta versión. Este comando corresponde a la disposición que crea el instalador.
-
-```sh
-src=Tools/PrivateMcpDot
-dest=/usr/local/libexec/ladybird-private-ui
-backup=$(sudo mktemp -d /var/backups/ladybird-recent-messages.XXXXXXXX)
-sudo bash "$src/install-reference" --update-instance
-sudo cp -a "$dest"/whatsapp-read-mcp.py "$dest"/dot-forwarder.mjs \
-    "$dest"/dot-whatsapp-directory.mjs "$dest"/dot-whatsapp-tools.ts "$backup/"
-sudo install -m 0644 "$src"/whatsapp-read-mcp.py "$src"/dot-forwarder.mjs \
-    "$src"/dot-whatsapp-directory.mjs "$src"/dot-whatsapp-tools.ts "$dest/"
-sudo systemctl daemon-reload
-sudo systemctl restart ladybird-private-mcp-gateway.service ladybird-dot-forwarder.service codex-webhook.service
-curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8791/healthz
-printf 'Respaldo de los archivos anteriores en %s\n' "$backup"
-```
-
-En una VPS con rutas o scripts propios, integra los cambios en los componentes de la instalación activa y conserva sus personalizaciones. La copia de estos archivos no requiere mover perfiles, bases ni credenciales. Habilita la herramienta con el ajuste de lectura cuando quieras publicarla en el catálogo de Dot.
-
-Para volver a la versión anterior en la instalación de referencia, restaura los cuatro archivos:
-
-```sh
-sudo cp -a "$backup/." "$dest/"
-sudo systemctl restart ladybird-private-mcp-gateway.service ladybird-dot-forwarder.service codex-webhook.service
-```
+El actualizador conserva las bases de suscripciones, colas y sus fechas de corte.
+Los enlaces o aprobaciones de una operación anterior no se reasignan a otra.
+Una instalación con productores personalizados debe conservar sus contratos del
+broker Unix; no debe reemplazarlos por una autorización de la instancia de prueba.
 
 ## Verificación
 

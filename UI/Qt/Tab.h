@@ -291,6 +291,9 @@ private:
     QPointer<QFileDialog> m_file_picker_dialog;
     QPointer<QMessageBox> m_external_url_confirmation_dialog;
     QPointer<QMessageBox> m_mcp_approval_dialog;
+    QPointer<QWidget> m_human_approval_widget;
+    QPointer<QDialog> m_human_vault_dialog;
+    QPointer<WebContentView> m_human_vault_view;
     Optional<u64> m_mcp_approval_answer_id;
     JsonObject m_mcp_approval_native_binding;
     QPointer<MCPApprovalSurface> m_mcp_approval_surface;

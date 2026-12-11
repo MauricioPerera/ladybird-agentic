@@ -100,7 +100,7 @@ void HumanApprovalSession::finish(StringView id, StringView state, bool cancel_p
     if (lease.expiry)
         lease.expiry->stop();
     event(lease, state); // Closed/neutral is pushed even while automation is paused.
-    if (lease.ui_ready) {
+    if (lease.bound) {
         JsonObject command;
         command.set("action"sv, "detach"sv);
         command.set("lease_id"sv, lease.id);
@@ -174,6 +174,15 @@ void HumanApprovalSession::request(StringView action, JsonObject const& args, Co
         complete({ .status = 200, .body = move(result) });
         return;
     }
+    if (action == "present"sv) {
+        auto kind = lease->expected.get_string("kind"sv);
+        if (lease->bound || !m_backend.present || !kind.has_value() || !kind->is_one_of("site_permission_notifications"sv, "vault_entry"sv)) {
+            complete(failure(409, "Native surface unavailable"sv));
+            return;
+        }
+        m_backend.present(lease->expected, lease->id, move(complete));
+        return;
+    }
     if (!lease->bound || !lease->current || !lease->current()) {
         auto id = lease->id;
         if (lease->bound)
@@ -191,7 +200,8 @@ void HumanApprovalSession::request(StringView action, JsonObject const& args, Co
         complete({ .status = 200, .body = move(metadata), .png = MUST(ByteBuffer::copy(lease->png.bytes())) });
         return;
     }
-    if (action != "click"sv || !lease->ui_ready || lease->frame_consumed || lease->png.is_empty()
+    auto interactive_input = action == "input"sv && lease->binding.get_string("kind"sv) == "vault_entry"sv;
+    if ((!interactive_input && action != "click"sv) || !lease->ui_ready || lease->input_in_flight || lease->frame_consumed || lease->png.is_empty()
         || !private_cap_matches(args.get_string("frame_cap"sv), lease->frame_cap)
         || args.get_string("surface_generation"sv) != lease->frame.get_string("surface_generation"sv)
         || args.get_u64("frame_serial"sv) != lease->frame.get_u64("serial"sv)
@@ -203,14 +213,21 @@ void HumanApprovalSession::request(StringView action, JsonObject const& args, Co
     auto id = lease->id;
     lease->frame_consumed = true; // Consumed before any asynchronous IPC.
     lease->click_dispatched = true;
+    lease->input_in_flight = true;
+    auto consumed_serial = *lease->frame.get_u64("serial"sv);
     JsonObject command;
-    command.set("action"sv, "click"sv);
+    command.set("action"sv, interactive_input ? "input"sv : "click"sv);
     command.set("lease_id"sv, id);
     command.set("binding"sv, lease->binding); // Never trust a binding from POST body.
     command.set("surface_generation"sv, *lease->frame.get_string("surface_generation"sv));
     command.set("frame_serial"sv, *lease->frame.get_u64("serial"sv));
     command.set("x"sv, *args.get_i32("x"sv));
     command.set("y"sv, *args.get_i32("y"sv));
+    if (interactive_input) {
+        for (auto key : { "input_type"sv, "keysym"sv, "shift"sv, "text"sv, "delta"sv })
+            if (auto value = args.get(key); value.has_value())
+                command.set(key, *value);
+    }
     // A timeout or uncertain IPC response closes the lease, never retries input.
     struct PendingReply final : RefCounted<PendingReply> {
         explicit PendingReply(Complete cb)
@@ -228,7 +245,7 @@ void HumanApprovalSession::request(StringView action, JsonObject const& args, Co
         }
     });
     lease->command_deadline->start();
-    m_backend.ui_command(*lease->binding.get_u64("tab_id"sv), move(command), [weak = make_weak_ptr(), id, done](JsonObject result) mutable {
+    m_backend.ui_command(*lease->binding.get_u64("tab_id"sv), move(command), [weak = make_weak_ptr(), id, done, consumed_serial](JsonObject result) mutable {
         if (!weak) {
             if (auto cb = move(done->callback))
                 cb(failure(503, "Human broker unavailable"sv));
@@ -245,6 +262,26 @@ void HumanApprovalSession::request(StringView action, JsonObject const& args, Co
                 JsonObject output;
                 output.set("input_dispatched"sv, true);
                 output.set("operation_success_not_asserted"sv, true);
+                // Only the native surface may classify an input as navigation.
+                // A button in the original decision set still consumes the
+                // entire decision capability, even if another Paint arrives.
+                auto navigation = result.get_bool("navigation_dispatched"sv).value_or(false);
+                auto interactive = result.get_bool("interactive_input_dispatched"sv).value_or(false)
+                    && item.has_value() && item.value()->binding.get_string("kind"sv) == "vault_entry"sv;
+                if ((navigation || interactive) && item.has_value() && !item.value()->closed) {
+                    auto& lease = *item.value();
+                    lease.input_in_flight = false;
+                    lease.click_dispatched = false;
+                    lease.frame_consumed = true;
+                    output.set(navigation ? "navigation_dispatched"sv : "interactive_input_dispatched"sv, true);
+                    // Paint can cross this ACK in flight. Reuse only a strictly
+                    // newer native frame, never the frame that authorized input.
+                    if (lease.frame.get_u64("serial"sv).value_or(0) > consumed_serial
+                        && lease.frame.get_bool("valid"sv).value_or(false) && !lease.png.is_empty()) {
+                        lease.frame_consumed = false;
+                        weak->event(lease, "frame"sv);
+                    }
+                }
                 cb({ .status = 200, .body = move(output) });
             }
         }
@@ -261,7 +298,8 @@ void HumanApprovalSession::register_pending(JsonObject& binding, Function<bool()
         if (lease->closed || lease->bound || !same_scope(lease->expected, binding))
             continue;
         auto now = UnixDateTime::now().milliseconds_since_epoch();
-        lease->expires_at_ms = min(lease->expires_at_ms, now + decision_window_ms);
+        auto window = binding.get_string("kind"sv) == "vault_entry"sv ? preparation_window_ms : decision_window_ms;
+        lease->expires_at_ms = min(lease->expires_at_ms, now + window);
         if (auto native_expiry = binding.get_integer<i64>("expires_at_ms"sv); native_expiry.has_value())
             lease->expires_at_ms = min(lease->expires_at_ms, *native_expiry);
         auto remaining = AK::Duration::from_milliseconds(max<i64>(0, lease->expires_at_ms - now));
@@ -373,7 +411,7 @@ void HumanApprovalSession::ui_frame(StringView id, JsonObject const& binding, Js
         return;
     }
     lease.png = move(png);
-    lease.frame_consumed = lease.click_dispatched;
+    lease.frame_consumed = lease.click_dispatched || lease.input_in_flight;
     lease.frame_cap = MUST(String::formatted("{}{}", generate_random_uuid(), generate_random_uuid()));
     // Once any click is dispatched no new painted frame can authorize a retry.
     event(lease, "frame"sv);
@@ -418,6 +456,40 @@ void HumanApprovalSession::revalidate()
     }
     for (auto const& id : invalid)
         finish(id, "revoked"sv, true);
+}
+
+bool HumanApprovalSession::binding_is_current(JsonObject const& binding) const
+{
+    for (auto const& [_, lease] : m_leases)
+        if (!lease->closed && lease->bound && !lease->expired() && lease->current && lease->current()
+            && JsonValue { lease->binding }.equals(JsonValue { binding }))
+            return true;
+    return false;
+}
+
+bool HumanApprovalSession::claim_vault_view(JsonObject const& binding, u64 id)
+{
+    if (binding.get_string("kind"sv) != "vault_entry"sv || !binding_is_current(binding))
+        return false;
+    for (auto& [_, lease] : m_leases) {
+        if (JsonValue { lease->binding }.equals(JsonValue { binding })) {
+            if (lease->vault_view_id.has_value())
+                return false;
+            lease->vault_view_id = id;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool HumanApprovalSession::vault_view_is_current(JsonObject const& binding, u64 id) const
+{
+    if (!binding_is_current(binding))
+        return false;
+    for (auto const& [_, lease] : m_leases)
+        if (lease->vault_view_id == id && JsonValue { lease->binding }.equals(JsonValue { binding }))
+            return true;
+    return false;
 }
 
 void HumanApprovalSession::close_all()

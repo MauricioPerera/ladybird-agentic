@@ -34,6 +34,80 @@ const envelope = {
     tool_args: { tab_id: 23 },
 };
 
+test("terminal native review metadata is scoped and cannot carry URLs, credentials or arguments", () => {
+    const scope = {
+        id,
+        generation,
+        client_id: "fixture-client",
+        registration_verified: 1,
+        container_id: "qa",
+        operation_id: op,
+    };
+    const closed = {
+        source: "ladybird",
+        tipo: "native_review_closed",
+        operationId: op,
+        containerId: "qa",
+        recipient_subscription_id: id,
+        recipient_generation: generation,
+        nativeSurface: "vault",
+        reason: "closed",
+    };
+    const originalPath = process.env.LADYBIRD_PERMISSIONS_FILE;
+    delete process.env.LADYBIRD_PERMISSIONS_FILE;
+    try {
+        assert.equal(eventMatchesScope(scope, JSON.stringify(closed)), true);
+        assert.equal(
+            authorizeEventDelivery({ timestamp: new Date().toISOString(), data: { text: JSON.stringify(closed) } }),
+            true
+        );
+        for (const patch of [
+            { page_url: "SECRET" },
+            { tool_args: { password: "SECRET" } },
+            { intent: "SECRET" },
+            { reason: "SECRET" },
+        ]) {
+            const text = JSON.stringify({ ...closed, ...patch });
+            assert.equal(eventMatchesScope(scope, text), false);
+            assert.equal(authorizeEventDelivery({ timestamp: new Date().toISOString(), data: { text } }), false);
+        }
+        assert.equal(eventMatchesScope({ ...scope, operation_id: null }, JSON.stringify(closed)), false);
+        assert.equal(eventMatchesScope({ ...scope, container_id: "other" }, JSON.stringify(closed)), false);
+        assert.equal(eventMatchesScope({ ...scope, generation: "wrong" }, JSON.stringify(closed)), false);
+    } finally {
+        if (originalPath !== undefined) process.env.LADYBIRD_PERMISSIONS_FILE = originalPath;
+    }
+});
+
+test("blind Vault operations bind the original pending approval without exposing credentials", async () => {
+    for (const name of ["fill_credential", "login_with_credential"]) {
+        const params = { name, arguments: { tab_id: 23, credential_id: "synthetic-only" } };
+        let taken = 0;
+        const result = await dispatchWithNativeReview(
+            "tools/call",
+            params,
+            "owner",
+            async () => {
+                ++taken;
+                return {
+                    state: "ready",
+                    headers: {
+                        "X-Ladybird-Dispatch-Actor": "actor",
+                        "X-Ladybird-Dispatch-Correlation": "c".repeat(43),
+                    },
+                };
+            },
+            async (_method, actual, headers) => {
+                assert.deepEqual(actual, params);
+                assert.equal(headers?.["X-Ladybird-Dispatch-Actor"], "actor");
+                return { success: true };
+            }
+        );
+        assert.deepEqual(result, { success: true });
+        assert.equal(taken, 2); // Take plus completion, never a second native call.
+    }
+});
+
 test("private continuations never reach broad/chat/other-operation recipients", () => {
     const scope = {
         id,

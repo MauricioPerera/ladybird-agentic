@@ -11,6 +11,12 @@
                 padding: 36px 24px 64px 24px;
             }
 
+            /* The native state supplies the credential scope and form layout.
+               Do not offer an editable, uninitialized draft before it arrives. */
+            body:not(.state-ready) {
+                visibility: hidden;
+            }
+
             header {
                 flex-wrap: wrap;
                 gap: 10px;
@@ -747,11 +753,17 @@
             }
 
             function renderEditor() {
+                if (state.humanScope) {
+                    draft.containerId = state.humanScope.containerId;
+                    draft.allowedOrigins = [state.humanScope.origin];
+                }
                 document.getElementById("v-id").value = draft.id || "";
                 document.getElementById("v-label").value = draft.label || "";
                 document.getElementById("v-container").value = draft.containerId || "";
                 document.getElementById("v-enabled").checked = draft.enabled !== false;
                 document.getElementById("v-origins").value = (draft.allowedOrigins || []).join("\n");
+                document.getElementById("v-container").disabled = !!state.humanScope;
+                document.getElementById("v-origins").readOnly = !!state.humanScope;
                 document.getElementById("v-username").value = draft.username || "";
                 document.getElementById("v-password").value = "";
                 document.getElementById("v-password").placeholder = draft.hasPassword
@@ -1044,12 +1056,16 @@
             document.addEventListener("WebUIMessage", event => {
                 if (event.detail.name === "stateUpdated") {
                     state = event.detail.data;
+                    if (state.humanScope) siteContextUrl = state.humanScope.origin;
+                    document.getElementById("btn-open-skills").hidden = !!state.humanScope;
+                    document.getElementById("btn-open-flows").hidden = !!state.humanScope;
                     applyInitialSelection();
                     renderMetaAndPolicy();
                     renderContainersAndTabs();
                     renderSiteContextBanner();
                     renderCredList();
                     renderAudit();
+                    document.body.classList.add("state-ready");
                 } else if (event.detail.name === "actionResult") {
                     const res = event.detail.data;
                     showBanner(res.message || (res.ok ? "Done" : "Failed"), !res.ok);

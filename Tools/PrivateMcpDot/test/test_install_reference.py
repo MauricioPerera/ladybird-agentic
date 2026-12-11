@@ -72,6 +72,8 @@ class ReferenceInstallerTests(unittest.TestCase):
                 "native-resource-relay.mjs",
                 "native-resource-client.mjs",
                 "mcp-resource-http.mjs",
+                "reference_update.py",
+                "packaged-skill-revisions.json",
             ):
                 self.assertEqual((runtime / name).read_bytes(), (ROOT / name).read_bytes())
             self.assertEqual(

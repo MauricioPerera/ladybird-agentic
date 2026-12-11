@@ -91,7 +91,7 @@ class NativeWire:
                 page_url=URL,
                 document_namespace_id=1,
                 document_local_id=2,
-                kind="upload_file",
+                kind=payload["kind"],
                 operation_scope="page",
             )
             return channel.Reply.json(
@@ -106,6 +106,8 @@ class NativeWire:
             )
         if action == "click":
             return channel.Reply.json(200, dict(input_dispatched=True, operation_success_not_asserted=True))
+        if action == "present":
+            return channel.Reply.json(200, dict(presented=True))
         return channel.Reply.json(200, dict(closed=True))
 
     def frame(self, credentials):
@@ -231,6 +233,74 @@ class GlueContract(unittest.TestCase):
         self.assertEqual(self.output["event"]["arguments"]["containerId"], "qa")
         self.assertEqual(self.wire.calls, [])
         self.assertEqual(self.item["framebuffer"].surface.capture()[1], None)
+
+    def test_terminal_event_is_once_and_contains_only_owner_scoped_metadata(self):
+        self.bind()
+        self.registry._publish_closed(self.entry, "untrusted-SECRET-error")
+        self.registry._publish_closed(self.entry, "closed")
+        closed = [event for event in self.events if event["tipo"] == "native_review_closed"]
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(closed[0]["reason"], "unavailable")
+        self.assertEqual(
+            set(closed[0]),
+            {
+                "source",
+                "tipo",
+                "operationId",
+                "containerId",
+                "recipient_subscription_id",
+                "recipient_generation",
+                "reason",
+            },
+        )
+        self.assertNotIn("SECRET", json.dumps(closed))
+
+    def test_native_channel_termination_pushes_completion_without_a_status_scan(self):
+        self.assertIsNotNone(self.claim())
+        arrived = threading.Event()
+        original = self.registry.publish
+
+        def publish(event):
+            accepted = original(event)
+            if event["tipo"] == "native_review_closed":
+                arrived.set()
+            return accepted
+
+        self.registry.publish = publish
+        self.relay.close()
+        self.assertTrue(arrived.wait(2))
+        closed = [event for event in self.events if event["tipo"] == "native_review_closed"]
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(closed[0]["operationId"], self.output["operationId"])
+        self.assertEqual(closed[0]["recipient_subscription_id"], DESTINATION["id"])
+        self.assertNotIn("tool_args", closed[0])
+        self.assertNotIn("page_url", closed[0])
+
+    def test_native_surface_claim_uses_original_channel_without_a_fictitious_tool_dispatch(self):
+        for mode in ("notifications", "vault"):
+            with self.subTest(surface=mode):
+                self.view.end(self.item, "closed")
+                self.wire = NativeWire()
+                self.session = SessionWire()
+                self.output = self.registry.open(
+                    self.browser, "qa", 23, None, "Synthetic native surface", CLIENT, lambda: True, native_surface=mode
+                )
+                self.entry = self.registry.entries[self.output["operationId"]]
+                self.assertNotIn("tool", self.output)
+                self.assertEqual(self.output["nativeSurface"], mode)
+                before = len(self.events)
+                self.assertIsNotNone(self.claim())
+                self.assertEqual(self.wire.calls[0], "events")
+                self.assertEqual([call[0] for call in self.wire.calls[1:]], ["arm", "present"])
+                ready = self.events[before + 1]
+                self.assertEqual(ready["nativeSurface"], mode)
+                self.assertNotIn("tool", ready)
+                self.assertNotIn("tool_args", ready)
+                self.assertEqual(
+                    self.registry.take(CLIENT, "tools/call", {"name": "site_permission_notifications"}),
+                    {"state": "unrelated"},
+                )
+                self.relay.close()
 
     def test_binding_is_exact_and_cannot_move_to_another_callback(self):
         with self.assertRaises(ValueError):

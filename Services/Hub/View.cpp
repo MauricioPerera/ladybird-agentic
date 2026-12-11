@@ -206,6 +206,14 @@ void View::did_get_human_approval_result(u64 id, StringView nonce, JsonObject re
 
 void View::did_get_human_approval_frame(StringView lease, JsonObject binding, JsonObject metadata, ByteBuffer png)
 {
+    auto kind = binding.get_string("kind"sv);
+    if ((kind == "vault_entry"sv || kind == "site_permission_notifications"sv) && binding.get_u64("tab_id"sv) == view_id()) {
+        // These original native widgets have no PendingMCPApproval answer in
+        // this map. The human broker validates their exact live lease, source
+        // document, binding, expiry and frame serial before publishing pixels.
+        Application::the().human_approval_ui_frame(lease, binding, move(metadata), move(png));
+        return;
+    }
     auto answer = binding.get_u64("answer_id"sv);
     if (!answer.has_value())
         return;

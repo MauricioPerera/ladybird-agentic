@@ -9,6 +9,7 @@
 #include <AK/kmalloc.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Promise.h>
+#include <LibURL/InternalURLs.h>
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
 #include <LibWakeLock/DisplaySleepInhibitor.h>
@@ -582,14 +583,128 @@ void Tab::initialize(Optional<u64> hub_view_id)
         auto action = command.get_string("action"sv);
         auto lease = command.get_string("lease_id"sv);
         auto binding = command.get_object("binding"sv);
+        if (action == "present_vault"sv && binding.has_value() && lease.has_value() && !lease->is_empty()) {
+            if (m_mcp_approval_surface || m_human_approval_widget || m_human_vault_dialog || m_javascript_dialog->is_open()
+                || m_color_picker_dialog || m_external_url_confirmation_dialog
+                || binding->get_string("kind"sv) != "vault_entry"sv || !HubConnection::the_if_connected()) {
+                reply(AK::move(result));
+                return;
+            }
+            auto* dialog = new QDialog(&view());
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            dialog->setWindowTitle("Scoped native Vault");
+            dialog->setFixedSize(780, 560);
+            auto* layout = new QVBoxLayout(dialog);
+            auto* identity = new QLabel(QString("Vault · Profile: %1\nOrigin: %2").arg(qstring_from_ak_string(binding->get_string("container_id"sv).value_or(String {})), qstring_from_ak_string(binding->get_string("origin"sv).value_or(String {}))), dialog);
+            identity->setTextFormat(Qt::PlainText);
+            identity->setWordWrap(true);
+            layout->addWidget(identity);
+            WebContentViewInitialState vault_state;
+            vault_state.container_id = view().container_id();
+            vault_state.owner_view_id = view().view_id();
+            auto* vault = new WebContentView(dialog, {}, AK::move(vault_state));
+            if (!HubConnection::the().bind_human_vault_view(view().view_id(), vault->view_id(), *binding)) {
+                delete dialog;
+                reply(AK::move(result));
+                return;
+            }
+            layout->addWidget(vault, 1);
+            auto* close = new QPushButton("Close Vault", dialog);
+            layout->addWidget(close);
+            QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::reject);
+            m_human_vault_dialog = dialog;
+            m_human_vault_view = vault;
+            m_human_approval_widget = dialog;
+            m_mcp_approval_native_binding = *binding;
+            m_human_approval_lease_id = *lease;
+            auto* surface = new MCPApprovalSurface(static_cast<QWidget&>(*dialog), *binding, { QPointer<QAbstractButton> { close } }, this);
+            surface->set_input_widget(*vault, [vault](Function<void(QImage)> complete) { vault->take_visible_snapshot(AK::move(complete)); });
+            vault->add_frame_notification_interest();
+            QObject::connect(surface, &QObject::destroyed, vault, [vault] { vault->remove_frame_notification_interest(); });
+            auto original_ready_to_paint = AK::move(vault->on_ready_to_paint);
+            vault->on_ready_to_paint = [original = AK::move(original_ready_to_paint), surface = QPointer { surface }] {
+                if (original)
+                    original();
+                if (surface)
+                    surface->input_content_changed();
+            };
+            m_mcp_approval_surface = surface;
+            QObject::connect(dialog, &QDialog::finished, this, [this, surface, dialog = QPointer { dialog }] {
+                surface->revoke();
+                surface->deleteLater();
+                if (m_mcp_approval_surface == surface) {
+                    m_mcp_approval_surface = nullptr;
+                    m_human_approval_widget = nullptr;
+                    m_human_vault_dialog = nullptr;
+                    m_human_vault_view = nullptr;
+                    m_mcp_approval_native_binding = {};
+                    m_human_approval_lease_id = {};
+                }
+                // A separate owned top-level window took activation from the
+                // browser. Without a window manager (the reference Xvfb host)
+                // closing it does not automatically reactivate its owner, and
+                // later permission prompts remain suspended. Return only to
+                // this still-selected, visible tab, never to another profile.
+                auto* active_window = QApplication::activeWindow();
+                bool owns_activation = !active_window || active_window == dialog || active_window == m_window;
+                if (owns_activation && !m_window_is_closing && !m_human_approval_widget && !m_mcp_approval_surface
+                    && m_window && m_window->current_tab() == this && isVisible()) {
+                    m_window->activateWindow();
+                    view().setFocus(Qt::OtherFocusReason);
+                }
+            });
+            vault->load(URL::about_vault());
+            dialog->show();
+            dialog->activateWindow();
+            vault->setFocus(Qt::OtherFocusReason);
+            result.set("presented"sv, true);
+            reply(AK::move(result));
+            return;
+        }
+        if (action == "present_permission"sv && binding.has_value() && lease.has_value() && !lease->is_empty()) {
+            auto* prompt = m_permission_prompts.current();
+            if (m_mcp_approval_surface || m_human_approval_widget || !prompt || !prompt->isVisible()
+                || prompt->request().name != Web::Permissions::PermissionName::Notifications
+                || prompt->request().kind != WebView::PermissionPromptKind::Question
+                || binding->get_string("kind"sv) != "site_permission_notifications"sv
+                || binding->get_u64("answer_id"sv) != prompt->request().prompt_id) {
+                reply(AK::move(result));
+                return;
+            }
+            m_mcp_approval_native_binding = *binding;
+            m_human_approval_lease_id = *lease;
+            m_human_approval_widget = prompt;
+            auto* identity = new QLabel(QString("Profile: %1\nOrigin: %2").arg(qstring_from_ak_string(binding->get_string("container_id"sv).value_or(String {})), qstring_from_ak_string(binding->get_string("origin"sv).value_or(String {}))), &prompt->card());
+            identity->setTextFormat(Qt::PlainText);
+            identity->setWordWrap(true);
+            prompt->card().layout()->addWidget(identity);
+            prompt->adjustSize();
+            // Capture the exact owned popover tree, including Qt's shadow
+            // effect. Rendering its effected child card alone yields empty
+            // pixels; this never captures the parent browser or desktop.
+            auto* surface = new MCPApprovalSurface(static_cast<QWidget&>(*prompt), *binding, prompt->answer_buttons(), this);
+            m_mcp_approval_surface = surface;
+            QObject::connect(&prompt->card(), &QObject::destroyed, this, [this, surface] {
+                if (m_mcp_approval_surface == surface) {
+                    m_mcp_approval_surface = nullptr;
+                    m_human_approval_widget = nullptr;
+                    m_mcp_approval_native_binding = {};
+                    m_human_approval_lease_id = {};
+                }
+                surface->deleteLater();
+            });
+            result.set("presented"sv, true);
+            reply(AK::move(result));
+            return;
+        }
         if (!action.has_value() || !lease.has_value() || lease->is_empty() || !binding.has_value()
-            || !m_mcp_approval_surface || !m_mcp_approval_dialog
+            || !m_mcp_approval_surface || !m_human_approval_widget
             || !JsonValue { *binding }.equals(JsonValue { m_mcp_approval_native_binding })) {
             reply(AK::move(result));
             return;
         }
         if (*action == "attach"sv) {
-            if (!m_human_approval_lease_id.is_empty()) {
+            if (!m_human_approval_lease_id.is_empty() && m_human_approval_lease_id != *lease) {
                 reply(AK::move(result));
                 return;
             }
@@ -597,7 +712,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
             auto view_id = view().view_id();
             auto attached = m_mcp_approval_surface->attach_human_lease(
                 [this, expected = *lease](JsonObject const& binding, u64) {
-                    return m_human_approval_lease_id == expected && m_mcp_approval_dialog && m_mcp_approval_surface
+                    return m_human_approval_lease_id == expected && m_human_approval_widget && m_mcp_approval_surface
+                        && (!m_human_vault_view || m_human_vault_view->url() == URL::about_blank() || m_human_vault_view->url() == URL::about_vault())
                         && JsonValue { binding }.equals(JsonValue { m_mcp_approval_native_binding });
                 },
                 [this, view_id, lease = *lease](MCPApprovalFrame const& frame) {
@@ -638,21 +754,29 @@ void Tab::initialize(Optional<u64> hub_view_id)
         } else if (*action == "detach"sv) {
             m_human_approval_lease_id = {};
             m_mcp_approval_surface->revoke();
+            if (m_human_vault_dialog)
+                m_human_vault_dialog->reject();
             result.set("detached"sv, true);
-        } else if (*action == "click"sv) {
+        } else if (*action == "click"sv || *action == "input"sv) {
             auto generation = command.get_string("surface_generation"sv);
             auto serial = command.get_u64("frame_serial"sv);
             auto x = command.get_i32("x"sv);
             auto y = command.get_i32("y"sv);
             bool dispatched = generation.has_value() && serial.has_value() && x.has_value() && y.has_value()
-                && m_mcp_approval_surface->click_if_current(*binding, *generation, *serial, { *x, *y }, { 800, 600 }, 1);
+                && (*action == "click"sv
+                        ? m_mcp_approval_surface->click_if_current(*binding, *generation, *serial, { *x, *y }, { 800, 600 }, 1)
+                        : m_mcp_approval_surface->input_if_current(*binding, *generation, *serial, command));
             result.set("input_dispatched"sv, dispatched);
+            if (dispatched && m_mcp_approval_surface && m_mcp_approval_surface->last_click_was_navigation())
+                result.set("navigation_dispatched"sv, true);
+            if (dispatched && m_mcp_approval_surface && m_mcp_approval_surface->last_input_was_interactive())
+                result.set("interactive_input_dispatched"sv, true);
         }
         reply(AK::move(result));
     };
 
     view().on_request_mcp_action_approval = [this](u64 answer_id, JsonObject const& native_binding, String const& action_kind, String const& summary, String const& details, auto on_complete) {
-        if (m_javascript_dialog->is_open() || m_color_picker_dialog || m_external_url_confirmation_dialog || m_mcp_approval_dialog) {
+        if (m_javascript_dialog->is_open() || m_color_picker_dialog || m_external_url_confirmation_dialog || m_mcp_approval_dialog || m_human_approval_widget) {
             on_complete(false);
             return;
         }
@@ -662,6 +786,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
         auto title = MUST(String::formatted("Approve Agent Action ({})", action_kind));
         auto* dialog = new QMessageBox(&view());
         m_mcp_approval_dialog = dialog;
+        m_human_approval_widget = dialog;
         m_mcp_approval_answer_id = answer_id;
         m_mcp_approval_native_binding = native_binding;
         dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -691,6 +816,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
             }
             if (m_mcp_approval_dialog == dialog) {
                 m_mcp_approval_dialog = nullptr;
+                m_human_approval_widget = nullptr;
                 m_mcp_approval_answer_id.clear();
                 m_mcp_approval_native_binding = {};
                 m_mcp_approval_surface = nullptr;

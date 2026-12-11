@@ -184,6 +184,11 @@ void ConnectionFromUI::view_human_approval_frame(u64 view_id, String lease, Json
         view->did_get_human_approval_frame(lease, move(binding), move(metadata), move(png));
 }
 
+Messages::HubServer::BindHumanVaultViewResponse ConnectionFromUI::bind_human_vault_view(u64 source_id, u64 owned_id, JsonObject binding)
+{
+    return Application::the().bind_human_vault_view(source_id, owned_id, binding);
+}
+
 void ConnectionFromUI::view_answer_mcp_approval(u64 view_id, u64 answer_id, String request_id, String browser_generation, bool answer)
 {
     if (auto* view = find_view(view_id)) {

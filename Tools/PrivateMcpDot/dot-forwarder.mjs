@@ -1,4 +1,8 @@
-import { dispatchWithNativeReview } from "./native-review-dispatch.mjs";
+import {
+    dispatchWithNativeReview,
+    nativeReviewEventKinds,
+    safeNativeReviewClosure,
+} from "./native-review-dispatch.mjs";
 import { createQueueSuspension, queueRetryWindowMs, queueDeliveryAttemptLimit } from "./event-queue-suspension.mjs";
 import { isLegacyScopeSuspended } from "./legacy-event-scopes.ts";
 import { selectedChatEvent } from "./selected-chat-event.mjs";
@@ -458,7 +462,8 @@ async function privateReviewControl(method, args) {
         if (
             !event ||
             event.source !== "ladybird" ||
-            !["native_review_available", "native_review_ready"].includes(event.tipo) ||
+            !nativeReviewEventKinds.includes(event.tipo) ||
+            (event.tipo === "native_review_closed" && !safeNativeReviewClosure(event)) ||
             !/^[A-Za-z0-9_-]{43}$/.test(event.operationId) ||
             !/^[a-f0-9]{64}$/.test(event.recipient_subscription_id) ||
             !/^[a-f0-9]{32}$/.test(event.recipient_generation) ||

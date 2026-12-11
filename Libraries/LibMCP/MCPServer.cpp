@@ -2070,6 +2070,10 @@ private:
             action = "frame"_string;
         else if (request.resource() == "/mcp/human/approvals/click"sv)
             action = "click"_string;
+        else if (request.resource() == "/mcp/human/approvals/present"sv)
+            action = "present"_string;
+        else if (request.resource() == "/mcp/human/approvals/input"sv)
+            action = "input"_string;
         else if (request.resource() == "/mcp/human/approvals/close"sv)
             action = "close"_string;
         else {

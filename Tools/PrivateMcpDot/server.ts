@@ -1,6 +1,8 @@
 import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { connectorInstructions } from "./connector-instructions.mjs";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { registerBrowserPermissions } from "./browser-permissions-router.ts";
 import { registerNativeTools, requestNative } from "./dot-native-tools.mjs";
 import { mcpResourceHttp, resourceBackend } from "./mcp-resource-http.mjs";
@@ -19,6 +21,17 @@ import { createEventDelivery, createEventDeliveryApp } from "./event-delivery.ts
 import { registerLadybirdChatTools, requestDirectory } from "./dot-whatsapp-tools.ts";
 import { registerPublishedAttachmentAccess } from "./published-attachment-router.ts";
 import { createResourceEventSource, resourceClientActive } from "./resource-event-source.mjs";
+
+// Capture once when this process loads the module. An old process must not
+// attest a newly copied manifest by reading it dynamically on every request.
+let runtimeRelease: string | undefined;
+try {
+    runtimeRelease = createHash("sha256")
+        .update(readFileSync(new URL("./reference-manifest.json", import.meta.url)))
+        .digest("hex");
+} catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+}
 
 export function createConnector(
     db: DatabaseSync,
@@ -63,7 +76,7 @@ export function createConnector(
     registerPublishedAttachmentAccess(app, accountId, directoryRequest, delivery);
 
     app.get("/healthz", (_req, res) => {
-        res.json({ ok: true });
+        res.json({ ok: true, ...(runtimeRelease && { release: runtimeRelease }) });
     });
     app.use(
         mcpAuthRouter({

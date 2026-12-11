@@ -10,6 +10,11 @@ app=${LADYBIRD_EXECUTABLE:?Set LADYBIRD_EXECUTABLE to the packaged Ladybird exec
 profile=/var/lib/ladybird-ui/profile
 install -d -m 0700 -- "$XDG_DOWNLOAD_DIR" "$HOME/Uploads"
 test -x "$app"
+# Provision only absent packaged skills before the native store/cache opens.
+# Updates replace known packaged revisions transactionally while stopped;
+# an existing user-edited skill is never overwritten at startup.
+/usr/bin/python3 -I -B /usr/local/libexec/ladybird-private-ui/reference_update.py seed-skills \
+  --profile "$profile" --source /usr/local/libexec/ladybird-private-ui/native-skills
 # The display unit reports native X-server readiness before this unit starts.
 xdpyinfo -display "$DISPLAY" >/dev/null
 settings=$(/usr/bin/python3 -I -B - "$profile/config/Containers.json" <<'PY'

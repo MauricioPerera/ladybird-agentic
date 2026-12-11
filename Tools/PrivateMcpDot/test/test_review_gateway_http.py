@@ -59,7 +59,8 @@ class GatewayReviewHTTPTests(unittest.TestCase):
         self.status = {"review_state": "ready", "review_url": "https://own-instance.example/view/#synthetic"}
         return self.item
 
-    def native_open(self, *_args):
+    def native_open(self, *_args, native_surface=None):
+        self.assertIsNone(native_surface)
         return {"operationId": "native-fixture", "event": {"name": "fixture"}}
 
     def tearDown(self):

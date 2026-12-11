@@ -243,7 +243,7 @@ class LoopbackHumanTransport:
             connection.close()
 
     def post(self, action, payload):
-        if action not in ("arm", "click", "close"):
+        if action not in ("arm", "present", "click", "input", "close"):
             raise ProtocolError("No such private human operation")
         return self._request("POST", action, payload)
 
@@ -324,6 +324,21 @@ class ApprovalSurface:
 
     def paste(self, *args):
         return False
+
+    def key_with_frame(self, keysym, modifiers, frame_scope):
+        if type(keysym) is not int or any(value not in (0xFFE1, 0xFFE2) for value in modifiers):
+            return False
+        return self.relay.input(frame_scope, input_type="key", keysym=keysym, shift=bool(modifiers))
+
+    def paste_with_frame(self, text, frame_scope):
+        if not isinstance(text, str) or not text or len(text.encode()) > 4096:
+            return False
+        return self.relay.input(frame_scope, input_type="text", text=text)
+
+    def wheel_with_frame(self, point, size, delta, frame_scope):
+        if type(delta) is not int or delta not in (-1, 1):
+            return False
+        return self.relay.click(point, size, frame_scope, _input=dict(input_type="wheel", delta=delta))
 
     def wheel(self, *args):
         return False
@@ -491,6 +506,9 @@ class ApprovalRelay:
         self.min_serial = 0
         self.request_frame = False
         self.attempted = False
+        self.pending_inputs = []
+        self.continuation_scope = None
+        self.input_continues = False
         self.terminal_reason = None
         self.input_ack = None
         self.native_decision = None
@@ -591,6 +609,16 @@ class ApprovalRelay:
             self._finish("invalid-frame")
             raise ProtocolError("Invalid native arm response") from error
 
+    def present(self):
+        with self.lock:
+            if self.closed.is_set() or not self._human():
+                raise ProtocolError("Current human session required")
+            payload = self._credentials()
+        response = self.transport.post("present", payload)
+        if response.status != 200 or response.data().get("presented") is not True:
+            self._finish("surface-unavailable")
+            raise ProtocolError("No current native surface; do not repeat an uncertain action")
+
     def dispatch_headers(self):
         with self.lock:
             if (
@@ -640,7 +668,8 @@ class ApprovalRelay:
         if not binding.get("request_id") or not binding.get("browser_generation"):
             return False
         expiry = binding.get("expires_at_ms")
-        if type(expiry) is not int or not self.clock_ms() < expiry <= min(deadline, self.clock_ms() + 60000):
+        window = 300000 if expected.get("kind") == "vault_entry" else 60000
+        if type(expiry) is not int or not self.clock_ms() < expiry <= min(deadline, self.clock_ms() + window):
             return False
         if paired and (type(binding.get("answer_id")) is not int or binding["answer_id"] < 0):
             return False
@@ -704,7 +733,7 @@ class ApprovalRelay:
                             terminal = "invalid-frame"
                         elif frame.get("terminal") is True:
                             terminal = "surface-ended"
-                        elif state == "frame" and frame.get("valid") is True and not self.attempted:
+                        elif state == "frame" and frame.get("valid") is True:
                             serial = frame.get("serial")
                             if type(serial) is not int or serial < 1:
                                 terminal = "invalid-frame"
@@ -722,13 +751,14 @@ class ApprovalRelay:
     def _frames(self):
         while True:
             with self.changed:
-                self.changed.wait_for(lambda: self.request_frame or self.closed.is_set())
+                self.changed.wait_for(lambda: (self.request_frame and not self.attempted) or self.closed.is_set())
                 if self.closed.is_set():
                     return
                 self.request_frame = False
                 revision = self.revision
                 credentials = self._credentials()
             try:
+                queued_input = None
                 response = self.transport.frame(credentials)
                 if response.status in (404, 409):
                     with self.lock:
@@ -770,12 +800,25 @@ class ApprovalRelay:
                         self.surface.metadata = metadata
                         self.surface.scope = secrets.token_urlsafe(24)
                         self.frame_published.set()
+                        if self.input_continues and self.pending_inputs:
+                            queued_input = (
+                                self.surface.scope,
+                                self.surface.metadata["rect"][:2],
+                                self.pending_inputs.pop(0),
+                            )
+                if queued_input is not None:
+                    scope, point, fields = queued_input
+                    # These are distinct, ordered keystroke intents from the
+                    # same delivered Vault canvas, not retries of a native
+                    # action. Each receives a fresh native capability and human
+                    # session check. Uncertain input closes and drops the rest.
+                    self.click(tuple(point), (800, 600), scope, _input=fields, _queued=True)
             except (OSError, ValueError, ProtocolError):
                 self._finish("invalid-frame")
             finally:
                 self.frame_processed.set()
 
-    def click(self, point, size, scope, count=1):
+    def click(self, point, size, scope, count=1, *, _input=None, _queued=False):
         with self.lock:
             surface = self.surface
             if (
@@ -785,6 +828,7 @@ class ApprovalRelay:
                 or type(count) is not int
                 or count != 1
                 or size != (800, 600)
+                or (_input is not None and (not self.expected or self.expected.get("kind") != "vault_entry"))
             ):
                 return False
             metadata = surface.metadata
@@ -819,10 +863,17 @@ class ApprovalRelay:
                 height=600,
                 count=1,
             )
+            consumed_serial = metadata["serial"]
             self.attempted = True
+            if self.expected and self.expected.get("kind") == "vault_entry":
+                if not _queued:
+                    self.continuation_scope = scope
+                self.input_continues = False
             surface.invalidate()
+            if _input is not None:
+                payload.update(_input)
         try:
-            response = self.transport.post("click", payload)
+            response = self.transport.post("input" if _input is not None else "click", payload)
             ack = response.data()
             if (
                 response.status != 200
@@ -833,11 +884,56 @@ class ApprovalRelay:
                 self._finish("input-rejected")
                 return False
             self.input_ack = "dispatched"
+            if ack.get("navigation_dispatched") is True or (
+                ack.get("interactive_input_dispatched") is True
+                and self.expected
+                and self.expected.get("kind") == "vault_entry"
+            ):
+                # Native allowlisted detail-navigation only. Do not retry the
+                # consumed frame or rearm a decision/unknown/uncertain input.
+                with self.changed:
+                    if not self.closed.is_set():
+                        self.input_continues = ack.get("interactive_input_dispatched") is True
+                        if not self.input_continues:
+                            self.pending_inputs.clear()
+                            self.continuation_scope = None
+                        self.min_serial = max(self.min_serial, consumed_serial + 1)
+                        self.attempted = False
+                        self.changed.notify_all()
+            else:
+                with self.lock:
+                    self.pending_inputs.clear()
+                    self.continuation_scope = None
             return True
         except (OSError, TimeoutError, ValueError, ProtocolError):
             self.input_ack = "unconfirmed"
             self._finish("input-unconfirmed")
             return False
+
+    def input(self, scope, **fields):
+        with self.lock:
+            if (
+                not self.expected
+                or self.expected.get("kind") != "vault_entry"
+                or self.closed.is_set()
+                or not self._human()
+                or self.expires is None
+                or self.clock_ms() >= self.expires
+            ):
+                return False
+            if (
+                scope is not None
+                and scope == self.continuation_scope
+                and (self.attempted or self.surface.scope != scope)
+            ):
+                if not (self.attempted or self.input_continues) or len(self.pending_inputs) >= 64:
+                    return False
+                self.pending_inputs.append(copy.deepcopy(fields))
+                return True
+            if self.surface.metadata is None:
+                return False
+            point = tuple(self.surface.metadata["rect"][:2])
+        return self.click(point, (800, 600), scope, _input=fields)
 
     def record_tool_result(self, result):
         self.tool_result = copy.deepcopy(result)
@@ -849,6 +945,8 @@ class ApprovalRelay:
             self.terminal_reason = reason
             self.surface.invalidate()
             self.request_frame = False
+            self.pending_inputs.clear()
+            self.continuation_scope = None
             self.closed.set()
             self.changed.notify_all()
             review = self._review

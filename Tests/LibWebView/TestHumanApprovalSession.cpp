@@ -9,6 +9,7 @@
 #include <LibCore/EventLoop.h>
 #include <LibTest/TestCase.h>
 #include <LibWebView/HumanApprovalSession.h>
+#include <LibWebView/Vault/VaultTypes.h>
 
 namespace {
 
@@ -35,7 +36,9 @@ struct Fixture {
     size_t attaches { 0 };
     size_t clicks { 0 };
     size_t cancels { 0 };
+    size_t detaches { 0 };
     bool native_current { true };
+    bool navigate { false };
     WebView::HumanApprovalSession session;
 
     Fixture()
@@ -45,8 +48,10 @@ struct Fixture {
                   EXPECT_EQ(tab, 7u);
                   JsonObject result;
                   if (command.get_string("action"sv) == "attach"sv) { ++attaches; result.set("attached"sv, true); }
-                  if (command.get_string("action"sv) == "click"sv) { ++clicks; result.set("input_dispatched"sv, true); }
+                  if (command.get_string("action"sv) == "detach"sv) { ++detaches; result.set("detached"sv, true); }
+                  if (command.get_string("action"sv) == "click"sv) { ++clicks; result.set("input_dispatched"sv, true); if (navigate) result.set("navigation_dispatched"sv, true); }
                   reply(move(result)); },
+              .present = {}, // These tests bind an explicit synthetic Pending.
               .publish_event = [this](StringView, JsonObject event) { events.append(move(event)); },
           })
     {
@@ -110,6 +115,59 @@ struct Fixture {
     }
 };
 
+}
+
+TEST_CASE(human_close_before_ui_attach_detaches_its_exact_bound_presentation)
+{
+    Fixture fixture;
+    auto auth = fixture.arm();
+    auto binding = fixture.pending();
+    fixture.register_pending(binding);
+    EXPECT_EQ(fixture.request("close"sv, auth).status, 200u);
+    EXPECT_EQ(fixture.detaches, 1u);
+    EXPECT_EQ(fixture.cancels, 1u);
+    binding.set("answer_id"sv, 19);
+    fixture.session.ui_bound(binding); // Late UI response cannot resurrect it.
+    EXPECT_EQ(fixture.attaches, 0u);
+    EXPECT(!fixture.session.binding_is_current(binding));
+}
+
+TEST_CASE(human_vault_scope_excludes_global_multi_origin_and_other_profile_credentials)
+{
+    WebView::VaultCredential credential;
+    credential.id = "synthetic"_string;
+    credential.container_id = "qa"_string;
+    credential.allowed_origins.append("https://fixture.example"_string);
+    EXPECT(WebView::vault_credential_matches_human_scope(credential, "qa"sv, "https://fixture.example"sv));
+    credential.enabled = false;
+    EXPECT(WebView::vault_credential_matches_human_scope(credential, "qa"sv, "https://fixture.example"sv));
+    EXPECT(!WebView::vault_credential_matches_human_scope(credential, "other"sv, "https://fixture.example"sv));
+    EXPECT(!WebView::vault_credential_matches_human_scope(credential, "qa"sv, "https://other.example"sv));
+    credential.allowed_origins.append("https://other.example"_string);
+    EXPECT(!WebView::vault_credential_matches_human_scope(credential, "qa"sv, "https://fixture.example"sv));
+    credential.allowed_origins.take_last();
+    credential.container_id = {};
+    EXPECT(!WebView::vault_credential_matches_human_scope(credential, "qa"sv, "https://fixture.example"sv));
+    credential.allowed_origins.clear();
+    EXPECT(!WebView::vault_credential_matches_human_scope(credential, ""sv, ""sv));
+}
+
+TEST_CASE(human_vault_lease_cannot_retarget_or_bind_a_second_owned_view)
+{
+    Fixture fixture;
+    fixture.expected.set("kind"sv, "vault_entry"sv);
+    auto auth = fixture.arm();
+    auto binding = fixture.bind_and_frame(auth);
+    EXPECT(fixture.session.claim_vault_view(binding, 41));
+    EXPECT(fixture.session.vault_view_is_current(binding, 41));
+    EXPECT(!fixture.session.claim_vault_view(binding, 42));
+    EXPECT(!fixture.session.vault_view_is_current(binding, 42));
+    auto other = binding;
+    other.set("container_id"sv, "other"sv);
+    EXPECT(!fixture.session.vault_view_is_current(other, 41));
+    EXPECT_EQ(fixture.request("close"sv, auth).status, 200u);
+    EXPECT(!fixture.session.vault_view_is_current(binding, 41));
+    EXPECT(!fixture.session.claim_vault_view(binding, 41));
 }
 
 TEST_CASE(human_broker_pending_binding_cannot_extend_the_earlier_arm_deadline)
@@ -244,6 +302,42 @@ TEST_CASE(human_broker_private_caps_and_frame_replay_gate_exactly_one_input)
     EXPECT_EQ(fixture.request("click"sv, click).status, 200u);
     EXPECT_EQ(fixture.request("click"sv, click).status, 409u);
     EXPECT_EQ(fixture.clicks, 1u);
+}
+
+TEST_CASE(human_native_detail_navigation_requires_another_frame_before_deciding)
+{
+    Fixture fixture;
+    auto auth = fixture.arm();
+    auto binding = fixture.bind_and_frame(auth);
+    auto make_click = [&](JsonObject const& frame) {
+        auto input = auth;
+        input.set("frame_cap"sv, *frame.get_string("frame_cap"sv));
+        input.set("frame_serial"sv, *frame.get_u64("serial"sv));
+        input.set("surface_generation"sv, *frame.get_string("surface_generation"sv));
+        input.set("x"sv, 300);
+        input.set("y"sv, 400);
+        input.set("width"sv, 800);
+        input.set("height"sv, 600);
+        input.set("count"sv, 1);
+        return input;
+    };
+    auto first = fixture.request("frame"sv, auth).body;
+    auto click = make_click(first);
+    fixture.navigate = true;
+    EXPECT(fixture.request("click"sv, click).body.get_bool("navigation_dispatched"sv).value_or(false));
+    EXPECT_EQ(fixture.request("click"sv, click).status, 409u);
+    auto newer = first;
+    newer.set("serial"sv, 2);
+    fixture.session.ui_frame(*auth.get_string("lease_id"sv), binding, move(newer), MUST(ByteBuffer::copy("next synthetic PNG"sv.bytes())));
+    auto next = make_click(fixture.request("frame"sv, auth).body);
+    fixture.navigate = false;
+    EXPECT_EQ(fixture.request("click"sv, next).status, 200u);
+    auto after_decision = first;
+    after_decision.set("serial"sv, 3);
+    fixture.session.ui_frame(*auth.get_string("lease_id"sv), binding, move(after_decision), MUST(ByteBuffer::copy("paint after decision"sv.bytes())));
+    EXPECT_EQ(fixture.request("click"sv, make_click(fixture.request("frame"sv, auth).body)).status, 409u);
+    EXPECT_EQ(fixture.clicks, 2u);
+    EXPECT_EQ(fixture.cancels, 0u);
 }
 
 TEST_CASE(human_broker_channel_loss_revokes_and_native_resolution_does_not_cancel_approval)

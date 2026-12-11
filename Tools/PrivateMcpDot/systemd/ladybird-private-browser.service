@@ -15,6 +15,7 @@ WorkingDirectory=/var/lib/ladybird-ui
 Environment=HOME=/var/lib/ladybird-ui
 EnvironmentFile=/etc/ladybird-private-ui/gateway.env
 EnvironmentFile=-/etc/ladybird-private-ui/browser-tabs.env
+EnvironmentFile=-/usr/local/libexec/ladybird-private-ui/native-runtime.env
 ExecStart=/usr/local/libexec/ladybird-private-ui/start-browser
 ExecStartPost=/usr/bin/python3 -I -B /usr/local/libexec/ladybird-private-ui/bootstrap-browser-tabs.py
 UMask=0077

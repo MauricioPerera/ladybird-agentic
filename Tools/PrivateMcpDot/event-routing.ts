@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { resourceEventEnvelope } from "./resource-event-contract.mjs";
+import { nativeReviewEventKinds, safeNativeReviewClosure } from "./native-review-dispatch.mjs";
 import type { DatabaseSync } from "node:sqlite";
 import { initializeLegacyScopeMigration, isUnprovenLegacyScope } from "./legacy-event-scopes.ts";
 
@@ -79,7 +80,8 @@ export function eventMatchesScope(
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
     if (scope.resource_uri) return resourceEventEnvelope(scope, value);
     if (value.tipo === "native_resource_updated") return false;
-    if (scope.operation_id || value.tipo === "native_review_available" || value.tipo === "native_review_ready") {
+    if (value.tipo === "native_review_closed" && !safeNativeReviewClosure(value)) return false;
+    if (scope.operation_id || nativeReviewEventKinds.includes(value.tipo)) {
         return Boolean(
             scope.operation_id &&
             value.operationId === scope.operation_id &&
@@ -88,7 +90,7 @@ export function eventMatchesScope(
             scope.container_id &&
             value.containerId === scope.container_id &&
             value.source === "ladybird" &&
-            ["native_review_available", "native_review_ready"].includes(value.tipo)
+            nativeReviewEventKinds.includes(value.tipo)
         );
     }
     // Installation/profile discovery is not consent to monitor every chat.

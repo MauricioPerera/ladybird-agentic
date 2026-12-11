@@ -515,6 +515,11 @@ public:
     void human_approval_permissions_changed() override;
     void human_approval_ui_bound(JsonObject const&);
     void human_approval_ui_frame(StringView lease, JsonObject const&, JsonObject, ByteBuffer);
+    void human_site_permission_finished(u64 view_id, u64 prompt_id, bool allowed);
+    void present_native_human_surface(JsonObject, String lease_id, Function<void(MCP::HumanApprovalReply)>);
+    bool bind_human_vault_view(u64 source_id, u64 owned_id, JsonObject const&);
+    bool human_vault_binding_current(JsonObject const&) const;
+    bool human_vault_view_current(JsonObject const&, u64 owned_id) const;
 
     Function<void()> enter_agent_tool_context(bool, StringView, JsonObject const&) override;
     Function<void()> enter_trusted_dispatch_context(JsonObject const&) override;

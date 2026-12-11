@@ -79,6 +79,41 @@ test("normal and native review use the same authenticated gateway route, preserv
     );
 });
 
+test("current native surfaces share the same authenticated route and cannot mix with a next tool", async () => {
+    const bodies = [];
+    await fixture(
+        async (request, response) => {
+            let body = "";
+            for await (const chunk of request) body += chunk;
+            bodies.push(JSON.parse(body));
+            response
+                .writeHead(200, { "content-type": "application/json" })
+                .end(JSON.stringify({ operationId: "synthetic", event: { name: "synthetic" } }));
+        },
+        async (call, requests) => {
+            for (const nativeSurface of ["vault", "notifications"]) {
+                const args = { container_id: "fixture", tab_id: 17, nativeSurface, intent: "fictitious" };
+                assert.equal((await call(args)).isError, undefined);
+                assert.equal(bodies.at(-1).nativeSurface, nativeSurface);
+                assert.match(bodies.at(-1).client_key, /^[a-f0-9]{64}$/);
+                assert.equal(bodies.at(-1).approvalFor, undefined);
+            }
+            assert.equal(
+                (
+                    await call({
+                        container_id: "fixture",
+                        tab_id: 17,
+                        nativeSurface: "vault",
+                        approvalFor: { name: "upload_file", arguments: {} },
+                    })
+                ).isError,
+                true
+            );
+            assert.equal(requests.length, 2); // Invalid mixed mode never reaches the gateway.
+        }
+    );
+});
+
 test("non-JSON and typed gateway errors are safe, stable and never retried", async () => {
     for (const [status, body, expected] of [
         [404, "<html>SECRET-UPSTREAM</html>", "REVIEW_ROUTE_UNAVAILABLE"],

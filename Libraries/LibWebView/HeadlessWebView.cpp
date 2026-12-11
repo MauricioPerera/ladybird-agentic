@@ -73,6 +73,14 @@ NonnullOwnPtr<HeadlessWebView> HeadlessWebView::create_child(HeadlessWebView& pa
     return view;
 }
 
+NonnullOwnPtr<HeadlessWebView> HeadlessWebView::create_owned(HeadlessWebView& parent)
+{
+    auto view = adopt_own(*new HeadlessWebView(parent.m_theme, parent.m_viewport_size, parent.is_private(), parent.container_id()));
+    view->set_owner_view(parent);
+    view->initialize_tab(Web::HTML::VisibilityState::Visible);
+    return view;
+}
+
 HeadlessWebView::HeadlessWebView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, IsPrivate is_private, String container_id)
     : ViewImplementation(is_private, move(container_id))
     , m_theme(move(theme))

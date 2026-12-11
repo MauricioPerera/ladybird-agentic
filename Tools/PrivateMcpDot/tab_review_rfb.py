@@ -129,7 +129,11 @@ class TabSession(socketserver.BaseRequestHandler):
         self.buttons = mask
         point = (x, y)
         if mask & 24:
-            self.framebuffer.surface.wheel(point, self.framebuffer.size, -1 if mask & 8 else 1)
+            scoped_wheel = getattr(self.framebuffer.surface, "wheel_with_frame", None)
+            if scoped_wheel:
+                scoped_wheel(point, self.framebuffer.size, -1 if mask & 8 else 1, self.frame_scope)
+            else:
+                self.framebuffer.surface.wheel(point, self.framebuffer.size, -1 if mask & 8 else 1)
             getattr(self.framebuffer, "on_state_changed", lambda: None)()
         if now_down and not was_down:
             self.press_at = point
@@ -170,7 +174,11 @@ class TabSession(socketserver.BaseRequestHandler):
                     else:
                         self.modifiers.discard(keysym)
                 elif down:
-                    self.framebuffer.surface.key(keysym, self.modifiers)
+                    scoped_key = getattr(self.framebuffer.surface, "key_with_frame", None)
+                    if scoped_key:
+                        scoped_key(keysym, self.modifiers, self.frame_scope)
+                    else:
+                        self.framebuffer.surface.key(keysym, self.modifiers)
                     getattr(self.framebuffer, "on_state_changed", lambda: None)()
             elif message == 5:
                 self.pointer(*struct.unpack(">BHH", self.receive(5)))
@@ -178,7 +186,12 @@ class TabSession(socketserver.BaseRequestHandler):
                 size = struct.unpack(">3xI", self.receive(7))[0]
                 if size > MAX_CLIPBOARD:
                     return
-                self.framebuffer.surface.paste(self.receive(size).decode("latin-1"))
+                text = self.receive(size).decode("latin-1")
+                scoped_paste = getattr(self.framebuffer.surface, "paste_with_frame", None)
+                if scoped_paste:
+                    scoped_paste(text, self.frame_scope)
+                else:
+                    self.framebuffer.surface.paste(text)
                 getattr(self.framebuffer, "on_state_changed", lambda: None)()
             else:
                 return

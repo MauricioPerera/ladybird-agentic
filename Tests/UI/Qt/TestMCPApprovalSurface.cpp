@@ -4,17 +4,26 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Vector.h>
 #include <LibTest/TestCase.h>
+#include <LibURL/Parser.h>
+#include <LibURL/URL.h>
 #include <QAbstractButton>
 #include <QApplication>
 #include <QDateTime>
 #include <QEventLoop>
+#include <QFrame>
 #include <QImage>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegion>
 #include <QTimer>
+#include <QVBoxLayout>
 #include <UI/Qt/MCPApprovalSurface.h>
+#include <UI/Qt/PermissionPromptPopover.h>
 
 using Ladybird::MCPApprovalFrame;
 using Ladybird::MCPApprovalSurface;
@@ -243,21 +252,44 @@ TEST_CASE(native_remote_details_are_visible_plaintext_and_distinguish_actual_arg
     EXPECT(first_frame.png != second_frame.png);
 }
 
-TEST_CASE(native_remote_details_that_do_not_fit_cannot_offer_approve)
+TEST_CASE(native_large_details_are_inspectable_before_a_single_decision)
 {
     Prompt prompt(QString("native argument line\n").repeated(200));
-    QEventLoop loop;
-    VERIFY(prompt.surface.attach_human_lease([](auto const&, u64) { return true; }, [&](auto const& frame) {
-        if (frame.valid || frame.terminal) loop.quit(); }));
-    prompt.dialog.open();
-    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
-    loop.exec();
+    auto frame = prompt.show_frame();
+    auto* details = prompt.dialog.findChild<QPlainTextEdit*>();
+    VERIFY(details);
+    EXPECT(details->isReadOnly());
+    QString all_visible_pages = details->toPlainText();
     EXPECT(!prompt.approve->isEnabled());
-    auto frame = prompt.surface.cached_frame();
-    EXPECT(!frame.valid);
-    EXPECT(frame.terminal);
-    EXPECT(!prompt.surface.click_if_current(prompt.native_binding, frame.surface_generation, frame.serial, { 400, 300 }, { 800, 600 }));
+    QAbstractButton* next = nullptr;
+    for (auto* button : prompt.dialog.findChildren<QAbstractButton*>())
+        if (button->text() == "Next details")
+            next = button;
+    VERIFY(next);
+    for (unsigned page = 0; page < 100 && !prompt.approve->isEnabled(); ++page) {
+        auto old = frame;
+        EXPECT(prompt.surface.click_if_current(prompt.native_binding, frame.surface_generation, frame.serial, prompt.point_for(*next, frame), { 800, 600 }));
+        EXPECT(!prompt.surface.click_if_current(prompt.native_binding, old.surface_generation, old.serial, prompt.point_for(*next, old), { 800, 600 }));
+        frame = prompt.refresh_frame();
+        all_visible_pages += details->toPlainText();
+        EXPECT_EQ(prompt.completions, 0u);
+    }
+    EXPECT(all_visible_pages == QString("Profile: qa\nPage: https://fixture.example/page\n\nnative argument line\n") + QString("native argument line\n").repeated(199));
+    EXPECT(prompt.approve->isEnabled());
     EXPECT_EQ(prompt.completions, 0u);
+    EXPECT(prompt.surface.click_if_current(prompt.native_binding, frame.surface_generation, frame.serial, prompt.point_for(*prompt.approve, frame), { 800, 600 }));
+    EXPECT(prompt.approved);
+    EXPECT_EQ(prompt.completions, 1u);
+}
+
+TEST_CASE(native_long_token_that_fits_after_wrapping_needs_no_impossible_next_page)
+{
+    Prompt prompt(QString("x").repeated(320));
+    auto frame = prompt.show_frame();
+    EXPECT(frame.valid);
+    EXPECT(prompt.approve->isEnabled());
+    EXPECT(prompt.surface.click_if_current(prompt.native_binding, frame.surface_generation, frame.serial, prompt.point_for(*prompt.approve, frame), { 800, 600 }));
+    EXPECT(prompt.approved);
 }
 
 TEST_CASE(native_remote_details_changed_or_hidden_cannot_redeem_painted_frame)
@@ -397,4 +429,200 @@ TEST_CASE(native_dialog_first_short_details_frame_is_immediately_actionable)
     EXPECT(prompt.approved);
     EXPECT(!prompt.surface.click_if_current(prompt.native_binding, frame.surface_generation, frame.serial, point, { 800, 600 }));
     EXPECT_EQ(prompt.completions, 1u);
+}
+
+TEST_CASE(native_notification_surface_dispatches_only_the_original_scoped_popover_buttons)
+{
+    using Web::Permissions::PermissionName;
+    using Web::Permissions::PromptOutcome;
+    auto url = URL::Parser::basic_parse("https://fixture.example/page"sv);
+    VERIFY(url.has_value());
+    WebView::PermissionPromptRequest request { PermissionName::Notifications, url->origin() };
+    request.prompt_id = 19;
+    QWidget owner;
+    owner.show();
+    Ladybird::PermissionPromptPopover prompt(&owner, request);
+    auto* allow = prompt.answer_buttons()[0].data();
+    VERIFY(allow);
+    // Use a flat test-only fill: the platform button style may paint a
+    // gradient/border over background-color, making an exact RGB ambiguous.
+    allow->setStyleSheet("background-color: rgb(17, 143, 81); color: white; border: none; border-radius: 0;");
+    Optional<PromptOutcome> outcome;
+    prompt.on_outcome = [&](auto value) { outcome = value; };
+    auto native = binding();
+    native.set("kind"sv, "site_permission_notifications"sv);
+    MCPApprovalSurface surface(static_cast<QWidget&>(prompt), native, prompt.answer_buttons());
+    Optional<MCPApprovalFrame> displayed;
+    QEventLoop loop;
+    prompt.show(); // The real bridge binds an already-present native prompt.
+    // X11 clips translucent popovers to their opaque card. Its nonzero mask
+    // origin must not shift the exported pixels relative to button geometry.
+    prompt.setMask(QRegion(prompt.card().geometry()));
+    VERIFY(surface.attach_human_lease([](auto const&, u64) { return true; }, [&](auto const& frame) {
+        if (frame.valid) { displayed = frame; loop.quit(); } }));
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    loop.exec();
+    VERIFY(displayed.has_value());
+    EXPECT_EQ(prompt.answer_buttons().size(), 2);
+    auto point = allow->mapTo(&prompt, allow->rect().center()) + displayed->dialog_rect.topLeft();
+    auto image = QImage::fromData(displayed->png, "PNG");
+    EXPECT(!image.isNull());
+    EXPECT(image.pixelColor(point) != QColor(28, 31, 40));
+    auto painted_button = allow->mapTo(&prompt, QPoint { 8, allow->height() / 2 }) + displayed->dialog_rect.topLeft();
+    EXPECT(image.pixelColor(painted_button) == QColor(17, 143, 81));
+    EXPECT(!outcome.has_value());
+    EXPECT(surface.click_if_current(native, displayed->surface_generation, displayed->serial, point, { 800, 600 }));
+    EXPECT(outcome.has_value());
+    EXPECT(outcome == PromptOutcome::AllowAlways);
+    EXPECT(!surface.click_if_current(native, displayed->surface_generation, displayed->serial, point, { 800, 600 }));
+}
+
+TEST_CASE(native_vault_input_uses_only_the_bound_widget_once_per_frame)
+{
+    QDialog dialog;
+    dialog.setFixedSize(500, 200);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* entry = new QLineEdit(&dialog);
+    entry->setEchoMode(QLineEdit::Password);
+    layout->addWidget(entry);
+    QLineEdit unrelated;
+    auto native = binding();
+    native.set("kind"sv, "vault_entry"sv);
+    native.set("expires_at_ms"sv, QDateTime::currentMSecsSinceEpoch() + 300000);
+    MCPApprovalSurface surface(static_cast<QWidget&>(dialog), native, {});
+    EXPECT(!surface.set_input_widget(unrelated));
+    EXPECT(surface.set_input_widget(*entry));
+    Optional<MCPApprovalFrame> displayed;
+    QEventLoop loop;
+    VERIFY(surface.attach_human_lease([](auto const&, u64) { return true; }, [&](auto const& frame) {
+        if (frame.valid) { displayed = frame; loop.quit(); } }));
+    dialog.show();
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    loop.exec();
+    VERIFY(displayed.has_value());
+    auto frame = *displayed;
+    EXPECT(surface.cached_frame().valid);
+    EXPECT_EQ(surface.cached_frame().serial, frame.serial);
+    EXPECT(entry->isVisibleTo(&dialog));
+    JsonObject input;
+    input.set("input_type"sv, "text"sv);
+    input.set("text"sv, "synthetic-only"sv);
+    auto other = native;
+    other.set("container_id"sv, "other"sv);
+    EXPECT(!surface.input_if_current(other, frame.surface_generation, frame.serial, input));
+    EXPECT(surface.input_if_current(native, frame.surface_generation, frame.serial, input));
+    EXPECT(surface.last_input_was_interactive());
+    EXPECT(entry->text() == "synthetic-only");
+    EXPECT(unrelated.text().isEmpty());
+    EXPECT(!surface.input_if_current(native, frame.surface_generation, frame.serial, input));
+    EXPECT(entry->text() == "synthetic-only");
+    dialog.hide();
+    EXPECT(!surface.cached_frame().valid);
+}
+
+TEST_CASE(native_vault_frame_uses_owned_readback_and_waits_for_real_pixels)
+{
+    QDialog dialog;
+    dialog.setFixedSize(500, 200);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* entry = new QLineEdit(&dialog);
+    layout->addWidget(entry);
+    auto native = binding();
+    native.set("kind"sv, "vault_entry"sv);
+    MCPApprovalSurface surface(static_cast<QWidget&>(dialog), native, {});
+    QImage owned;
+    EXPECT(surface.set_input_widget(*entry, [&](auto complete) { complete(owned); }));
+    Optional<MCPApprovalFrame> displayed;
+    QEventLoop loop;
+    VERIFY(surface.attach_human_lease([](auto const&, u64) { return true; }, [&](auto const& frame) {
+        if (frame.valid) { displayed = frame; loop.quit(); } }));
+    bool blank_was_not_published = false;
+    QTimer::singleShot(30, &loop, [&] {
+        blank_was_not_published = !surface.cached_frame().valid && !displayed.has_value();
+        owned = QImage(400, 40, QImage::Format_RGB32);
+        owned.fill(QColor(19, 147, 83));
+        surface.input_content_changed();
+    });
+    dialog.show();
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    loop.exec();
+    EXPECT(blank_was_not_published);
+    VERIFY(displayed.has_value());
+    auto image = QImage::fromData(displayed->png, "PNG");
+    auto center = entry->mapTo(&dialog, entry->rect().center()) + displayed->dialog_rect.topLeft();
+    EXPECT(image.pixelColor(center) == QColor(19, 147, 83));
+    EXPECT(image.pixelColor(0, 0) == QColor(28, 31, 40));
+    auto old_serial = displayed->serial;
+    owned.fill(QColor(141, 21, 92));
+    surface.input_content_changed();
+    EXPECT(!surface.cached_frame().valid);
+    displayed.clear();
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    loop.exec();
+    VERIFY(displayed.has_value());
+    EXPECT(displayed->serial > old_serial);
+    image = QImage::fromData(displayed->png, "PNG");
+    EXPECT(image.pixelColor(center) == QColor(141, 21, 92));
+}
+
+TEST_CASE(native_owned_readback_coalesces_invalidations_and_discards_late_pixels)
+{
+    QDialog dialog;
+    dialog.setFixedSize(500, 200);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* entry = new QLineEdit(&dialog);
+    layout->addWidget(entry);
+    auto native = binding();
+    native.set("kind"sv, "vault_entry"sv);
+    MCPApprovalSurface surface(static_cast<QWidget&>(dialog), native, {});
+    Vector<Function<void(QImage)>> pending;
+    QEventLoop loop;
+    size_t reads = 0;
+    EXPECT(surface.set_input_widget(*entry, [&](auto complete) {
+        ++reads;
+        pending.append(move(complete));
+        QTimer::singleShot(0, &loop, &QEventLoop::quit);
+    }));
+    Optional<MCPApprovalFrame> displayed;
+    VERIFY(surface.attach_human_lease([](auto const&, u64) { return true; }, [&](auto const& frame) {
+        if (frame.valid) { displayed = frame; loop.quit(); } }));
+    auto pump = [&] {
+        QTimer timer;
+        timer.setSingleShot(true);
+        QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+        timer.start(2000);
+        loop.exec();
+    };
+    dialog.show();
+    pump();
+    VERIFY(pending.size() == 1);
+    EXPECT_EQ(reads, 1u);
+    surface.input_content_changed();
+    surface.input_content_changed();
+    surface.input_content_changed();
+    QTimer::singleShot(0, &loop, &QEventLoop::quit);
+    pump();
+    EXPECT_EQ(reads, 1u);
+    EXPECT(!surface.cached_frame().valid);
+    QImage image(400, 40, QImage::Format_RGB32);
+    image.fill(QColor(19, 147, 83));
+    auto stale = pending.take_first();
+    stale(image);
+    EXPECT(!surface.cached_frame().valid);
+    pump();
+    VERIFY(pending.size() == 1);
+    EXPECT_EQ(reads, 2u);
+    auto current = pending.take_first();
+    current(image);
+    pump();
+    VERIFY(displayed.has_value());
+    EXPECT(surface.cached_frame().valid);
+    surface.input_content_changed();
+    pump();
+    VERIFY(pending.size() == 1);
+    surface.revoke();
+    auto revoked = pending.take_first();
+    revoked(image);
+    EXPECT(!surface.cached_frame().valid);
+    EXPECT(surface.cached_frame().terminal);
 }

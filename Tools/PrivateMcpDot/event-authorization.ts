@@ -1,14 +1,18 @@
 import { effectivePermission, readPermissions } from "./browser-permissions.mjs";
+import { safeNativeReviewClosure } from "./native-review-dispatch.mjs";
 
 export function authorizeEventDelivery(event: { timestamp: string; data: { text: string } }) {
     const path = process.env.LADYBIRD_PERMISSIONS_FILE;
-    if (!path) return true;
     let value: Record<string, unknown>;
     try {
         value = JSON.parse(event.data.text);
     } catch {
         return true;
     }
+    // A scoped terminal signal carries no page URL, intent or tool arguments.
+    // Delivering it after human revocation grants no authority to read/control.
+    if (value?.tipo === "native_review_closed") return safeNativeReviewClosure(value);
+    if (!path) return true;
     if (
         value?.source === "ladybird" &&
         ["native_review_available", "native_review_ready"].includes(String(value.tipo))

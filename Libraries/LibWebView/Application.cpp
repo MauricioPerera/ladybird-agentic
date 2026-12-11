@@ -6775,6 +6775,10 @@ void Application::human_approval_request(StringView action, JsonObject args, Fun
                     || !effective_tab_capabilities(*view).has(MCPCapability::ReadMetadata)
                     || args.get_string("container_id"sv) != view->container_id())
                     return {};
+                JsonObject read_scope;
+                read_scope.set("tab_id"sv, *id);
+                if (authorize_agent_tool("get_page_snapshot"sv, read_scope).has_value())
+                    return {};
                 if ((args.get_string("origin"sv).has_value() && args.get_string("origin"sv) != view->url().origin().serialize())
                     || (args.get_string("page_url"sv).has_value() && args.get_string("page_url"sv) != view->url().to_string()))
                     return {};
@@ -6796,10 +6800,124 @@ void Application::human_approval_request(StringView action, JsonObject args, Fun
                 auto view = ViewImplementation::find_view_by_id(id);
                 if (!view.has_value() || !view->on_human_mcp_approval_command) { complete({}); return; }
                 view->on_human_mcp_approval_command(move(command), move(complete)); },
+            .present = [this](JsonObject expected, String lease, Function<void(MCP::HumanApprovalReply)> complete) { present_native_human_surface(move(expected), move(lease), move(complete)); },
             .publish_event = [this](StringView stream, JsonObject event) { if (m_mcp) m_mcp->notify_human_approval_event(stream, move(event)); },
         });
     }
     m_human_approval_session->request(action, args, move(complete));
+}
+
+void Application::human_site_permission_finished(u64 view_id, u64 prompt_id, bool allowed)
+{
+    if (m_human_approval_session)
+        m_human_approval_session->pending_finished(MUST(String::formatted("site-permission-{}-{}", view_id, prompt_id)), allowed);
+}
+
+void Application::present_native_human_surface(JsonObject expected, String lease, Function<void(MCP::HumanApprovalReply)> complete)
+{
+    auto id = expected.get_u64("tab_id"sv);
+    auto view = id.has_value() ? find_allowed_mcp_view(*id) : Optional<ViewImplementation&> {};
+    auto unavailable = [&] {
+        JsonObject error;
+        error.set("error"sv, "No current native permission prompt; do not repeat an uncertain page action"sv);
+        complete({ .status = 409, .body = move(error) });
+    };
+    auto vault = expected.get_string("kind"sv) == "vault_entry"sv;
+    if (!m_human_approval_session || !view.has_value() || !view->has_traversable()
+        || (!vault && expected.get_string("kind"sv) != "site_permission_notifications"sv) || expected.get_string("operation_scope"sv) != "page"sv) {
+        unavailable();
+        return;
+    }
+    auto request = view->pending_notification_prompt();
+    if ((!vault && !request.has_value()) || !view->on_human_mcp_approval_command) {
+        unavailable();
+        return;
+    }
+    auto prompt_id = request.has_value() ? request->prompt_id : 0;
+    auto current = [this, id = *id, expected, prompt_id, vault] {
+        auto view = find_allowed_mcp_view(id);
+        if (m_mcp_paused || !view.has_value() || !view->has_traversable() || is_view_mcp_secret_tainted(id)
+            || view->container_id() != expected.get_string("container_id"sv) || view->url().to_string() != expected.get_string("page_url"sv)
+            || !effective_tab_capabilities(*view).has(MCPCapability::ReadMetadata))
+            return false;
+        auto doc = view->traversable().active_document().id();
+        auto prompt = view->pending_notification_prompt();
+        JsonObject read_scope;
+        read_scope.set("tab_id"sv, id);
+        if (authorize_agent_tool("get_page_snapshot"sv, read_scope).has_value())
+            return false;
+        return doc.namespace_id == expected.get_u64("document_namespace_id"sv) && doc.local_id == expected.get_u64("document_local_id"sv)
+            && (vault || (prompt.has_value() && prompt->prompt_id == prompt_id));
+    };
+    if (!current()) {
+        unavailable();
+        return;
+    }
+    if (m_mcp_approval_generation.is_empty())
+        m_mcp_approval_generation = generate_random_uuid();
+    auto binding = expected;
+    binding.set("binding_version"sv, 1);
+    binding.set("request_id"sv, vault ? generate_random_uuid() : MUST(String::formatted("site-permission-{}-{}", *id, prompt_id)));
+    binding.set("browser_generation"sv, m_mcp_approval_generation);
+    binding.set("answer_id"sv, prompt_id);
+    binding.set("remote_eligible"sv, true);
+    binding.set("expires_at_ms"sv, UnixDateTime::now().milliseconds_since_epoch() + (vault ? 300000 : 60000));
+    m_human_approval_session->register_pending(binding, move(current), [id = *id, prompt_id, vault] {
+        if (vault)
+            return; // finish() already detaches/closes only the owned Vault view.
+        if (auto view = ViewImplementation::find_view_by_id(id); view.has_value())
+            view->cancel_permission_prompt(prompt_id);
+    });
+    JsonObject command;
+    command.set("action"sv, vault ? "present_vault"sv : "present_permission"sv);
+    command.set("binding"sv, binding);
+    command.set("lease_id"sv, lease);
+    view->on_human_mcp_approval_command(move(command), [this, binding, lease, complete = move(complete)](JsonObject reply) mutable {
+        if (reply.get_bool("presented"sv).value_or(false) && m_human_approval_session->binding_is_current(binding)) {
+            m_human_approval_session->ui_bound(binding);
+            JsonObject result;
+            result.set("presented"sv, true);
+            complete({ .status = 200, .body = move(result) });
+        } else {
+            // The close/logout can cross the pending UI presentation reply.
+            // Detach again with the exact lease, even if its earlier detach
+            // reached Qt before it had installed the new widget.
+            if (auto source = ViewImplementation::find_view_by_id(*binding.get_u64("tab_id"sv)); source.has_value() && source->on_human_mcp_approval_command) {
+                JsonObject detach;
+                detach.set("action"sv, "detach"sv);
+                detach.set("lease_id"sv, lease);
+                detach.set("binding"sv, binding);
+                source->on_human_mcp_approval_command(move(detach), [](auto) { });
+            }
+            m_human_approval_session->pending_finished(*binding.get_string("request_id"sv), false);
+            complete({ .status = 409 });
+        }
+    });
+}
+
+bool Application::human_vault_binding_current(JsonObject const& binding) const
+{
+    return !m_mcp_paused && binding.get_string("kind"sv) == "vault_entry"sv && m_human_approval_session
+        && m_human_approval_session->binding_is_current(binding);
+}
+
+bool Application::bind_human_vault_view(u64 source_id, u64 owned_id, JsonObject const& binding)
+{
+    auto source = find_allowed_mcp_view(source_id);
+    auto owned = ViewImplementation::find_view_by_id(owned_id);
+    if (!source.has_value() || !owned.has_value() || !human_vault_binding_current(binding)
+        || binding.get_u64("tab_id"sv) != source_id || owned->owner_view_id() != source_id
+        || owned->container_id() != source->container_id() || owned->is_private() != IsPrivate::No
+        || owned->is_mcp_access_allowed() || owned->url() != URL::about_blank()
+        || !m_human_approval_session->claim_vault_view(binding, owned_id))
+        return false;
+    owned->set_human_vault_binding(binding);
+    return true;
+}
+
+bool Application::human_vault_view_current(JsonObject const& binding, u64 id) const
+{
+    return human_vault_binding_current(binding) && m_human_approval_session->vault_view_is_current(binding, id);
 }
 
 void Application::human_approval_permissions_changed()
@@ -8857,6 +8975,7 @@ void Application::navigate_tab(u64 tab_id, String url, bool wait_for_load, MCP::
             return;
         }
         bool is_same_document_hash_navigation = current_view->url().scheme().is_one_of("http"sv, "https"sv)
+            && parsed_url.fragment().has_value()
             && parsed_url.equals(current_view->url(), URL::ExcludeFragment::Yes);
         auto navigation_policy = mcp_navigation_url_policy_for(*current_view, parsed_url);
         if (wait_for_load && parsed_url != URL::about_blank() && !is_same_document_hash_navigation) {

@@ -288,6 +288,7 @@ void ViewImplementation::request_permission_prompt(PermissionPromptRequest reque
 
     Vector<PermissionPromptCallback> waiters;
     waiters.append(move(on_outcome));
+    request.prompt_id = m_next_permission_prompt_id++;
     m_pending_permission_prompts.append({ request, move(waiters) });
 
     // Tests have no user to ask: They get the answer a test set up, and "Allow while visiting the site" otherwise.
@@ -326,8 +327,28 @@ void ViewImplementation::settle_permission_prompt(PermissionPromptRequest const&
         return;
 
     auto pending = m_pending_permission_prompts.take(*index);
+    Application::the().human_site_permission_finished(view_id(), pending.request.prompt_id, outcome == Web::Permissions::PromptOutcome::AllowAlways);
     for (auto& waiter : pending.waiters)
         waiter(outcome);
+}
+
+Optional<PermissionPromptRequest> ViewImplementation::pending_notification_prompt() const
+{
+    for (auto const& pending : m_pending_permission_prompts)
+        if (pending.request.name == Web::Permissions::PermissionName::Notifications && pending.request.kind == PermissionPromptKind::Question)
+            return pending.request;
+    return {};
+}
+
+void ViewImplementation::cancel_permission_prompt(u64 id)
+{
+    auto found = m_pending_permission_prompts.find_first_index_if([&](auto const& pending) { return pending.request.prompt_id == id; });
+    if (!found.has_value())
+        return;
+    auto request = m_pending_permission_prompts[*found].request;
+    if (on_cancel_permission_prompt)
+        on_cancel_permission_prompt(request);
+    settle_permission_prompt(request, Web::Permissions::PromptOutcome::Ignored);
 }
 
 void ViewImplementation::ignore_pending_permission_prompts()

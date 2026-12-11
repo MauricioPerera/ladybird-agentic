@@ -35,8 +35,10 @@ receptor público adicional. Su existencia no acredita una aprobación real: vé
    La correlación no concede escritura, documentos ni administración.
 7. El visor muestra el QMessageBox original, su perfil y URL nativos, las
    advertencias y los detalles completos. Aprobar permanece deshabilitado hasta
-   comprobar su visibilidad. Si el texto no cabe íntegro en la superficie, falla
-   cerrado; no se trunca para permitir aprobar.
+   comprobar su visibilidad. Los detalles largos se presentan como texto plano
+   con paginación nativa Previous/Next y perfil/origen siempre visibles.
+   Approve se habilita al alcanzar el final; no se truncan argumentos. Si el
+   contenido o su identidad no se pueden presentar legiblemente, falla cerrado.
 8. Un clic usa la capacidad y metadatos del mismo frame. Hay una sola tentativa,
    sin repetir un clic incierto. Un ACK de entrada, una decisión del diálogo y
    el resultado de la herramienta son hechos distintos. El cliente conserva el
@@ -89,10 +91,13 @@ documento incluso a la misma URL invalida el vínculo. Cancelar, revocar, vencer
 perder SSE o detectar una secuencia inválida neutraliza la superficie; no inicia
 otra aprobación automáticamente.
 
-Los píxeles salen exclusivamente del árbol Qt de ese QMessageBox. No se enumera
+En los diálogos de decisión, los píxeles salen exclusivamente del árbol Qt de ese QMessageBox. No se enumera
 X11 por título/PID ni se recorta el escritorio. El framebuffer lee cache; las
 invalidaciones nativas despiertan la captura. Teclado, portapapeles, drag y wheel
-no tienen autoridad sobre este diálogo. El proxy noVNC original anuncia su
+no tienen autoridad sobre este diálogo de decisión. Los modos nativos de
+[Vault y notificaciones](HUMAN-SURFACES.md) reutilizan este mismo canal, con sus
+widgets originales y alcance propio; no heredan una aprobación de herramienta.
+El proxy noVNC original anuncia su
 readiness mediante `WebSocketProxy.started()` y un pipe con deadline, sin sondeo.
 Para estos diálogos se entrega siempre el frame completo, también ante una
 solicitud RFB parcial; la capacidad de clic se asocia solo después de completar

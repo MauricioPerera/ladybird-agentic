@@ -71,7 +71,7 @@ class Wire:
                     expires_at_ms=60000,
                 ),
             )
-        if action == "click":
+        if action in ("click", "input"):
             if self.post_click:
                 return self.post_click(payload)
             return Reply.json(200, dict(input_dispatched=True, operation_success_not_asserted=True))
@@ -157,6 +157,110 @@ class RelayContract(unittest.TestCase):
         result = self.relay.tool_result
         assert isinstance(result, dict)
         self.assertTrue(result["isError"])
+
+    def test_native_navigation_ack_allows_only_a_fresh_painted_frame(self):
+        scope = self.image()
+        self.relay.frame_published.clear()
+
+        def navigate(_payload):
+            self.wire.frame_reply.headers = [
+                (key, "2" if key == "X-Ladybird-Frame-Serial" else value)
+                for key, value in self.wire.frame_reply.headers
+            ]
+            # The paint crosses the HTTP ACK. It must not be dropped or make
+            # the previous capability usable a second time.
+            self.event("frame", binding=self.binding(), frame=dict(serial=2, valid=True))
+            self.assertIsNone(self.surface.capture()[1])
+            return Reply.json(
+                200, dict(input_dispatched=True, navigation_dispatched=True, operation_success_not_asserted=True)
+            )
+
+        self.wire.post_click = navigate
+        self.assertTrue(self.surface.click((150, 150), (800, 600), scope))
+        self.assertFalse(self.surface.click((150, 150), (800, 600), scope))
+        self.assertTrue(self.relay.frame_published.wait(2))
+        fresh = self.surface.capture()[1]
+        self.assertIsNotNone(fresh)
+        self.assertNotEqual(fresh, scope)
+        self.wire.post_click = None  # The next input is the one decision.
+        self.assertTrue(self.surface.click((150, 150), (800, 600), fresh))
+        self.assertFalse(self.surface.click((150, 150), (800, 600), fresh))
+        self.assertIsNone(self.relay.native_decision)
+
+    def test_vault_input_is_scoped_to_delivered_pixels_and_never_global_keyboard(self):
+        self.relay.close()
+        self.wire = Wire()
+        self.wire.expected["kind"] = "vault_entry"
+        self.relay = ApprovalRelay(self.wire, "actor-fixture", clock_ms=lambda: self.now, human_authorized=lambda: True)
+        self.addCleanup(self.relay.close)
+        self.relay.start()
+        self.surface = self.relay.arm(tab_id=23, container_id="qa", kind="vault_entry", operation_scope="page")
+        self.seq = 1
+        scope = self.image()
+        self.assertFalse(self.surface.key(0xFF0D, set()))
+        self.assertFalse(self.surface.key_with_frame(ord("x"), {0xFFE3}, scope))
+        self.assertFalse(self.surface.key_with_frame(ord("x"), set(), "other-frame"))
+        self.assertFalse(self.surface.paste_with_frame("synthetic-only", None))
+        self.assertTrue(self.surface.paste_with_frame("synthetic-only", scope))
+        inputs = [payload for action, payload in self.wire.calls if action == "input"]
+        self.assertEqual(len(inputs), 1)
+        self.assertEqual(inputs[0]["input_type"], "text")
+        self.assertEqual(inputs[0]["text"], "synthetic-only")
+        self.assertEqual(inputs[0]["frame_serial"], 1)
+        self.assertFalse(self.surface.paste_with_frame("another", scope))
+
+    def test_dialog_decisions_never_enable_the_vault_input_channel(self):
+        scope = self.image()
+        self.assertFalse(self.surface.key_with_frame(ord("x"), set(), scope))
+        self.assertFalse(self.surface.paste_with_frame("synthetic", scope))
+        self.assertFalse(self.surface.wheel_with_frame((150, 150), (800, 600), 1, scope))
+        self.assertEqual(len([1 for action, _ in self.wire.calls if action == "input"]), 0)
+        self.assertTrue(self.surface.click((150, 150), (800, 600), scope))
+
+    def test_rapid_vault_keys_are_distinct_ordered_inputs_with_fresh_native_caps(self):
+        self.relay.close()
+        self.wire = Wire()
+        self.wire.expected["kind"] = "vault_entry"
+        self.relay = ApprovalRelay(self.wire, "actor-fixture", clock_ms=lambda: self.now, human_authorized=lambda: True)
+        self.addCleanup(self.relay.close)
+        self.relay.start()
+        self.surface = self.relay.arm(tab_id=23, container_id="qa", kind="vault_entry", operation_scope="page")
+        self.seq = 1
+        scope = self.image()
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        seen = []
+
+        def native_input(payload):
+            seen.append((payload["keysym"], payload["frame_serial"]))
+            if len(seen) == 1:
+                entered.set()
+                self.assertTrue(release.wait(2))
+            serial = len(seen) + 1
+            self.wire.frame_reply.headers = [
+                (key, str(serial) if key == "X-Ladybird-Frame-Serial" else value)
+                for key, value in self.wire.frame_reply.headers
+            ]
+            self.event("frame", binding=self.binding(), frame=dict(serial=serial, valid=True))
+            if len(seen) == 3:
+                finished.set()
+            return Reply.json(
+                200, dict(input_dispatched=True, interactive_input_dispatched=True, operation_success_not_asserted=True)
+            )
+
+        self.wire.post_click = native_input
+        first = threading.Thread(target=lambda: self.surface.key_with_frame(ord("a"), set(), scope))
+        first.start()
+        self.assertTrue(entered.wait(2))
+        self.assertTrue(self.surface.key_with_frame(ord("b"), set(), scope))
+        self.assertTrue(self.surface.key_with_frame(ord("c"), set(), scope))
+        self.assertFalse(self.surface.key_with_frame(ord("z"), set(), "foreign-frame"))
+        release.set()
+        first.join(2)
+        self.assertTrue(finished.wait(2))
+        self.assertEqual(seen, [(ord("a"), 1), (ord("b"), 2), (ord("c"), 3)])
+        self.assertEqual(self.relay.pending_inputs, [])
 
     def test_click_uses_headers_from_the_same_get_not_older_sse_metadata(self):
         self.wire.frame_reply = Reply(
