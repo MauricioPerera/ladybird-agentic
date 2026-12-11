@@ -154,16 +154,30 @@ def native_manifest(root):
 
 def install_native_payload(root, source):
     # Package only the caller's reviewed extracted browser, never any profile.
-    expected = native_manifest(source)
     destination = root / NATIVE
+    if destination.resolve().is_relative_to(source.resolve()) or source.resolve().is_relative_to(destination.resolve()):
+        raise ValueError("Native source and destination overlap")
+    expected = native_manifest(source)
+    for entry in expected["entries"].values():
+        if "mode" in entry:
+            entry["mode"] = 0o755 if entry["mode"] & 0o111 else 0o644
+    expected["sha256"] = sha(json.dumps(expected["entries"], sort_keys=True).encode())
     if destination.exists():
         raise ValueError("The staging root already contains a native package")
     shutil.copytree(source, destination, symlinks=True)
+    # Canonical code permissions belong to this new copy, not to its source or
+    # to user state. Private build directories must not strand the service UID.
+    for parent, _directories, files in os.walk(destination, followlinks=False):
+        Path(parent).chmod(0o755)
+        for name in files:
+            path = Path(parent) / name
+            if not path.is_symlink():
+                path.chmod(expected["entries"][path.relative_to(destination).as_posix()]["mode"])
     if native_manifest(destination) != expected:
         raise ValueError("Native package changed during staging")
-    (root / RUNTIME / "native-runtime.env").write_text(
-        "LADYBIRD_EXECUTABLE=/usr/local/libexec/ladybird-private-ui/native/AppRun\n"
-    )
+    environment = root / RUNTIME / "native-runtime.env"
+    environment.write_text("LADYBIRD_EXECUTABLE=/usr/local/libexec/ladybird-private-ui/native/AppRun\n")
+    environment.chmod(0o644)
 
 
 def write_manifest(root, revision):
@@ -268,7 +282,14 @@ def unpack_release(archive, expected_sha, destination):
             if not item.isfile() and not (item.issym() and name.is_relative_to(NATIVE)):
                 raise ValueError("Unsupported release archive entry")
         source.extractall(destination, members=members, filter="data")
-    return release_manifest(destination)
+    value = release_manifest(destination)
+    # Tar creates intermediate directories using the caller's umask. These
+    # contain verified code only; keep the staging root private while making
+    # the code's descendants traversable by the eventual service account.
+    for parent, _directories, _files in os.walk(destination, followlinks=False):
+        if Path(parent) != destination:
+            Path(parent).chmod(0o755)
+    return value
 
 
 def inventory(root):

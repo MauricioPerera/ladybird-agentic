@@ -299,6 +299,49 @@ class ReferenceUpdateTests(unittest.TestCase):
             "LADYBIRD_EXECUTABLE=/usr/local/libexec/ladybird-private-ui/native/AppRun\n",
         )
 
+    def test_native_staging_canonicalizes_only_its_private_copy_under_a_restrictive_umask(self):
+        native = self.native("private-native")
+        library = native / "usr/lib/library.so.1"
+        library.chmod(0o600)
+        for directory in (native, native / "usr", native / "usr/bin", native / "usr/libexec", native / "usr/lib"):
+            directory.chmod(0o700)
+        original = update.inventory(native)
+        previous = os.umask(0o077)
+        try:
+            update.install_native_payload(self.release, native)
+        finally:
+            os.umask(previous)
+        targets = (
+            (self.release / update.NATIVE / "usr", 0o755),
+            (self.release / update.NATIVE / "usr/lib/library.so.1", 0o644),
+            (self.release / update.RUNTIME / "native-runtime.env", 0o644),
+        )
+        for target, mode in targets:
+            with self.subTest(target=target.name):
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), mode)
+        self.assertEqual(update.inventory(native), original)
+
+    def test_native_staging_cannot_copy_its_source_into_itself(self):
+        native = self.native("overlapping-native")
+        with patch.object(update.shutil, "copytree", side_effect=AssertionError("Refuse before copying")):
+            with self.assertRaisesRegex(ValueError, "overlap"):
+                update.install_native_payload(native / "stage", native)
+        self.assertFalse((native / "stage").exists())
+
+    def test_archive_extraction_keeps_a_private_root_and_traversable_code_directories(self):
+        update.install_native_payload(self.release, self.native("archive-mode-native"))
+        update.write_manifest(self.release, "new")
+        archive = self.root / "private-mode.tar.gz"
+        result = update.bundle_release(self.release, archive)
+        destination = self.root / "private-mode-unpacked"
+        previous = os.umask(0o077)
+        try:
+            update.unpack_release(archive, result["sha256"], destination)
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((destination / update.NATIVE / "usr/lib").stat().st_mode), 0o755)
+
     def test_a_native_package_link_cannot_read_or_execute_outside_the_release(self):
         native = self.native("escaping-native")
         (native / "foreign").symlink_to(self.root / "live", target_is_directory=True)

@@ -161,6 +161,8 @@ install -m 0755 "$source_dir/start-browser" "$source_dir/start-display" "$dest/"
 install -m 0644 "$source_dir/"*.{py,ts,mjs,js} "$source_dir/"package*.json "$dest/"
 install -m 0644 "$source_dir/requirements-viewer.txt" "$dest/"
 cp -R -- "$source_dir/skills" "$source_dir/native-skills" "$dest/"
+find "$dest/skills" "$dest/native-skills" -type d -exec chmod 0755 {} +
+find "$dest/skills" "$dest/native-skills" -type f -exec chmod 0644 {} +
 install -m 0644 "$source_dir/unkernel-pdf/worker.py" "$dest/unkernel-pdf/"
 install -m 0644 "$sidecar/"*.mjs "$sidecar/"package*.json "$dest/UnkernelSandboxMCP/"
 install -m 0644 "$artifact_bus/"*.mjs "$dest/ArtifactBus/"

@@ -1,4 +1,5 @@
 import hashlib
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -17,6 +18,36 @@ class ReferenceInstallerTests(unittest.TestCase):
             text=True,
             check=False,
         )
+
+    def test_private_source_skills_are_readable_by_the_service_after_staging(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("PrivateMcpDot", "UnkernelSandboxMCP", "ArtifactBus"):
+                shutil.copytree(
+                    ROOT.parent / name,
+                    root / "Tools" / name,
+                    ignore=shutil.ignore_patterns("node_modules", "__pycache__", "test"),
+                )
+            source = root / "Tools/PrivateMcpDot"
+            for name in ("skills", "native-skills"):
+                for path in (source / name, *(source / name).rglob("*")):
+                    path.chmod(0o700 if path.is_dir() else 0o600)
+            stage = root / "stage"
+            stage.mkdir()
+            result = subprocess.run(
+                ["bash", str(source / "install-reference"), "--stage", str(stage)],
+                umask=0o077,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            relative = Path("native-skills/ladybird-connector-guide/SKILL.md")
+            copied = stage / "usr/local/libexec/ladybird-private-ui" / relative
+            self.assertEqual(stat.S_IMODE(copied.stat().st_mode), 0o644)
+            self.assertEqual(stat.S_IMODE(copied.parent.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE((source / relative).stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE((source / relative).parent.stat().st_mode), 0o700)
 
     def test_fresh_install_scopes_file_access_without_granting_browser_permissions(self):
         with tempfile.TemporaryDirectory() as temporary:
