@@ -9,6 +9,7 @@
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
 #include <QAbstractButton>
+#include <QAbstractEventDispatcher>
 #include <QApplication>
 #include <QDateTime>
 #include <QEventLoop>
@@ -20,6 +21,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegion>
+#include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <UI/Qt/MCPApprovalSurface.h>
@@ -88,13 +90,15 @@ struct Prompt {
         });
     }
 
-    MCPApprovalFrame show_frame()
+    MCPApprovalFrame show_frame(unsigned publication_delay_ms = 0)
     {
         QEventLoop loop;
         frame_wait = &loop;
-        VERIFY(surface.attach_human_lease([this](auto const&, u64) { return lease_current; }, [this](auto const& frame) {
+        VERIFY(surface.attach_human_lease([this](auto const&, u64) { return lease_current; }, [this, publication_delay_ms](auto const& frame) {
             if (frame.valid) {
                 last_valid_frame = frame;
+                if (publication_delay_ms)
+                    QThread::msleep(publication_delay_ms);
                 if (frame_wait)
                     frame_wait->quit();
             } }));
@@ -185,6 +189,48 @@ TEST_CASE(native_dialog_explicit_scoped_click_uses_original_qt_button_once)
     EXPECT(prompt.approved);
     EXPECT(!prompt.surface.click_if_current(prompt.native_binding, frame.surface_generation, frame.serial, point, { 800, 600 }));
     EXPECT_EQ(prompt.completions, 1u);
+}
+
+TEST_CASE(native_dialog_first_publication_remains_current_when_transport_is_slow)
+{
+    Prompt prompt("Native synthetic details");
+    auto frame = prompt.show_frame(150);
+    EXPECT(prompt.surface.cached_frame().valid);
+    EXPECT_EQ(prompt.surface.cached_frame().serial, frame.serial);
+    EXPECT(prompt.surface.click_if_current(prompt.native_binding, frame.surface_generation, frame.serial, prompt.point_for(*prompt.approve, frame), { 800, 600 }));
+    EXPECT_EQ(prompt.completions, 1u);
+    EXPECT(prompt.approved);
+}
+
+TEST_CASE(native_dialog_pending_owned_layout_is_drained_before_publication)
+{
+    QObject observer;
+    QPointer<QMessageBox> dialog;
+    QPointer<QAbstractButton> approve;
+    bool queued = false;
+    // Qt can reach its idle signal with lower-priority work still posted by
+    // the preceding button-enable/layout. Queue that exact ordering once.
+    QObject::connect(qApp->eventDispatcher(), &QAbstractEventDispatcher::aboutToBlock, &observer, [&] {
+        if (!queued && dialog && dialog->isVisible() && approve && approve->isEnabled()) {
+            queued = true;
+            QApplication::postEvent(dialog, new QEvent(QEvent::LayoutRequest), Qt::LowEventPriority);
+            dialog->update();
+        }
+    });
+    Prompt prompt("Queued fictitious native layout");
+    dialog = &prompt.dialog;
+    approve = prompt.approve;
+    auto frame = prompt.show_frame();
+    // Deliver only this widget's already-posted work; this is not a retry or
+    // a frame refresh. The first exported image must already describe it.
+    QApplication::sendPostedEvents(dialog, QEvent::LayoutRequest);
+    QApplication::sendPostedEvents(dialog, QEvent::UpdateRequest);
+    EXPECT(queued);
+    EXPECT(prompt.surface.cached_frame().valid);
+    EXPECT_EQ(prompt.surface.cached_frame().serial, frame.serial);
+    EXPECT(prompt.surface.click_if_current(prompt.native_binding, frame.surface_generation, frame.serial, prompt.point_for(*prompt.approve, frame), { 800, 600 }));
+    EXPECT_EQ(prompt.completions, 1u);
+    EXPECT(prompt.approved);
 }
 
 TEST_CASE(native_dialog_stale_binding_generation_frame_and_lease_have_zero_input)

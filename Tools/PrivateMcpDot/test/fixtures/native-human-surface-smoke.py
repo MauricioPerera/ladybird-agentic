@@ -25,11 +25,14 @@ def run(module, account, native_port, human_token, tab, origin, output):
 
     class ObservedTransport(module.LoopbackHumanTransport):
         last_status = None
+        last_input_status = None
 
         def post(self, action, payload):
             reply = super().post(action, payload)
             if action == "present":
                 self.last_status = reply.status
+            if action in ("click", "input"):
+                self.last_input_status = reply.status
             return reply
 
     transport = ObservedTransport(native_port, human_token)
@@ -111,7 +114,19 @@ def run(module, account, native_port, human_token, tab, origin, output):
                 assert frame_scope is not None, "No current owned frame before input"
                 serial = relay.surface.metadata["serial"]
                 relay.frame_published.clear()
-            assert action(frame_scope), message
+            accepted = action(frame_scope)
+            assert accepted, (
+                message
+                + " "
+                + repr(
+                    {
+                        "native_status": transport.last_input_status,
+                        "input_ack": relay.input_ack,
+                        "terminal_reason": relay.terminal_reason,
+                        "closed": relay.closed.is_set(),
+                    }
+                )
+            )
             deadline = time.monotonic() + 10
             while True:
                 assert relay.frame_published.wait(max(0, deadline - time.monotonic())), message

@@ -42,6 +42,13 @@ otra entrada únicamente con un frame nativo posterior; una decisión consume
 la capacidad de decisión completa. Una entrada incierta nunca se reintenta.
 El límite original de 60 segundos de la decisión no cambia.
 
+Antes de publicar una imagen se entregan los eventos de layout y actualización
+que Qt ya tenga encolados para ese árbol de widgets. La señal de reposo no basta
+por sí sola: puede preceder a eventos de menor prioridad. Si cambian el layout
+o la pintura, el filtro original invalida la candidata y espera otra captura
+nativa. Se mantienen el serial exacto, el rechazo de imágenes antiguas y el
+consumo único; no se sondea ni se reintenta el clic.
+
 ## Notificaciones
 
 Se muestra únicamente la solicitud de notificaciones actualmente pendiente,

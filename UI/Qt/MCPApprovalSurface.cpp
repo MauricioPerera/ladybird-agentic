@@ -535,6 +535,25 @@ void MCPApprovalSurface::cache_snapshot(QImage const& canvas, QRect bounds)
 
 void MCPApprovalSurface::publish_candidate()
 {
+    if (!m_candidate.has_value() || !m_widget)
+        return;
+    // aboutToBlock can precede lower-priority layout/update requests posted
+    // by the render or by enabling the original button. Deliver only the
+    // already-posted work of this owned tree before exporting its candidate.
+    // The normal event filter invalidates it if anything changed; the ensuing
+    // native paint queues a fresh snapshot. No scan, frame alias or retry.
+    auto self = QPointer { this };
+    QVector<QPointer<QWidget>> owned { m_widget };
+    for (auto* child : m_widget->findChildren<QWidget*>())
+        owned.append(child);
+    for (auto event : { QEvent::LayoutRequest, QEvent::UpdateRequest }) {
+        for (auto const& widget : owned) {
+            if (widget && m_widget && (widget == m_widget || m_widget->isAncestorOf(widget)))
+                QApplication::sendPostedEvents(widget, event);
+            if (!self)
+                return;
+        }
+    }
     if (!m_candidate.has_value())
         return;
     if (m_input_widget && !m_has_published_frame && (!m_widget->window()->isActiveWindow() || !m_input_widget->hasFocus()))
