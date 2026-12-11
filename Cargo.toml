@@ -38,6 +38,7 @@ members = [
 ]
 exclude = [
     "Libraries/LibJS/Flap",
+    "UI/BareUI/Rust",
 ]
 resolver = "2"
 

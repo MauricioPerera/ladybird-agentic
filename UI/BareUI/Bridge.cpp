@@ -1,0 +1,1093 @@
+/*
+ * Copyright (c) 2026-present, BareUI & Ladybird Contributors.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include <AK/LexicalPath.h>
+#include <Hub/ConnectionFromUI.h>
+#include <LibGfx/Bitmap.h>
+#include <LibGfx/SystemTheme.h>
+#include <LibIPC/TransportHandle.h>
+#include <LibWebCommon/HTML/VisibilityState.h>
+#include <LibWebView/URL.h>
+#include <LibWebView/Utilities.h>
+#include <UI/BareUI/Bridge.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+namespace Ladybird {
+
+static u8 cursor_to_code(Gfx::Cursor const& cursor)
+{
+    return cursor.visit(
+        [](Gfx::StandardCursor standard) -> u8 {
+            switch (standard) {
+            case Gfx::StandardCursor::Hand:
+                return BAREUI_CURSOR_POINTER;
+            case Gfx::StandardCursor::IBeam:
+                return BAREUI_CURSOR_TEXT;
+            case Gfx::StandardCursor::Wait:
+                return BAREUI_CURSOR_WAIT;
+            case Gfx::StandardCursor::Crosshair:
+                return BAREUI_CURSOR_CROSSHAIR;
+            case Gfx::StandardCursor::Disallowed:
+                return BAREUI_CURSOR_NOT_ALLOWED;
+            default:
+                return BAREUI_CURSOR_DEFAULT;
+            }
+        },
+        [](Gfx::ImageCursor const&) -> u8 { return BAREUI_CURSOR_DEFAULT; });
+}
+
+static Web::UIEvents::KeyCode map_bridge_key_code(u32 key_code)
+{
+    switch (key_code) {
+    case BAREUI_KEY_ENTER:
+        return Web::UIEvents::KeyCode::Key_Return;
+    case BAREUI_KEY_BACKSPACE:
+        return Web::UIEvents::KeyCode::Key_Backspace;
+    case BAREUI_KEY_DELETE:
+        return Web::UIEvents::KeyCode::Key_Delete;
+    case BAREUI_KEY_TAB:
+        return Web::UIEvents::KeyCode::Key_Tab;
+    case BAREUI_KEY_ESCAPE:
+        return Web::UIEvents::KeyCode::Key_Escape;
+    case BAREUI_KEY_HOME:
+        return Web::UIEvents::KeyCode::Key_Home;
+    case BAREUI_KEY_END:
+        return Web::UIEvents::KeyCode::Key_End;
+    case BAREUI_KEY_PAGE_UP:
+        return Web::UIEvents::KeyCode::Key_PageUp;
+    case BAREUI_KEY_PAGE_DOWN:
+        return Web::UIEvents::KeyCode::Key_PageDown;
+    case BAREUI_KEY_LEFT:
+        return Web::UIEvents::KeyCode::Key_Left;
+    case BAREUI_KEY_RIGHT:
+        return Web::UIEvents::KeyCode::Key_Right;
+    case BAREUI_KEY_UP:
+        return Web::UIEvents::KeyCode::Key_Up;
+    case BAREUI_KEY_DOWN:
+        return Web::UIEvents::KeyCode::Key_Down;
+    case BAREUI_KEY_SPACE:
+        return Web::UIEvents::KeyCode::Key_Space;
+    default:
+        return Web::UIEvents::KeyCode::Key_Invalid;
+    }
+}
+
+static Web::UIEvents::MouseButton map_mouse_button(u8 button)
+{
+    switch (button) {
+    case BAREUI_MOUSE_PRIMARY:
+        return Web::UIEvents::MouseButton::Primary;
+    case BAREUI_MOUSE_SECONDARY:
+        return Web::UIEvents::MouseButton::Secondary;
+    case BAREUI_MOUSE_MIDDLE:
+        return Web::UIEvents::MouseButton::Middle;
+    default:
+        return Web::UIEvents::MouseButton::None;
+    }
+}
+
+BareUIHubConnection::BareUIHubConnection(NonnullOwnPtr<IPC::Transport> transport, BareUIAppHandle* ui)
+    : IPC::ConnectionToServer<HubClientEndpoint, HubServerEndpoint>(*this, move(transport))
+    , m_ui(ui)
+{
+    auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+    if (auto loaded = Gfx::load_system_theme(theme_path.string()); !loaded.is_error())
+        m_theme = loaded.release_value();
+}
+
+void BareUIHubConnection::did_initialize()
+{
+    m_did_initialize = true;
+}
+
+void BareUIHubConnection::attach_hub_event_loop(Core::EventLoop* event_loop)
+{
+    m_hub_event_loop = event_loop;
+}
+
+void BareUIHubConnection::die()
+{
+    if (m_did_initialize && m_hub_event_loop)
+        m_hub_event_loop->quit(0);
+}
+
+BareUIHubConnection::ViewSlot& BareUIHubConnection::ensure_view(u64 view_id)
+{
+    if (auto it = m_views.find(view_id); it != m_views.end())
+        return *it->value;
+    auto slot = make<ViewSlot>();
+    auto& ref = *slot;
+    m_views.set(view_id, move(slot));
+    return ref;
+}
+
+void BareUIHubConnection::push_meta(u64 view_id, ViewSlot const& slot)
+{
+    bareui_ladybird_push_tab_meta(
+        m_ui,
+        view_id,
+        slot.title.characters(),
+        slot.url.characters(),
+        slot.is_loading,
+        slot.can_go_back,
+        slot.can_go_forward);
+}
+
+Hub::NewViewRequest BareUIHubConnection::default_view_request() const
+{
+    return {
+        .is_private = WebView::IsPrivate::No,
+        .container_id = {},
+        .device_pixel_ratio = 1.0,
+        .maximum_frames_per_second = 60.0,
+        .display_id = {},
+        .screen_shows_high_dynamic_range = false,
+        .system_theme = m_theme,
+        .screen_rects = {},
+        .owner_view_id = {},
+        .websites_prefer_dark = true,
+        .is_tab = true,
+    };
+}
+
+void BareUIHubConnection::set_active_view_internal(u64 view_id)
+{
+    if (m_active_view_id.has_value() && *m_active_view_id != view_id && m_views.contains(*m_active_view_id)) {
+        auto prev_id = *m_active_view_id;
+        async_view_set_has_system_focus(prev_id, false);
+        async_view_set_current_tab_of_window(prev_id, false);
+        async_view_set_system_visibility_state(prev_id, Web::HTML::VisibilityState::Hidden);
+    }
+    m_active_view_id = view_id;
+    async_view_set_hosts_remote_layer(view_id, false);
+    async_view_set_presents_from_cpu_memory(view_id, true);
+    async_view_set_system_visibility_state(view_id, Web::HTML::VisibilityState::Visible);
+    async_view_set_current_tab_of_window(view_id, true);
+    async_view_set_has_system_focus(view_id, true);
+    async_active_view_changed(view_id);
+}
+
+u64 BareUIHubConnection::open_tab_internal(URL::URL const& url, Web::HTML::ActivateTab activate_tab, Optional<u64> existing_view_id)
+{
+    u64 view_id = existing_view_id.value_or(0);
+    ByteString initial_title { "New Tab" };
+    if (!existing_view_id.has_value()) {
+#ifdef LADYBIRD_HUB_IN_OWN_PROCESS
+        auto response = create_view(default_view_request());
+        view_id = response.view_id();
+        auto const& st = response.state();
+        initial_title = st.title.to_byte_string();
+#else
+        auto req = default_view_request();
+        auto& view = Hub::Application::the().create_view({
+            .is_private = req.is_private,
+            .container_id = move(req.container_id),
+            .device_pixel_ratio = req.device_pixel_ratio,
+            .maximum_frames_per_second = req.maximum_frames_per_second,
+            .display_id = req.display_id,
+            .screen_shows_high_dynamic_range = req.screen_shows_high_dynamic_range,
+            .system_theme = move(req.system_theme),
+            .screen_rects = move(req.screen_rects),
+            .owner_view_id = req.owner_view_id,
+            .websites_prefer_dark = req.websites_prefer_dark,
+            .is_tab = req.is_tab,
+        });
+        view_id = view.view_id();
+        initial_title = view.current_state().title.to_byte_string();
+#endif
+    }
+
+    auto& slot = ensure_view(view_id);
+    slot.title = initial_title;
+    slot.url = url.serialize().to_byte_string();
+    bool activate = activate_tab == Web::HTML::ActivateTab::Yes || !m_active_view_id.has_value();
+
+    async_view_set_hosts_remote_layer(view_id, false);
+    async_view_set_presents_from_cpu_memory(view_id, true);
+    async_view_set_viewport(view_id, { 1000, 680 }, slot.scale);
+    if (activate) {
+        set_active_view_internal(view_id);
+    } else {
+        async_view_set_system_visibility_state(view_id, Web::HTML::VisibilityState::Hidden);
+        async_view_set_current_tab_of_window(view_id, false);
+    }
+    async_view_load(view_id, url, Web::Bindings::NavigationHistoryBehavior::Auto);
+
+    bareui_ladybird_push_tab_created(m_ui, view_id, slot.title.characters(), slot.url.characters(), activate);
+    return view_id;
+}
+
+void BareUIHubConnection::ui_create_tab(ByteString url)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, url = move(url)] {
+        auto target = WebView::sanitize_url(url.is_empty() ? "about:newtab"sv : url.view());
+        open_tab_internal(target.value_or(WebView::sanitize_url("about:newtab"sv).value()), Web::HTML::ActivateTab::Yes);
+    });
+}
+
+void BareUIHubConnection::ui_close_tab(u64 view_id)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id] {
+        m_views.remove(view_id);
+        async_destroy_view(view_id);
+        bareui_ladybird_push_tab_closed(m_ui, view_id);
+        if (m_views.is_empty()) {
+            m_active_view_id = {};
+            open_tab_internal(WebView::sanitize_url("about:newtab"sv).value(), Web::HTML::ActivateTab::Yes);
+        } else if (m_active_view_id == view_id) {
+            auto next_id = m_views.begin()->key;
+            m_active_view_id = {};
+            set_active_view_internal(next_id);
+            bareui_ladybird_push_tab_active(m_ui, next_id);
+        }
+    });
+}
+
+void BareUIHubConnection::ui_select_tab(u64 view_id)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id] {
+        if (!m_views.contains(view_id))
+            return;
+        set_active_view_internal(view_id);
+        bareui_ladybird_push_tab_active(m_ui, view_id);
+    });
+}
+
+void BareUIHubConnection::ui_load_url(u64 view_id, ByteString url)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, url = move(url)] {
+        auto target = WebView::sanitize_url(url.view());
+        if (!target.has_value())
+            return;
+        if (auto it = m_views.find(view_id); it != m_views.end()) {
+            it->value->url = target->serialize().to_byte_string();
+            push_meta(view_id, *it->value);
+        }
+        async_view_load(view_id, *target, Web::Bindings::NavigationHistoryBehavior::Auto);
+    });
+}
+
+void BareUIHubConnection::ui_navigate(u64 view_id, u8 action)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, action] {
+        switch (action) {
+        case BAREUI_NAV_BACK:
+            async_view_traverse_the_history_by_delta(view_id, -1);
+            break;
+        case BAREUI_NAV_FORWARD:
+            async_view_traverse_the_history_by_delta(view_id, 1);
+            break;
+        default:
+            async_view_reload(view_id, WebView::BypassCache::No);
+            break;
+        }
+    });
+}
+
+void BareUIHubConnection::ui_resize(u64 view_id, u32 width, u32 height, float scale)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, width, height, scale] {
+        double dpr = scale > 0.25f ? static_cast<double>(scale) : 1.0;
+        if (auto it = m_views.find(view_id); it != m_views.end())
+            it->value->scale = dpr;
+        int phys_w = max(1, static_cast<int>(static_cast<double>(width) * dpr));
+        int phys_h = max(1, static_cast<int>(static_cast<double>(height) * dpr));
+        async_view_set_viewport(view_id, { phys_w, phys_h }, dpr);
+    });
+}
+
+void BareUIHubConnection::ui_mouse_move(u64 view_id, float x, float y)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, x, y] {
+        auto it = m_views.find(view_id);
+        double dpr = it != m_views.end() ? it->value->scale : 1.0;
+        u64 input_id = it != m_views.end() ? it->value->next_input_id++ : 1;
+        Web::DevicePixelPoint pt {
+            static_cast<int>(static_cast<double>(x) * dpr),
+            static_cast<int>(static_cast<double>(y) * dpr)
+        };
+        Web::MouseEvent ev {
+            .type = Web::MouseEvent::Type::MouseMove,
+            .position = pt,
+            .screen_position = pt,
+            .button = Web::UIEvents::MouseButton::None,
+            .buttons = Web::UIEvents::MouseButton::None,
+            .modifiers = Web::UIEvents::KeyModifier::Mod_None,
+            .click_count = 0,
+            .id = input_id,
+        };
+        async_view_enqueue_mouse_event(view_id, input_id, ev);
+    });
+}
+
+void BareUIHubConnection::ui_mouse_button(u64 view_id, float x, float y, u8 button, bool down)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, x, y, button, down] {
+        auto it = m_views.find(view_id);
+        double dpr = it != m_views.end() ? it->value->scale : 1.0;
+        u64 input_id = it != m_views.end() ? it->value->next_input_id++ : 1;
+        auto btn = map_mouse_button(button);
+        Web::DevicePixelPoint pt {
+            static_cast<int>(static_cast<double>(x) * dpr),
+            static_cast<int>(static_cast<double>(y) * dpr)
+        };
+        Web::MouseEvent ev {
+            .type = down ? Web::MouseEvent::Type::MouseDown : Web::MouseEvent::Type::MouseUp,
+            .position = pt,
+            .screen_position = pt,
+            .button = btn,
+            .buttons = down ? btn : Web::UIEvents::MouseButton::None,
+            .modifiers = Web::UIEvents::KeyModifier::Mod_None,
+            .click_count = 1,
+            .id = input_id,
+        };
+        async_view_enqueue_mouse_event(view_id, input_id, ev);
+    });
+}
+
+void BareUIHubConnection::ui_wheel(u64 view_id, float x, float y, float dx, float dy)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, x, y, dx, dy] {
+        auto it = m_views.find(view_id);
+        double dpr = it != m_views.end() ? it->value->scale : 1.0;
+        u64 input_id = it != m_views.end() ? it->value->next_input_id++ : 1;
+        Web::DevicePixelPoint pt {
+            static_cast<int>(static_cast<double>(x) * dpr),
+            static_cast<int>(static_cast<double>(y) * dpr)
+        };
+        double delta_x = static_cast<double>(dx) * 40.0 * dpr;
+        double delta_y = static_cast<double>(dy) * 40.0 * dpr;
+        Web::MouseEvent ev {
+            .type = Web::MouseEvent::Type::MouseWheel,
+            .position = pt,
+            .screen_position = pt,
+            .button = Web::UIEvents::MouseButton::None,
+            .buttons = Web::UIEvents::MouseButton::None,
+            .modifiers = Web::UIEvents::KeyModifier::Mod_None,
+            .wheel_delta_x = delta_x,
+            .wheel_delta_y = delta_y,
+            .wheel_tick_120ths_x = Web::wheel_tick_120ths_from_pixel_delta(delta_x, Web::WheelDeltaPrecision::Discrete),
+            .wheel_tick_120ths_y = Web::wheel_tick_120ths_from_pixel_delta(delta_y, Web::WheelDeltaPrecision::Discrete),
+            .wheel_delta_precision = Web::WheelDeltaPrecision::Discrete,
+            .id = input_id,
+        };
+        async_view_enqueue_mouse_event(view_id, input_id, ev);
+    });
+}
+
+void BareUIHubConnection::ui_key_event(u64 view_id, u32 key_code, bool is_down)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, key_code, is_down] {
+        auto it = m_views.find(view_id);
+        u64 input_id = it != m_views.end() ? it->value->next_input_id++ : 1;
+        auto mapped = map_bridge_key_code(key_code);
+        u32 cp = 0;
+        if (mapped == Web::UIEvents::KeyCode::Key_Return)
+            cp = '\n';
+        else if (mapped == Web::UIEvents::KeyCode::Key_Space)
+            cp = ' ';
+        Web::KeyEvent ev {
+            .type = is_down ? Web::KeyEvent::Type::KeyDown : Web::KeyEvent::Type::KeyUp,
+            .key = mapped,
+            .modifiers = Web::UIEvents::KeyModifier::Mod_None,
+            .code_point = cp,
+            .repeat = false,
+            .should_insert_text = is_down && cp != 0,
+            .id = input_id,
+        };
+        async_view_enqueue_key_event(view_id, input_id, ev);
+    });
+}
+
+void BareUIHubConnection::ui_commit_text(u64 view_id, ByteString text)
+{
+    if (!m_hub_event_loop || text.is_empty())
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, text = move(text)] {
+        auto utf16 = Utf16String::from_utf8(text.view());
+        async_view_commit_text_from_input_method(view_id, utf16, 0, 0);
+    });
+}
+
+void BareUIHubConnection::ui_mcp_toggle_pause(bool paused)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, paused] {
+        async_mcp_set_paused(paused);
+    });
+}
+
+void BareUIHubConnection::ui_mcp_approval_answer(u64 view_id, u64 answer_id, bool allow)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, answer_id, allow] {
+        async_view_answer(view_id, answer_id, allow);
+    });
+}
+
+void BareUIHubConnection::ui_request_quit()
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this] {
+        m_hub_event_loop->quit(0);
+    });
+}
+
+void BareUIHubConnection::app_open_new_tab(Vector<URL::URL> urls)
+{
+    if (urls.is_empty()) {
+        open_tab_internal(WebView::sanitize_url("about:newtab"sv).value(), Web::HTML::ActivateTab::Yes);
+        return;
+    }
+    for (size_t i = 0; i < urls.size(); ++i)
+        open_tab_internal(urls[i], i == 0 ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No);
+}
+
+void BareUIHubConnection::app_open_new_window(Vector<URL::URL> urls)
+{
+    app_open_new_tab(move(urls));
+}
+
+void BareUIHubConnection::app_focus_view_from_notification(u64 view_id)
+{
+    if (m_views.contains(view_id)) {
+        m_active_view_id = view_id;
+        async_active_view_changed(view_id);
+        bareui_ladybird_push_tab_active(m_ui, view_id);
+    }
+}
+
+void BareUIHubConnection::app_open_url_in_new_tab_from_notification(URL::URL url, Optional<u64>, WebView::IsPrivate, String)
+{
+    open_tab_internal(url, Web::HTML::ActivateTab::Yes);
+}
+
+void BareUIHubConnection::external_url_resolve_handler(u64 request_id, URL::URL)
+{
+    async_external_url_handler_resolved(request_id, {}, StringView {}, false);
+}
+
+void BareUIHubConnection::external_url_launch(u64, u64 request_id, URL::URL)
+{
+    async_external_url_launched(request_id, false);
+}
+
+void BareUIHubConnection::app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64>, WebView::IsPrivate, String)
+{
+    open_tab_internal(url, activate_tab);
+}
+
+void BareUIHubConnection::app_open_url_in_new_window(URL::URL url, WebView::IsPrivate)
+{
+    open_tab_internal(url, Web::HTML::ActivateTab::Yes);
+}
+
+void BareUIHubConnection::app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor nav, Web::HTML::ActivateTab activate_tab, Optional<u64>, WebView::IsPrivate, String)
+{
+    open_tab_internal(nav.url, activate_tab);
+}
+
+void BareUIHubConnection::app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor nav, WebView::IsPrivate)
+{
+    open_tab_internal(nav.url, Web::HTML::ActivateTab::Yes);
+}
+
+void BareUIHubConnection::app_quit_for_signal()
+{
+    if (m_hub_event_loop)
+        m_hub_event_loop->quit(0);
+}
+
+void BareUIHubConnection::app_did_enable_mcp(u16 port, String)
+{
+    m_mcp_enabled = true;
+    m_mcp_port = port;
+    bareui_ladybird_push_mcp_status(m_ui, true, m_mcp_port, m_mcp_paused);
+}
+
+void BareUIHubConnection::app_did_disable_mcp()
+{
+    m_mcp_enabled = false;
+    m_mcp_port = 0;
+    bareui_ladybird_push_mcp_status(m_ui, false, 0, m_mcp_paused);
+}
+
+void BareUIHubConnection::app_mcp_paused_changed(bool paused)
+{
+    m_mcp_paused = paused;
+    bareui_ladybird_push_mcp_status(m_ui, m_mcp_enabled, m_mcp_port, m_mcp_paused);
+}
+
+void BareUIHubConnection::app_open_urls_in_new_tabs(Vector<URL::URL> urls)
+{
+    app_open_new_tab(move(urls));
+}
+
+void BareUIHubConnection::app_activate_or_open_tab_with_url(URL::URL url)
+{
+    open_tab_internal(url, Web::HTML::ActivateTab::Yes);
+}
+
+void BareUIHubConnection::app_open_view_in_new_tab(u64 view_id, Optional<u64>, WebView::IsPrivate, Web::HTML::ActivateTab activate_tab)
+{
+    auto& slot = ensure_view(view_id);
+    bool activate = activate_tab == Web::HTML::ActivateTab::Yes || !m_active_view_id.has_value();
+    async_view_set_hosts_remote_layer(view_id, false);
+    async_view_set_presents_from_cpu_memory(view_id, true);
+    async_view_set_viewport(view_id, { 1000, 680 }, slot.scale);
+    if (activate) {
+        set_active_view_internal(view_id);
+    } else {
+        async_view_set_system_visibility_state(view_id, Web::HTML::VisibilityState::Hidden);
+        async_view_set_current_tab_of_window(view_id, false);
+    }
+    bareui_ladybird_push_tab_created(m_ui, view_id, slot.title.characters(), slot.url.characters(), activate);
+}
+
+void BareUIHubConnection::app_read_clipboard_text(u64 request_id, WebView::Application::ClipboardType)
+{
+    async_answer_clipboard_text(request_id, Utf16View {});
+}
+
+void BareUIHubConnection::app_read_clipboard_item(u64 request_id)
+{
+    async_answer_clipboard_item(request_id, {});
+}
+
+void BareUIHubConnection::app_ask_user_for_download_path(u64 request_id, ByteString)
+{
+    async_answer_download_path(request_id, {});
+}
+
+void BareUIHubConnection::view_request_before_unload(u64 view_id, u64 answer_id, String)
+{
+    async_view_answer(view_id, answer_id, true);
+}
+
+void BareUIHubConnection::view_request_external_url_confirmation(u64 view_id, u64 answer_id, URL::URL, URL::Origin, String)
+{
+    async_view_answer(view_id, answer_id, false);
+}
+
+void BareUIHubConnection::view_request_mcp_action_approval(u64 view_id, u64 answer_id, String action_kind, String summary, String details)
+{
+    auto k = action_kind.to_byte_string();
+    auto s = summary.to_byte_string();
+    auto d = details.to_byte_string();
+    bareui_ladybird_push_mcp_approval(m_ui, view_id, answer_id, k.characters(), s.characters(), d.characters());
+}
+
+void BareUIHubConnection::view_cancel_mcp_action_approval(u64 view_id, u64 answer_id)
+{
+    bareui_ladybird_cancel_mcp_approval(m_ui, view_id, answer_id);
+}
+
+void BareUIHubConnection::view_request_permission(u64 view_id, u64 answer_id, WebView::PermissionPromptRequest)
+{
+    async_view_answer_permission_request(view_id, answer_id, Web::Permissions::PromptOutcome::Dismissed);
+}
+
+void BareUIHubConnection::view_open_new_view(u64, u64 new_view_id, Hub::ViewState new_view_state, Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints)
+{
+    auto& slot = ensure_view(new_view_id);
+    slot.title = new_view_state.title.to_byte_string();
+    slot.url = new_view_state.url.serialize().to_byte_string();
+    slot.is_loading = new_view_state.is_loading;
+    slot.can_go_back = new_view_state.can_navigate_back;
+    slot.can_go_forward = new_view_state.can_navigate_forward;
+
+    bool activate = activate_tab == Web::HTML::ActivateTab::Yes;
+    async_view_set_hosts_remote_layer(new_view_id, false);
+    async_view_set_presents_from_cpu_memory(new_view_id, true);
+    async_view_set_viewport(new_view_id, { 1000, 680 }, slot.scale);
+    if (activate) {
+        set_active_view_internal(new_view_id);
+    } else {
+        async_view_set_system_visibility_state(new_view_id, Web::HTML::VisibilityState::Hidden);
+        async_view_set_current_tab_of_window(new_view_id, false);
+    }
+    bareui_ladybird_push_tab_created(m_ui, new_view_id, slot.title.characters(), slot.url.characters(), activate);
+}
+
+void BareUIHubConnection::view_install_backing_stores(u64 view_id, u64 page_id, Vector<i32> bitmap_ids, Vector<Gfx::SharedImage> backing_stores)
+{
+    auto& slot = ensure_view(view_id);
+    slot.page_id = page_id;
+    Optional<i32> front_bitmap_id;
+    if (!bitmap_ids.is_empty())
+        front_bitmap_id = bitmap_ids.first();
+    auto res = slot.backing_stores.install(move(bitmap_ids), move(backing_stores));
+    if (res.is_error()) {
+        dbgln("BareUI: failed installing backing stores for view {}: {}", view_id, res.error());
+        if (front_bitmap_id.has_value())
+            async_release_backing_store(page_id, *front_bitmap_id);
+    }
+}
+
+void BareUIHubConnection::view_add_backing_stores(u64 view_id, Vector<i32> bitmap_ids, Vector<Gfx::SharedImage> backing_stores)
+{
+    auto& slot = ensure_view(view_id);
+    auto res = slot.backing_stores.add(move(bitmap_ids), move(backing_stores));
+    if (res.is_error())
+        dbgln("BareUI: failed adding backing stores for view {}: {}", view_id, res.error());
+}
+
+void BareUIHubConnection::view_retire_backing_stores(u64 view_id, Vector<i32> bitmap_ids)
+{
+    if (auto it = m_views.find(view_id); it != m_views.end())
+        it->value->backing_stores.retire(bitmap_ids);
+}
+
+void BareUIHubConnection::view_present_backing_store(u64 view_id, u64 page_id, i32 bitmap_id, Gfx::IntSize size, double device_pixel_ratio)
+{
+    auto it = m_views.find(view_id);
+    if (it == m_views.end()) {
+        async_release_backing_store(page_id, bitmap_id);
+        return;
+    }
+    auto& slot = *it->value;
+    auto present_res = slot.backing_stores.present(bitmap_id, size, device_pixel_ratio);
+    if (present_res.bitmap_id_to_release >= 0)
+        async_release_backing_store(page_id, present_res.bitmap_id_to_release);
+
+    if (auto frame = slot.backing_stores.displayed_frame(); frame.has_value() && frame->shared_image_buffer) {
+        if (auto bitmap = frame->shared_image_buffer->bitmap_if_present()) {
+            bareui_ladybird_push_tab_frame(
+                m_ui,
+                view_id,
+                static_cast<u32>(bitmap->width()),
+                static_cast<u32>(bitmap->height()),
+                static_cast<u32>(bitmap->pitch()),
+                bitmap->scanline_u8(0),
+                bitmap->size_in_bytes());
+        } else {
+            dbgln("BareUI: presented frame for view {} has no CPU bitmap", view_id);
+        }
+    }
+}
+
+void BareUIHubConnection::view_keep_front_backing_store_as_backup(u64 view_id)
+{
+    if (auto it = m_views.find(view_id); it != m_views.end())
+        it->value->backing_stores.keep_front_as_backup();
+}
+
+void BareUIHubConnection::view_clear_backup_backing_store(u64 view_id)
+{
+    if (auto it = m_views.find(view_id); it != m_views.end())
+        it->value->backing_stores.clear_backup();
+}
+
+void BareUIHubConnection::view_clear_backing_stores(u64 view_id)
+{
+    if (auto it = m_views.find(view_id); it != m_views.end())
+        it->value->backing_stores.clear();
+}
+
+void BareUIHubConnection::view_state_changed(u64 view_id, Hub::ViewState state)
+{
+    auto& slot = ensure_view(view_id);
+    slot.title = state.title.to_byte_string();
+    slot.url = state.url.serialize().to_byte_string();
+    slot.is_loading = state.is_loading;
+    slot.can_go_back = state.can_navigate_back;
+    slot.can_go_forward = state.can_navigate_forward;
+    push_meta(view_id, slot);
+}
+
+void BareUIHubConnection::view_load_start(u64 view_id)
+{
+    auto& slot = ensure_view(view_id);
+    slot.is_loading = true;
+    push_meta(view_id, slot);
+}
+
+void BareUIHubConnection::view_load_finish(u64 view_id, URL::URL url)
+{
+    auto& slot = ensure_view(view_id);
+    slot.is_loading = false;
+    slot.url = url.serialize().to_byte_string();
+    push_meta(view_id, slot);
+}
+
+void BareUIHubConnection::view_activate_tab(u64 view_id)
+{
+    if (m_views.contains(view_id)) {
+        set_active_view_internal(view_id);
+        bareui_ladybird_push_tab_active(m_ui, view_id);
+    }
+}
+
+void BareUIHubConnection::view_close(u64 view_id)
+{
+    m_views.remove(view_id);
+    bareui_ladybird_push_tab_closed(m_ui, view_id);
+}
+
+void BareUIHubConnection::view_link_hover(u64 view_id, URL::URL url)
+{
+    auto href = url.serialize().to_byte_string();
+    bareui_ladybird_push_tab_hover(m_ui, view_id, href.characters());
+}
+
+void BareUIHubConnection::view_link_unhover(u64 view_id)
+{
+    bareui_ladybird_push_tab_hover(m_ui, view_id, "");
+}
+
+void BareUIHubConnection::view_title_change(u64 view_id, Utf16String title)
+{
+    auto& slot = ensure_view(view_id);
+    slot.title = title.to_byte_string();
+    push_meta(view_id, slot);
+}
+
+void BareUIHubConnection::view_url_change(u64 view_id, URL::URL url)
+{
+    auto& slot = ensure_view(view_id);
+    slot.url = url.serialize().to_byte_string();
+    push_meta(view_id, slot);
+}
+
+void BareUIHubConnection::view_loading_state_change(u64 view_id, bool is_loading)
+{
+    auto& slot = ensure_view(view_id);
+    slot.is_loading = is_loading;
+    push_meta(view_id, slot);
+}
+
+void BareUIHubConnection::view_cursor_change(u64 view_id, Gfx::Cursor cursor)
+{
+    bareui_ladybird_push_tab_cursor(m_ui, view_id, cursor_to_code(cursor));
+}
+
+void BareUIHubConnection::view_request_alert(u64 view_id, Utf16String)
+{
+    async_view_alert_closed(view_id);
+}
+
+void BareUIHubConnection::view_request_confirm(u64 view_id, Utf16String)
+{
+    async_view_confirm_closed(view_id, false);
+}
+
+void BareUIHubConnection::view_request_prompt(u64 view_id, Utf16String, Utf16String)
+{
+    async_view_prompt_closed(view_id, {});
+}
+
+namespace {
+
+struct CallbackContext {
+    BareUIHubConnection* conn { nullptr };
+};
+
+void cb_create_tab(void* user_data, char const* url)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_create_tab(url ? ByteString(url) : ByteString("about:newtab"));
+}
+
+void cb_close_tab(void* user_data, uint64_t view_id)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_close_tab(view_id);
+}
+
+void cb_select_tab(void* user_data, uint64_t view_id)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_select_tab(view_id);
+}
+
+void cb_load_url(void* user_data, uint64_t view_id, char const* url)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn && url)
+        ctx->conn->ui_load_url(view_id, ByteString(url));
+}
+
+void cb_navigate(void* user_data, uint64_t view_id, uint8_t action)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_navigate(view_id, action);
+}
+
+void cb_resize(void* user_data, uint64_t view_id, uint32_t width, uint32_t height, float scale)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_resize(view_id, width, height, scale);
+}
+
+void cb_mouse_move(void* user_data, uint64_t view_id, float x, float y)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_mouse_move(view_id, x, y);
+}
+
+void cb_mouse_down(void* user_data, uint64_t view_id, float x, float y, uint8_t button)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_mouse_button(view_id, x, y, button, true);
+}
+
+void cb_mouse_up(void* user_data, uint64_t view_id, float x, float y, uint8_t button)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_mouse_button(view_id, x, y, button, false);
+}
+
+void cb_wheel(void* user_data, uint64_t view_id, float x, float y, float dx, float dy)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_wheel(view_id, x, y, dx, dy);
+}
+
+void cb_key_event(void* user_data, uint64_t view_id, uint32_t key_code, bool is_down)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_key_event(view_id, key_code, is_down);
+}
+
+void cb_commit_text(void* user_data, uint64_t view_id, char const* text)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn && text)
+        ctx->conn->ui_commit_text(view_id, ByteString(text));
+}
+
+void cb_mcp_toggle_pause(void* user_data, bool paused)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_mcp_toggle_pause(paused);
+}
+
+void cb_mcp_approval_answer(void* user_data, uint64_t view_id, uint64_t answer_id, bool allow)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_mcp_approval_answer(view_id, answer_id, allow);
+}
+
+void cb_quit(void* user_data)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_request_quit();
+}
+
+}
+
+ErrorOr<int> run_bareui_browser(Main::Arguments arguments)
+{
+    CallbackContext cb_ctx;
+    BareUICallbacks callbacks {
+        .user_data = &cb_ctx,
+        .on_create_tab = cb_create_tab,
+        .on_close_tab = cb_close_tab,
+        .on_select_tab = cb_select_tab,
+        .on_load_url = cb_load_url,
+        .on_navigate = cb_navigate,
+        .on_resize = cb_resize,
+        .on_mouse_move = cb_mouse_move,
+        .on_mouse_down = cb_mouse_down,
+        .on_mouse_up = cb_mouse_up,
+        .on_wheel = cb_wheel,
+        .on_key_event = cb_key_event,
+        .on_commit_text = cb_commit_text,
+        .on_mcp_toggle_pause = cb_mcp_toggle_pause,
+        .on_mcp_approval_answer = cb_mcp_approval_answer,
+        .on_quit = cb_quit,
+    };
+
+    BareUIAppHandle* ui_handle = bareui_ladybird_create(callbacks);
+    if (!ui_handle)
+        return Error::from_string_literal("Failed to allocate BareUI app handle");
+
+    std::mutex ready_mutex;
+    std::condition_variable ready_cv;
+    bool ready = false;
+    bool should_run_ui = false;
+    Optional<Error> startup_error;
+
+    std::thread hub_thread([&] {
+        BareUIApplicationHost host;
+        auto hub_or_error = Hub::Application::create(arguments, &host);
+        if (hub_or_error.is_error()) {
+            std::lock_guard lock(ready_mutex);
+            startup_error = hub_or_error.release_error();
+            ready = true;
+            ready_cv.notify_one();
+            return;
+        }
+        OwnPtr<Hub::Application> hub = hub_or_error.release_value();
+        if (hub->should_exit_after_profile_coordination()) {
+            std::lock_guard lock(ready_mutex);
+            should_run_ui = false;
+            ready = true;
+            ready_cv.notify_one();
+            return;
+        }
+
+        auto transports_or_error = IPC::TransportHandle::create_pair();
+        if (transports_or_error.is_error()) {
+            std::lock_guard lock(ready_mutex);
+            startup_error = transports_or_error.release_error();
+            ready = true;
+            ready_cv.notify_one();
+            return;
+        }
+        auto transports = transports_or_error.release_value();
+
+        auto server_transport = transports.first.create_transport();
+        auto client_transport = transports.second.create_transport();
+        if (server_transport.is_error() || client_transport.is_error()) {
+            std::lock_guard lock(ready_mutex);
+            startup_error = Error::from_string_literal("Failed to create Hub UI IPC transports");
+            ready = true;
+            ready_cv.notify_one();
+            return;
+        }
+
+        RefPtr<Hub::ConnectionFromUI> server_conn = Hub::ConnectionFromUI::construct(server_transport.release_value());
+        RefPtr<BareUIHubConnection> client_conn = adopt_ref(*new BareUIHubConnection(client_transport.release_value(), ui_handle));
+        client_conn->attach_hub_event_loop(&Core::EventLoop::current());
+
+#ifdef LADYBIRD_HUB_IN_OWN_PROCESS
+        auto init_state = client_conn->try_initialize();
+        if (init_state.is_error()) {
+            std::lock_guard lock(ready_mutex);
+            startup_error = Error::from_string_literal("Failed to initialize Hub IPC connection");
+            ready = true;
+            ready_cv.notify_one();
+            return;
+        }
+        client_conn->did_initialize();
+        client_conn->async_notify_compositor_gpu_presentation_unavailable();
+        auto state = init_state.release_value();
+
+        if (state.mcp_enabled)
+            bareui_ladybird_push_mcp_status(ui_handle, true, state.mcp_port.value_or(0), state.mcp_paused);
+
+        if (state.urls.is_empty()) {
+            client_conn->ui_create_tab("about:newtab");
+        } else {
+            for (size_t i = 0; i < state.urls.size(); ++i)
+                client_conn->ui_create_tab(state.urls[i].serialize().to_byte_string());
+        }
+#else
+        client_conn->did_initialize();
+        client_conn->async_notify_compositor_gpu_presentation_unavailable();
+
+        if (hub->mcp_enabled())
+            bareui_ladybird_push_mcp_status(ui_handle, true, hub->mcp_port().value_or(0), hub->mcp_paused());
+
+        auto const& startup_urls = WebView::Application::browser_options().urls;
+        if (startup_urls.is_empty()) {
+            client_conn->ui_create_tab("about:newtab");
+        } else {
+            for (size_t i = 0; i < startup_urls.size(); ++i)
+                client_conn->ui_create_tab(startup_urls[i].serialize().to_byte_string());
+        }
+#endif
+        client_conn->async_ui_did_start();
+
+        {
+            std::lock_guard lock(ready_mutex);
+            cb_ctx.conn = client_conn.ptr();
+            should_run_ui = true;
+            ready = true;
+            ready_cv.notify_one();
+        }
+
+        (void)Core::EventLoop::current().exec();
+
+        {
+            std::lock_guard lock(ready_mutex);
+            cb_ctx.conn = nullptr;
+        }
+        client_conn->attach_hub_event_loop(nullptr);
+#ifndef LADYBIRD_HUB_IN_OWN_PROCESS
+        hub->destroy_all_views();
+#endif
+        client_conn->transport().close();
+        client_conn = nullptr;
+#ifndef LADYBIRD_HUB_IN_OWN_PROCESS
+        server_conn->detach_from_application();
+        server_conn->transport().close();
+        server_conn = nullptr;
+        hub->detach_from_host();
+        hub = nullptr;
+#endif
+    });
+
+    {
+        std::unique_lock lock(ready_mutex);
+        ready_cv.wait(lock, [&] { return ready; });
+    }
+
+    if (startup_error.has_value()) {
+        hub_thread.join();
+        bareui_ladybird_destroy(ui_handle);
+        return startup_error.release_value();
+    }
+
+    int rc = 0;
+    if (should_run_ui) {
+        rc = bareui_ladybird_run(ui_handle, "Ladybird (BareUI)", 1280, 800);
+        BareUIHubConnection* conn = nullptr;
+        {
+            std::lock_guard lock(ready_mutex);
+            conn = cb_ctx.conn;
+        }
+        if (conn)
+            conn->ui_request_quit();
+    }
+
+    hub_thread.join();
+    bareui_ladybird_destroy(ui_handle);
+    return rc;
+}
+
+}

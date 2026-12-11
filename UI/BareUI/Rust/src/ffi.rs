@@ -1,0 +1,447 @@
+// Copyright (c) 2026-present, BareUI & Ladybird Contributors.
+// SPDX-License-Identifier: BSD-2-Clause
+
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::sync::Arc;
+
+use bareui::Options;
+
+use crate::app::{HostBridge, LadybirdBareUIApp, UiStateHandle};
+
+/// Callback table mirrored verbatim by `BareUICallbacks` in `bareui_ladybird_ui.h`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct BareUICallbacks {
+    pub user_data: *mut c_void,
+    pub on_create_tab: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub on_close_tab: Option<unsafe extern "C" fn(*mut c_void, u64)>,
+    pub on_select_tab: Option<unsafe extern "C" fn(*mut c_void, u64)>,
+    pub on_load_url: Option<unsafe extern "C" fn(*mut c_void, u64, *const c_char)>,
+    pub on_navigate: Option<unsafe extern "C" fn(*mut c_void, u64, u8)>,
+    pub on_resize: Option<unsafe extern "C" fn(*mut c_void, u64, u32, u32, f32)>,
+    pub on_mouse_move: Option<unsafe extern "C" fn(*mut c_void, u64, f32, f32)>,
+    pub on_mouse_down: Option<unsafe extern "C" fn(*mut c_void, u64, f32, f32, u8)>,
+    pub on_mouse_up: Option<unsafe extern "C" fn(*mut c_void, u64, f32, f32, u8)>,
+    pub on_wheel: Option<unsafe extern "C" fn(*mut c_void, u64, f32, f32, f32, f32)>,
+    pub on_key_event: Option<unsafe extern "C" fn(*mut c_void, u64, u32, bool)>,
+    pub on_commit_text: Option<unsafe extern "C" fn(*mut c_void, u64, *const c_char)>,
+    pub on_mcp_toggle_pause: Option<unsafe extern "C" fn(*mut c_void, bool)>,
+    pub on_mcp_approval_answer: Option<unsafe extern "C" fn(*mut c_void, u64, u64, bool)>,
+    pub on_quit: Option<unsafe extern "C" fn(*mut c_void)>,
+}
+
+// SAFETY: The C++ host guarantees `user_data` and callback pointers remain valid and synchronized
+// (or dispatch onto Hub's thread/event loop) for the lifetime of `BareUIAppHandle`.
+unsafe impl Send for BareUICallbacks {}
+// SAFETY: Same lifetime/thread-safety contract as `Send`.
+unsafe impl Sync for BareUICallbacks {}
+
+struct FfiBridge {
+    cb: BareUICallbacks,
+}
+
+fn to_cstring_lossy(s: &str) -> CString {
+    match CString::new(s) {
+        Ok(c) => c,
+        Err(_) => CString::new(s.replace('\0', " ")).unwrap_or_default(),
+    }
+}
+
+impl HostBridge for FfiBridge {
+    fn create_tab(&self, url: &str) {
+        if let Some(f) = self.cb.on_create_tab {
+            let c_url = to_cstring_lossy(url);
+            // SAFETY: `user_data` and `f` are valid per `bareui_ladybird_create` contract; `c_url` outlives the call.
+            unsafe { f(self.cb.user_data, c_url.as_ptr()) };
+        }
+    }
+
+    fn close_tab(&self, view_id: u64) {
+        if let Some(f) = self.cb.on_close_tab {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id) };
+        }
+    }
+
+    fn select_tab(&self, view_id: u64) {
+        if let Some(f) = self.cb.on_select_tab {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id) };
+        }
+    }
+
+    fn load_url(&self, view_id: u64, url: &str) {
+        if let Some(f) = self.cb.on_load_url {
+            let c_url = to_cstring_lossy(url);
+            // SAFETY: Valid host callback and `user_data`; `c_url` is null-terminated and valid for call duration.
+            unsafe { f(self.cb.user_data, view_id, c_url.as_ptr()) };
+        }
+    }
+
+    fn navigate(&self, view_id: u64, action: u8) {
+        if let Some(f) = self.cb.on_navigate {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, action) };
+        }
+    }
+
+    fn resize(&self, view_id: u64, width: u32, height: u32, scale: f32) {
+        if let Some(f) = self.cb.on_resize {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, width, height, scale) };
+        }
+    }
+
+    fn mouse_move(&self, view_id: u64, x: f32, y: f32) {
+        if let Some(f) = self.cb.on_mouse_move {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, x, y) };
+        }
+    }
+
+    fn mouse_down(&self, view_id: u64, x: f32, y: f32, button: u8) {
+        if let Some(f) = self.cb.on_mouse_down {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, x, y, button) };
+        }
+    }
+
+    fn mouse_up(&self, view_id: u64, x: f32, y: f32, button: u8) {
+        if let Some(f) = self.cb.on_mouse_up {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, x, y, button) };
+        }
+    }
+
+    fn wheel(&self, view_id: u64, x: f32, y: f32, dx: f32, dy: f32) {
+        if let Some(f) = self.cb.on_wheel {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, x, y, dx, dy) };
+        }
+    }
+
+    fn key_event(&self, view_id: u64, key_code: u32, is_down: bool) {
+        if let Some(f) = self.cb.on_key_event {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, key_code, is_down) };
+        }
+    }
+
+    fn commit_text(&self, view_id: u64, text: &str) {
+        if let Some(f) = self.cb.on_commit_text {
+            let c_text = to_cstring_lossy(text);
+            // SAFETY: Valid host callback and `user_data`; `c_text` is valid for call duration.
+            unsafe { f(self.cb.user_data, view_id, c_text.as_ptr()) };
+        }
+    }
+
+    fn mcp_toggle_pause(&self, paused: bool) {
+        if let Some(f) = self.cb.on_mcp_toggle_pause {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, paused) };
+        }
+    }
+
+    fn mcp_approval_answer(&self, view_id: u64, answer_id: u64, allow: bool) {
+        if let Some(f) = self.cb.on_mcp_approval_answer {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, answer_id, allow) };
+        }
+    }
+
+    fn quit(&self) {
+        if let Some(f) = self.cb.on_quit {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data) };
+        }
+    }
+}
+
+/// Opaque handle owning the `BareUI` shared state and host callback bridge.
+pub struct BareUIAppHandle {
+    ui: UiStateHandle,
+    bridge: Arc<FfiBridge>,
+}
+
+fn cstr_to_string(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    // SAFETY: Caller passes a valid NUL-terminated C string or null pointer.
+    unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+}
+
+/// Allocates a new [`BareUIAppHandle`] configured with `callbacks`.
+#[unsafe(no_mangle)]
+pub extern "C" fn bareui_ladybird_create(callbacks: BareUICallbacks) -> *mut BareUIAppHandle {
+    let handle = Box::new(BareUIAppHandle {
+        ui: UiStateHandle::new(),
+        bridge: Arc::new(FfiBridge { cb: callbacks }),
+    });
+    Box::into_raw(handle)
+}
+
+/// Runs the blocking `BareUI` desktop event loop for `handle`.
+///
+/// # Safety
+///
+/// `handle` must be a valid non-null pointer returned by [`bareui_ladybird_create`] that has not
+/// yet been destroyed; `initial_title` must be null or a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_run(
+    handle: *mut BareUIAppHandle,
+    initial_title: *const c_char,
+    width: u32,
+    height: u32,
+) -> c_int {
+    if handle.is_null() {
+        return -1;
+    }
+    // SAFETY: `handle` must be a valid pointer returned by `bareui_ladybird_create` and not freed yet.
+    let h = unsafe { &*handle };
+    let title = cstr_to_string(initial_title);
+    let options = Options::new(if title.is_empty() { "Ladybird (BareUI)" } else { &title })
+        .size(width.max(640), height.max(420))
+        .min_size(640, 420);
+    let app = LadybirdBareUIApp::new(
+        Arc::clone(&h.ui.state),
+        Arc::clone(&h.ui.waker),
+        Arc::clone(&h.bridge) as Arc<dyn HostBridge>,
+    );
+    match bareui::run(options, app) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+/// Frees a [`BareUIAppHandle`] previously created by [`bareui_ladybird_create`].
+///
+/// # Safety
+///
+/// `handle` must be null or a valid pointer returned by [`bareui_ladybird_create`] that is never
+/// used again after this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_destroy(handle: *mut BareUIAppHandle) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Caller transfers exclusive ownership back from `bareui_ladybird_create`.
+    drop(unsafe { Box::from_raw(handle) });
+}
+
+/// Notifies `BareUI` that a new browser tab/view exists.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; `title` and `url` must be null or
+/// valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_created(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    title: *const c_char,
+    url: *const c_char,
+    active: bool,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_tab_created(view_id, cstr_to_string(title), cstr_to_string(url), active);
+}
+
+/// Notifies `BareUI` that `view_id` was closed.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_closed(handle: *const BareUIAppHandle, view_id: u64) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_tab_closed(view_id);
+}
+
+/// Marks `view_id` as the active foreground tab.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_active(handle: *const BareUIAppHandle, view_id: u64) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_tab_active(view_id);
+}
+
+/// Updates title, URL, loading flag, and history navigation availability for `view_id`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; `title` and `url` must be null or
+/// valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_meta(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    title: *const c_char,
+    url: *const c_char,
+    is_loading: bool,
+    can_go_back: bool,
+    can_go_forward: bool,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_tab_meta(
+        view_id,
+        cstr_to_string(title),
+        cstr_to_string(url),
+        is_loading,
+        can_go_back,
+        can_go_forward,
+    );
+}
+
+/// Updates hovered link URL text for `view_id`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; `hovered_url` must be null or a
+/// valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_hover(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    hovered_url: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_tab_hover(view_id, cstr_to_string(hovered_url));
+}
+
+/// Updates cursor shape (`BareUICursorKind`) for `view_id`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_cursor(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    cursor_kind: u8,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_tab_cursor(view_id, cursor_kind);
+}
+
+/// Copies a row-strided `BGRA8888`/`BGRx8888` frame from `Hub` into `view_id` and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; when non-null, `bgra_pixels` must
+/// point to at least `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_frame(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    width: u32,
+    height: u32,
+    stride_bytes: u32,
+    bgra_pixels: *const u8,
+    len: usize,
+) {
+    if handle.is_null() || bgra_pixels.is_null() || len == 0 {
+        return;
+    }
+    // SAFETY: `handle` is valid and `bgra_pixels` points to `len` readable bytes per caller contract.
+    let h = unsafe { &*handle };
+    let mut pixels = vec![0_u8; len];
+    // SAFETY: Caller guarantees `bgra_pixels` is readable for `len` bytes and does not overlap `pixels`.
+    unsafe { std::ptr::copy_nonoverlapping(bgra_pixels, pixels.as_mut_ptr(), len) };
+    h.ui.push_tab_frame(view_id, width, height, stride_bytes as usize, pixels);
+}
+
+/// Updates embedded `LibMCP` server status (`enabled`, TCP `port`, and `paused` kill switch).
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_mcp_status(
+    handle: *const BareUIAppHandle,
+    enabled: bool,
+    port: u16,
+    paused: bool,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_mcp_status(enabled, port, paused);
+}
+
+/// Enqueues a pending MCP HITL approval banner (`Approve` / `Deny`) inside `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; string pointers must be null or
+/// valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_mcp_approval(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    answer_id: u64,
+    action_kind: *const c_char,
+    summary: *const c_char,
+    details: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_mcp_approval(
+        view_id,
+        answer_id,
+        cstr_to_string(action_kind),
+        cstr_to_string(summary),
+        cstr_to_string(details),
+    );
+}
+
+/// Dismisses a previously requested MCP approval prompt (`view_id`, `answer_id`).
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_cancel_mcp_approval(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    answer_id: u64,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.cancel_mcp_approval(view_id, answer_id);
+}

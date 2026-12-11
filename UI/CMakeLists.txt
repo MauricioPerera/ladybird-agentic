@@ -153,6 +153,11 @@ endfunction()
 
 add_subdirectory("Qt")
 
+option(LADYBIRD_ENABLE_BAREUI "Build the native BareUI CPU frontend (LadybirdBareUI)" OFF)
+if (LADYBIRD_ENABLE_BAREUI)
+    add_subdirectory("BareUI")
+endif()
+
 if (NOT TARGET ladybird)
     message(FATAL_ERROR "UI Framework selection must declare a ladybird target")
 endif()

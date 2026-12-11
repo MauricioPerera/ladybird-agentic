@@ -1,0 +1,11 @@
+[package]
+name = "bareui_ladybird_ui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+bareui = { path = "../../../../cpui-fixed/crates/bareui" }

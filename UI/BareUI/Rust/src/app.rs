@@ -1,0 +1,972 @@
+// Copyright (c) 2026-present, BareUI & Ladybird Contributors.
+// SPDX-License-Identifier: BSD-2-Clause
+
+#![deny(unsafe_code)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use bareui::{
+    App, AppControl, Color, CursorIcon, Frame, IconName, Key, PixelFormat, Rect, Shortcut, Sizing, Theme, Ui, Waker,
+};
+
+const VIEWPORT_TAG: u32 = 1;
+
+const VIEWPORT_KEYS: &[Key] = &[
+    Key::Enter,
+    Key::Backspace,
+    Key::Delete,
+    Key::Tab,
+    Key::Escape,
+    Key::Home,
+    Key::End,
+    Key::PageUp,
+    Key::PageDown,
+    Key::Left,
+    Key::Right,
+    Key::Up,
+    Key::Down,
+    Key::Space,
+];
+
+/// Discrete key codes aligned with `BareUIKeyCode` in `bareui_ladybird_ui.h`.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeKeyCode {
+    Enter = 1,
+    Backspace = 2,
+    Delete = 3,
+    Tab = 4,
+    Escape = 5,
+    Home = 6,
+    End = 7,
+    PageUp = 8,
+    PageDown = 9,
+    Left = 10,
+    Right = 11,
+    Up = 12,
+    Down = 13,
+    Space = 14,
+}
+
+const KEY_CODE_MAP: &[(Key, BridgeKeyCode)] = &[
+    (Key::Enter, BridgeKeyCode::Enter),
+    (Key::Backspace, BridgeKeyCode::Backspace),
+    (Key::Delete, BridgeKeyCode::Delete),
+    (Key::Tab, BridgeKeyCode::Tab),
+    (Key::Escape, BridgeKeyCode::Escape),
+    (Key::Home, BridgeKeyCode::Home),
+    (Key::End, BridgeKeyCode::End),
+    (Key::PageUp, BridgeKeyCode::PageUp),
+    (Key::PageDown, BridgeKeyCode::PageDown),
+    (Key::Left, BridgeKeyCode::Left),
+    (Key::Right, BridgeKeyCode::Right),
+    (Key::Up, BridgeKeyCode::Up),
+    (Key::Down, BridgeKeyCode::Down),
+    (Key::Space, BridgeKeyCode::Space),
+];
+
+/// Navigation actions aligned with `BareUINavAction`.
+pub const NAV_BACK: u8 = 0;
+pub const NAV_FORWARD: u8 = 1;
+pub const NAV_RELOAD: u8 = 2;
+
+/// Mouse buttons aligned with `BareUIMouseButton`.
+pub const MOUSE_PRIMARY: u8 = 0;
+pub const MOUSE_SECONDARY: u8 = 1;
+pub const MOUSE_MIDDLE: u8 = 2;
+
+/// Converts a raw cursor code (`BareUICursorKind`) into a [`CursorIcon`].
+#[must_use]
+pub const fn cursor_from_code(kind: u8) -> CursorIcon {
+    match kind {
+        1 => CursorIcon::Pointer,
+        2 => CursorIcon::Text,
+        3 => CursorIcon::Wait,
+        4 => CursorIcon::Crosshair,
+        5 => CursorIcon::NotAllowed,
+        _ => CursorIcon::Default,
+    }
+}
+
+/// Bridge from `BareUI` UI events back to Ladybird `Hub` / `LibWebView`.
+pub trait HostBridge: Send + Sync {
+    fn create_tab(&self, url: &str);
+    fn close_tab(&self, view_id: u64);
+    fn select_tab(&self, view_id: u64);
+    fn load_url(&self, view_id: u64, url: &str);
+    fn navigate(&self, view_id: u64, action: u8);
+    fn resize(&self, view_id: u64, width: u32, height: u32, scale: f32);
+    fn mouse_move(&self, view_id: u64, x: f32, y: f32);
+    fn mouse_down(&self, view_id: u64, x: f32, y: f32, button: u8);
+    fn mouse_up(&self, view_id: u64, x: f32, y: f32, button: u8);
+    fn wheel(&self, view_id: u64, x: f32, y: f32, dx: f32, dy: f32);
+    fn key_event(&self, view_id: u64, key_code: u32, is_down: bool);
+    fn commit_text(&self, view_id: u64, text: &str);
+    fn mcp_toggle_pause(&self, paused: bool);
+    fn mcp_approval_answer(&self, view_id: u64, answer_id: u64, allow: bool);
+    fn quit(&self);
+}
+
+#[derive(Clone)]
+pub struct CpuFrame {
+    pub width: u32,
+    pub height: u32,
+    pub stride_bytes: usize,
+    pub pixels: Vec<u8>,
+}
+
+#[derive(Clone)]
+pub struct TabState {
+    pub view_id: u64,
+    pub title: String,
+    pub url: String,
+    pub is_loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub hovered_url: String,
+    pub cursor: CursorIcon,
+    pub frame: Option<CpuFrame>,
+    pub revision: u64,
+}
+
+#[derive(Clone)]
+pub struct McpApproval {
+    pub view_id: u64,
+    pub answer_id: u64,
+    pub action_kind: String,
+    pub summary: String,
+    pub details: String,
+}
+
+#[derive(Default)]
+pub struct SharedState {
+    pub tabs: Vec<TabState>,
+    pub active_view_id: Option<u64>,
+    pub mcp_enabled: bool,
+    pub mcp_port: u16,
+    pub mcp_paused: bool,
+    pub pending_approvals: Vec<McpApproval>,
+    pub revision: u64,
+}
+
+/// Thread-safe state handle updated by the Ladybird `Hub` C++ thread and read by `BareUI`.
+pub struct UiStateHandle {
+    pub state: Arc<Mutex<SharedState>>,
+    pub waker: Arc<Mutex<Option<Waker>>>,
+}
+
+impl Default for UiStateHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UiStateHandle {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(SharedState::default())),
+            waker: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn wake(&self) {
+        if let Ok(guard) = self.waker.lock()
+            && let Some(waker) = guard.as_ref()
+        {
+            waker.wake();
+        }
+    }
+
+    pub fn push_tab_created(&self, view_id: u64, title: String, url: String, active: bool) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == view_id) {
+                tab.title = title;
+                tab.url = url;
+            } else {
+                st.tabs.push(TabState {
+                    view_id,
+                    title: if title.is_empty() {
+                        String::from("New Tab")
+                    } else {
+                        title
+                    },
+                    url,
+                    is_loading: false,
+                    can_go_back: false,
+                    can_go_forward: false,
+                    hovered_url: String::new(),
+                    cursor: CursorIcon::Default,
+                    frame: None,
+                    revision: 1,
+                });
+            }
+            if active || st.active_view_id.is_none() {
+                st.active_view_id = Some(view_id);
+            }
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    pub fn push_tab_closed(&self, view_id: u64) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.tabs.retain(|t| t.view_id != view_id);
+            st.pending_approvals.retain(|a| a.view_id != view_id);
+            if st.active_view_id == Some(view_id) {
+                st.active_view_id = st.tabs.first().map(|t| t.view_id);
+            }
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    pub fn push_tab_active(&self, view_id: u64) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if st.tabs.iter().any(|t| t.view_id == view_id) {
+                st.active_view_id = Some(view_id);
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn push_tab_meta(
+        &self,
+        view_id: u64,
+        title: String,
+        url: String,
+        is_loading: bool,
+        can_go_back: bool,
+        can_go_forward: bool,
+    ) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == view_id) {
+                if !title.is_empty() {
+                    tab.title = title;
+                }
+                tab.url = url;
+                tab.is_loading = is_loading;
+                tab.can_go_back = can_go_back;
+                tab.can_go_forward = can_go_forward;
+                tab.revision += 1;
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn push_tab_hover(&self, view_id: u64, hovered_url: String) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == view_id) {
+                tab.hovered_url = hovered_url;
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn push_tab_cursor(&self, view_id: u64, cursor_kind: u8) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == view_id) {
+                tab.cursor = cursor_from_code(cursor_kind);
+            }
+        }
+        self.wake();
+    }
+
+    pub fn push_tab_frame(&self, view_id: u64, width: u32, height: u32, stride_bytes: usize, pixels: Vec<u8>) {
+        if width == 0 || height == 0 || stride_bytes < width as usize * 4 {
+            return;
+        }
+        if pixels.len() < stride_bytes.saturating_mul(height as usize) {
+            return;
+        }
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == view_id) {
+                tab.frame = Some(CpuFrame {
+                    width,
+                    height,
+                    stride_bytes,
+                    pixels,
+                });
+                tab.revision += 1;
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn push_mcp_status(&self, enabled: bool, port: u16, paused: bool) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.mcp_enabled = enabled;
+            st.mcp_port = port;
+            st.mcp_paused = paused;
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    pub fn push_mcp_approval(
+        &self,
+        view_id: u64,
+        answer_id: u64,
+        action_kind: String,
+        summary: String,
+        details: String,
+    ) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if !st
+                .pending_approvals
+                .iter()
+                .any(|a| a.view_id == view_id && a.answer_id == answer_id)
+            {
+                st.pending_approvals.push(McpApproval {
+                    view_id,
+                    answer_id,
+                    action_kind,
+                    summary,
+                    details,
+                });
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn cancel_mcp_approval(&self, view_id: u64, answer_id: u64) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.pending_approvals
+                .retain(|a| !(a.view_id == view_id && a.answer_id == answer_id));
+            st.revision += 1;
+        }
+        self.wake();
+    }
+}
+
+/// `BareUI` desktop shell rendering frames produced by Ladybird's `LibWeb`/`Hub` pipeline.
+pub struct LadybirdBareUIApp {
+    state: Arc<Mutex<SharedState>>,
+    waker: Arc<Mutex<Option<Waker>>>,
+    bridge: Arc<dyn HostBridge>,
+    waker_registered: bool,
+    dark_mode: bool,
+    url_draft: String,
+    last_synced_view: Option<u64>,
+    last_synced_url: String,
+    focus_url_next: bool,
+    viewport_rect: Rect,
+    last_viewport_sizes: HashMap<u64, (u32, u32, f32)>,
+    last_pointer_down: bool,
+    cached_frame: Option<CpuFrame>,
+}
+
+impl LadybirdBareUIApp {
+    #[must_use]
+    pub fn new(state: Arc<Mutex<SharedState>>, waker: Arc<Mutex<Option<Waker>>>, bridge: Arc<dyn HostBridge>) -> Self {
+        Self {
+            state,
+            waker,
+            bridge,
+            waker_registered: false,
+            dark_mode: true,
+            url_draft: String::new(),
+            last_synced_view: None,
+            last_synced_url: String::new(),
+            focus_url_next: false,
+            viewport_rect: Rect::default(),
+            last_viewport_sizes: HashMap::new(),
+            last_pointer_down: false,
+            cached_frame: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn viewport_rect(&self) -> Rect {
+        self.viewport_rect
+    }
+
+    fn sync_window_theme(&self, ui: &mut Ui<'_>) {
+        if self.dark_mode != ui.theme().is_dark() {
+            ui.set_theme(if self.dark_mode { Theme::dark() } else { Theme::light() });
+        }
+    }
+
+    fn sync_address_bar(&mut self, active_view: Option<u64>, committed_url: &str) {
+        if self.last_synced_view != active_view || self.last_synced_url != committed_url {
+            self.last_synced_view = active_view;
+            self.last_synced_url = committed_url.to_owned();
+            self.url_draft = committed_url.to_owned();
+        }
+    }
+}
+
+fn truncate_tab_title(title: &str) -> String {
+    let mut chars = title.chars();
+    let prefix: String = chars.by_ref().take(22).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else if prefix.is_empty() {
+        String::from("New Tab")
+    } else {
+        prefix
+    }
+}
+
+impl App for LadybirdBareUIApp {
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if !self.waker_registered {
+            if let Ok(mut slot) = self.waker.lock() {
+                *slot = Some(app.waker());
+            }
+            self.waker_registered = true;
+        }
+        if app.windows().is_empty() {
+            self.bridge.quit();
+            app.quit();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.sync_window_theme(ui);
+
+        if ui.shortcut_pressed(Shortcut::command('l')) {
+            self.focus_url_next = true;
+        }
+
+        let (tabs, active_id, mcp_enabled, mcp_port, mcp_paused, pending_approval, active_frame) = {
+            let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let active_id = st.active_view_id.or_else(|| st.tabs.first().map(|t| t.view_id));
+            let active_frame = active_id
+                .and_then(|id| st.tabs.iter().find(|t| t.view_id == id))
+                .and_then(|t| t.frame.clone());
+            (
+                st.tabs
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.view_id,
+                            t.title.clone(),
+                            t.url.clone(),
+                            t.is_loading,
+                            t.can_go_back,
+                            t.can_go_forward,
+                            t.hovered_url.clone(),
+                            t.cursor,
+                            t.revision,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+                active_id,
+                st.mcp_enabled,
+                st.mcp_port,
+                st.mcp_paused,
+                st.pending_approvals.first().cloned(),
+                active_frame,
+            )
+        };
+        self.cached_frame = active_frame;
+
+        let active_tab = active_id.and_then(|id| tabs.iter().find(|t| t.0 == id));
+        let committed_url = active_tab.map_or("", |t| t.2.as_str());
+        let can_go_back = active_tab.is_some_and(|t| t.4);
+        let can_go_forward = active_tab.is_some_and(|t| t.5);
+        let is_loading = active_tab.is_some_and(|t| t.3);
+        let hovered_url = active_tab.map_or("", |t| t.6.as_str());
+        let active_cursor = active_tab.map_or(CursorIcon::Default, |t| t.7);
+        let active_rev = active_tab.map_or(0, |t| t.8);
+
+        self.sync_address_bar(active_id, committed_url);
+
+        if ui.shortcut_pressed(Shortcut::command('t')) {
+            self.bridge.create_tab("about:newtab");
+        }
+        if let Some(id) = active_id {
+            if ui.shortcut_pressed(Shortcut::command('w')) {
+                self.bridge.close_tab(id);
+            }
+            if ui.shortcut_pressed(Shortcut::command('r')) {
+                self.bridge.navigate(id, NAV_RELOAD);
+            }
+        }
+
+        ui.column().w_fill().h_fill().children(|ui| {
+            // 1. Tab strip + MCP shield indicator + theme toggle.
+            ui.row().w_fill().px(8).py(6).gap(4).bg_surface().children(|ui| {
+                for (id, title, _, _, _, _, _, _, _) in &tabs {
+                    let is_active = Some(*id) == active_id;
+                    let label = truncate_tab_title(title);
+                    ui.row().gap(2).children(|ui| {
+                        let tab_btn = if is_active {
+                            ui.button(&label).outline()
+                        } else {
+                            ui.button(&label).ghost()
+                        };
+                        if tab_btn.clicked() {
+                            self.bridge.select_tab(*id);
+                        }
+                        if ui
+                            .button("Close tab")
+                            .icon(IconName::Close)
+                            .icon_only()
+                            .ghost()
+                            .aria_label("Close tab")
+                            .tooltip("Close tab (Ctrl+W)")
+                            .clicked()
+                        {
+                            self.bridge.close_tab(*id);
+                        }
+                    });
+                }
+
+                if ui
+                    .button("New tab")
+                    .icon(IconName::Plus)
+                    .icon_only()
+                    .ghost()
+                    .aria_label("New tab")
+                    .tooltip("New tab (Ctrl+T)")
+                    .clicked()
+                {
+                    self.bridge.create_tab("about:newtab");
+                }
+
+                ui.spacer();
+
+                if mcp_enabled {
+                    let toggle_label = if mcp_paused { "Resume MCP" } else { "Pause MCP" };
+                    let btn = if mcp_paused {
+                        ui.button(toggle_label).danger()
+                    } else {
+                        ui.button(toggle_label).outline()
+                    };
+                    if btn.clicked() {
+                        self.bridge.mcp_toggle_pause(!mcp_paused);
+                    }
+                }
+
+                let theme_icon = if self.dark_mode { IconName::Sun } else { IconName::Moon };
+                if ui
+                    .button("Theme")
+                    .icon(theme_icon)
+                    .icon_only()
+                    .ghost()
+                    .aria_label("Toggle theme")
+                    .tooltip("Toggle light/dark theme")
+                    .clicked()
+                {
+                    self.dark_mode = !self.dark_mode;
+                }
+            });
+
+            ui.separator();
+
+            // 2. Navigation bar + address input.
+            ui.row().w_fill().px(8).py(6).gap(6).bg_surface().children(|ui| {
+                if ui
+                    .button("Back")
+                    .icon(IconName::ArrowLeft)
+                    .icon_only()
+                    .ghost()
+                    .disabled(!can_go_back || active_id.is_none())
+                    .aria_label("Back")
+                    .tooltip("Back")
+                    .clicked()
+                    && let Some(id) = active_id
+                {
+                    self.bridge.navigate(id, NAV_BACK);
+                }
+
+                if ui
+                    .button("Forward")
+                    .icon(IconName::ArrowRight)
+                    .icon_only()
+                    .ghost()
+                    .disabled(!can_go_forward || active_id.is_none())
+                    .aria_label("Forward")
+                    .tooltip("Forward")
+                    .clicked()
+                    && let Some(id) = active_id
+                {
+                    self.bridge.navigate(id, NAV_FORWARD);
+                }
+
+                if ui
+                    .button("Reload")
+                    .icon(IconName::Refresh)
+                    .icon_only()
+                    .ghost()
+                    .disabled(active_id.is_none())
+                    .aria_label("Reload")
+                    .tooltip("Reload (Ctrl+R)")
+                    .clicked()
+                    && let Some(id) = active_id
+                {
+                    self.bridge.navigate(id, NAV_RELOAD);
+                }
+
+                if ui
+                    .button("Home")
+                    .icon(IconName::Home)
+                    .icon_only()
+                    .ghost()
+                    .disabled(active_id.is_none())
+                    .aria_label("Home")
+                    .tooltip("Home")
+                    .clicked()
+                    && let Some(id) = active_id
+                {
+                    self.bridge.load_url(id, "about:newtab");
+                }
+
+                let url_resp = ui
+                    .text_input(&mut self.url_draft)
+                    .w_fill()
+                    .placeholder("Search or enter URL")
+                    .aria_label("Address")
+                    .response();
+                if self.focus_url_next {
+                    ui.focus(&url_resp);
+                    self.focus_url_next = false;
+                }
+                if url_resp.submitted()
+                    && let Some(id) = active_id
+                {
+                    let submitted = self.url_draft.trim().to_owned();
+                    if !submitted.is_empty() {
+                        self.bridge.load_url(id, &submitted);
+                    }
+                }
+            });
+
+            // 3. Inline MCP Security Shield approval bar when requested by Hub/LibMCP.
+            if let Some(req) = &pending_approval {
+                ui.separator();
+                ui.row().w_fill().px(10).py(6).gap(8).bg_muted().children(|ui| {
+                    ui.text(format_args!(
+                        "MCP Approval [{}]: {} {}",
+                        req.action_kind, req.summary, req.details
+                    ))
+                    .text_sm();
+                    ui.spacer();
+                    if ui.button("Approve").primary().clicked() {
+                        self.bridge.mcp_approval_answer(req.view_id, req.answer_id, true);
+                    }
+                    if ui.button("Deny").danger().clicked() {
+                        self.bridge.mcp_approval_answer(req.view_id, req.answer_id, false);
+                    }
+                });
+            }
+
+            ui.separator();
+
+            // 4. WebContent CPU viewport.
+            let viewport = ui
+                .custom_area(VIEWPORT_TAG, Sizing::FILL, Sizing::FILL)
+                .opaque()
+                .ime()
+                .keys(VIEWPORT_KEYS)
+                .revision(active_rev)
+                .aria_label("Ladybird web viewport")
+                .response();
+
+            let rect = viewport.rect();
+            self.viewport_rect = rect;
+            let logical_w = rect.w.round().max(0.0) as u32;
+            let logical_h = rect.h.round().max(0.0) as u32;
+            let scale = ui.scale_factor();
+
+            if let Some(id) = active_id
+                && logical_w > 0
+                && logical_h > 0
+            {
+                let needs_resize = self
+                    .last_viewport_sizes
+                    .get(&id)
+                    .is_none_or(|&(w, h, s)| w != logical_w || h != logical_h || (s - scale).abs() > f32::EPSILON);
+                if needs_resize {
+                    self.last_viewport_sizes.insert(id, (logical_w, logical_h, scale));
+                    self.bridge.resize(id, logical_w, logical_h, scale);
+                }
+
+                let hovered = viewport.hovered();
+                if hovered {
+                    ui.set_cursor(active_cursor);
+                }
+                if let Some((px, py)) = ui.pointer() {
+                    let local_x = (px - rect.x).max(0.0);
+                    let local_y = (py - rect.y).max(0.0);
+                    let in_bounds = rect.contains(px, py);
+
+                    if hovered || in_bounds {
+                        self.bridge.mouse_move(id, local_x, local_y);
+                    }
+                    if in_bounds && ui.input().pressed {
+                        self.last_pointer_down = true;
+                        self.bridge.mouse_down(id, local_x, local_y, MOUSE_PRIMARY);
+                    }
+                    if in_bounds && ui.input().secondary {
+                        self.bridge.mouse_down(id, local_x, local_y, MOUSE_SECONDARY);
+                        self.bridge.mouse_up(id, local_x, local_y, MOUSE_SECONDARY);
+                    }
+                    if ui.input().released && self.last_pointer_down {
+                        self.last_pointer_down = false;
+                        self.bridge.mouse_up(id, local_x, local_y, MOUSE_PRIMARY);
+                    }
+
+                    let (dx, dy) = (ui.input().scroll_x, ui.input().scroll);
+                    if hovered && (dx.abs() > f32::EPSILON || dy.abs() > f32::EPSILON) {
+                        self.bridge.wheel(id, local_x, local_y, dx, dy);
+                    }
+                } else {
+                    self.last_pointer_down = false;
+                }
+
+                for &(key, code) in KEY_CODE_MAP {
+                    if ui.key_pressed_on(&viewport, key) {
+                        self.bridge.key_event(id, code as u32, true);
+                        self.bridge.key_event(id, code as u32, false);
+                    }
+                }
+                if let Some(ime) = ui.ime_on(&viewport) {
+                    let committed = ime.text();
+                    if !committed.is_empty() {
+                        self.bridge.commit_text(id, committed);
+                    }
+                }
+            }
+
+            // 5. Status bar.
+            ui.separator();
+            let left_status = if !hovered_url.is_empty() {
+                format!("Link: {hovered_url}")
+            } else if is_loading {
+                String::from("Loading...")
+            } else {
+                String::from("Ladybird + BareUI")
+            };
+            let frame_info = self.cached_frame.as_ref().map_or_else(
+                || String::from("no frame"),
+                |f| format!("{}x{} stride={}B", f.width, f.height, f.stride_bytes),
+            );
+            let mcp_info = if mcp_enabled {
+                if mcp_paused {
+                    format!("MCP:{mcp_port} PAUSED")
+                } else {
+                    format!("MCP:{mcp_port}")
+                }
+            } else {
+                String::from("MCP:off")
+            };
+            ui.row().w_fill().px(10).py(4).gap(12).bg_muted().children(|ui| {
+                ui.text(left_status).text_sm();
+                ui.spacer();
+                ui.text(format_args!("{frame_info} | {mcp_info} | tabs: {}", tabs.len()))
+                    .text_sm()
+                    .muted();
+            });
+        });
+    }
+
+    fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
+        if tag != VIEWPORT_TAG {
+            return;
+        }
+        if let Some(cpu_frame) = &self.cached_frame {
+            frame.pixels_strided(
+                (rect.x, rect.y),
+                (cpu_frame.width, cpu_frame.height),
+                cpu_frame.stride_bytes,
+                &cpu_frame.pixels,
+                PixelFormat::Bgrx,
+                rect,
+            );
+        } else {
+            frame.rect(rect, Color::hex(0x0f172a));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use bareui::accesskit::{Action, ActionRequest, Role, TreeId};
+    use bareui::{Context, Offscreen, Theme};
+
+    use super::{HostBridge, LadybirdBareUIApp, UiStateHandle};
+
+    #[derive(Default)]
+    struct RecordingBridge {
+        events: Mutex<Vec<String>>,
+    }
+
+    impl RecordingBridge {
+        fn record(&self, entry: impl Into<String>) {
+            self.events.lock().unwrap().push(entry.into());
+        }
+
+        fn events(&self) -> Vec<String> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    impl HostBridge for RecordingBridge {
+        fn create_tab(&self, url: &str) {
+            self.record(format!("create_tab:{url}"));
+        }
+        fn close_tab(&self, view_id: u64) {
+            self.record(format!("close_tab:{view_id}"));
+        }
+        fn select_tab(&self, view_id: u64) {
+            self.record(format!("select_tab:{view_id}"));
+        }
+        fn load_url(&self, view_id: u64, url: &str) {
+            self.record(format!("load_url:{view_id}:{url}"));
+        }
+        fn navigate(&self, view_id: u64, action: u8) {
+            self.record(format!("navigate:{view_id}:{action}"));
+        }
+        fn resize(&self, view_id: u64, width: u32, height: u32, _scale: f32) {
+            self.record(format!("resize:{view_id}:{width}x{height}"));
+        }
+        fn mouse_move(&self, _view_id: u64, _x: f32, _y: f32) {}
+        fn mouse_down(&self, _view_id: u64, _x: f32, _y: f32, _button: u8) {}
+        fn mouse_up(&self, _view_id: u64, _x: f32, _y: f32, _button: u8) {}
+        fn wheel(&self, _view_id: u64, _x: f32, _y: f32, _dx: f32, _dy: f32) {}
+        fn key_event(&self, _view_id: u64, _key_code: u32, _is_down: bool) {}
+        fn commit_text(&self, _view_id: u64, _text: &str) {}
+        fn mcp_toggle_pause(&self, paused: bool) {
+            self.record(format!("mcp_pause:{paused}"));
+        }
+        fn mcp_approval_answer(&self, view_id: u64, answer_id: u64, allow: bool) {
+            self.record(format!("mcp_approval:{view_id}:{answer_id}:{allow}"));
+        }
+        fn quit(&self) {
+            self.record("quit");
+        }
+    }
+
+    fn click_button(ctx: &mut Context, target: &mut Offscreen, app: &mut LadybirdBareUIApp, label: &str) {
+        let tree = ctx.accessibility();
+        let node = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some(label))
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("missing button `{label}`"));
+        ctx.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: node,
+            data: None,
+        });
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(target, app);
+    }
+
+    #[test]
+    fn offscreen_blits_pushed_bgrx_frame_and_emits_resize_and_tab_callbacks() {
+        let handle = UiStateHandle::new();
+        let bridge = Arc::new(RecordingBridge::default());
+        handle.push_tab_created(1, String::from("Example"), String::from("https://example.com"), true);
+
+        let w = 120_u32;
+        let h = 80_u32;
+        let stride = (w * 4 + 16) as usize;
+        let mut pixels = vec![0_u8; stride * h as usize];
+        // Solid teal-green pixel in BGRx (B=0x33, G=0xaa, R=0x11, X=0xff).
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let off = y * stride + x * 4;
+                pixels[off] = 0x33;
+                pixels[off + 1] = 0xaa;
+                pixels[off + 2] = 0x11;
+                pixels[off + 3] = 0xff;
+            }
+        }
+        handle.push_tab_frame(1, w, h, stride, pixels);
+
+        let mut target = Offscreen::new(800.0, 560.0, 1.0).expect("offscreen surface");
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = LadybirdBareUIApp::new(
+            Arc::clone(&handle.state),
+            Arc::clone(&handle.waker),
+            Arc::clone(&bridge) as Arc<dyn HostBridge>,
+        );
+        let mut clock = Instant::now();
+        for _ in 0..2 {
+            ctx.input.time = Some(clock);
+            let _ = ctx.frame(&mut target, &mut app);
+            clock += Duration::from_millis(16);
+        }
+
+        let vp = app.viewport_rect();
+        assert!(vp.w > 200.0 && vp.h > 200.0, "expected laid out viewport: {vp:?}");
+
+        let snap = target.snapshot();
+        let sample_x = (vp.x + 20.0).round() as usize;
+        let sample_y = (vp.y + 20.0).round() as usize;
+        let sampled = snap.pixels[sample_y * snap.width as usize + sample_x];
+        assert_eq!(sampled & 0x00ff_ffff, 0x0011_aa33);
+
+        click_button(&mut ctx, &mut target, &mut app, "New tab");
+        let events = bridge.events();
+        assert!(events.iter().any(|e| e.starts_with("resize:1:")));
+        assert!(events.iter().any(|e| e == "create_tab:about:newtab"));
+    }
+
+    #[test]
+    fn mcp_approval_banner_dispatches_approve_and_deny_callbacks() {
+        let handle = UiStateHandle::new();
+        let bridge = Arc::new(RecordingBridge::default());
+        handle.push_tab_created(7, String::from("Vault Test"), String::from("https://app.local"), true);
+        handle.push_mcp_status(true, 7331, false);
+        handle.push_mcp_approval(
+            7,
+            42,
+            String::from("credential_fill"),
+            String::from("Fill login password"),
+            String::from("origin=app.local"),
+        );
+
+        let mut target = Offscreen::new(900.0, 600.0, 1.0).expect("offscreen surface");
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = LadybirdBareUIApp::new(
+            Arc::clone(&handle.state),
+            Arc::clone(&handle.waker),
+            Arc::clone(&bridge) as Arc<dyn HostBridge>,
+        );
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        click_button(&mut ctx, &mut target, &mut app, "Approve");
+        handle.cancel_mcp_approval(7, 42);
+        handle.push_mcp_approval(
+            7,
+            43,
+            String::from("egress"),
+            String::from("Navigate cross-origin"),
+            String::from("to=other.local"),
+        );
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        click_button(&mut ctx, &mut target, &mut app, "Deny");
+        let events = bridge.events();
+        assert!(events.iter().any(|e| e == "mcp_approval:7:42:true"));
+        assert!(events.iter().any(|e| e == "mcp_approval:7:43:false"));
+    }
+}
