@@ -8,4 +8,4 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-bareui = { path = "../../../../cpui-fixed/crates/bareui" }
+bareui = { git = "https://github.com/MauricioPerera/bareui.git", rev = "11c90b32010a91d6f1a8db5d949d50a2735e32fb" }

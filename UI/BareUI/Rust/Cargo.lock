@@ -372,6 +372,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "bareui"
 version = "0.1.1"
+source = "git+https://github.com/MauricioPerera/bareui.git?rev=11c90b32010a91d6f1a8db5d949d50a2735e32fb#11c90b32010a91d6f1a8db5d949d50a2735e32fb"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -396,10 +397,12 @@ dependencies = [
 [[package]]
 name = "bareui-icons"
 version = "0.1.1"
+source = "git+https://github.com/MauricioPerera/bareui.git?rev=11c90b32010a91d6f1a8db5d949d50a2735e32fb#11c90b32010a91d6f1a8db5d949d50a2735e32fb"
 
 [[package]]
 name = "bareui-render"
 version = "0.1.1"
+source = "git+https://github.com/MauricioPerera/bareui.git?rev=11c90b32010a91d6f1a8db5d949d50a2735e32fb#11c90b32010a91d6f1a8db5d949d50a2735e32fb"
 dependencies = [
  "fontconfig",
  "harfrust",
