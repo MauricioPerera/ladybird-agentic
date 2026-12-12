@@ -122,6 +122,14 @@ class TabSession(socketserver.BaseRequestHandler):
         # Only completed delivery of these pixels grants the corresponding
         # input scope. A failed/partial write leaves the connection inert.
         self.frame_scope = frame_scope
+        if frame_scope is not None:
+            self.keyboard_scope = frame_scope
+
+    def keyboard_frame_scope(self):
+        if self.frame_scope is not None:
+            return self.frame_scope
+        continuation = getattr(self.framebuffer.surface, "keyboard_continuation_scope", None)
+        return continuation(getattr(self, "keyboard_scope", None)) if continuation else None
 
     def pointer(self, mask, x, y):
         was_down = bool(self.buttons & 1)
@@ -176,7 +184,7 @@ class TabSession(socketserver.BaseRequestHandler):
                 elif down:
                     scoped_key = getattr(self.framebuffer.surface, "key_with_frame", None)
                     if scoped_key:
-                        scoped_key(keysym, self.modifiers, self.frame_scope)
+                        scoped_key(keysym, self.modifiers, self.keyboard_frame_scope())
                     else:
                         self.framebuffer.surface.key(keysym, self.modifiers)
                     getattr(self.framebuffer, "on_state_changed", lambda: None)()
@@ -189,7 +197,7 @@ class TabSession(socketserver.BaseRequestHandler):
                 text = self.receive(size).decode("latin-1")
                 scoped_paste = getattr(self.framebuffer.surface, "paste_with_frame", None)
                 if scoped_paste:
-                    scoped_paste(text, self.frame_scope)
+                    scoped_paste(text, self.keyboard_frame_scope())
                 else:
                     self.framebuffer.surface.paste(text)
                 getattr(self.framebuffer, "on_state_changed", lambda: None)()
@@ -208,6 +216,7 @@ class TabSession(socketserver.BaseRequestHandler):
                 self.last_frame = 0.0
                 self.tight_png = False
                 self.frame_scope = None
+                self.keyboard_scope = None
                 self.modifiers = set()
                 self.loop()
             finally:

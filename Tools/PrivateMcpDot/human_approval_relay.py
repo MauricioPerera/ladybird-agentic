@@ -9,6 +9,7 @@ import hashlib
 import http.client
 import io
 import json
+import logging
 import re
 import secrets
 import socket
@@ -330,6 +331,22 @@ class ApprovalSurface:
             return False
         return self.relay.input(frame_scope, input_type="key", keysym=keysym, shift=bool(modifiers))
 
+    def keyboard_continuation_scope(self, scope):
+        with self.relay.lock:
+            if (
+                scope is not None
+                and scope == self.relay.continuation_scope
+                and self.relay.expected
+                and self.relay.expected.get("kind") == "vault_entry"
+                and not self.relay.closed.is_set()
+                and self.relay.expires is not None
+                and self.relay.clock_ms() < self.relay.expires
+                and self.relay._human()
+                and (self.relay.input_reserved or self.relay.attempted or self.relay.input_continues)
+            ):
+                return scope
+        return None
+
     def paste_with_frame(self, text, frame_scope):
         if not isinstance(text, str) or not text or len(text.encode()) > 4096:
             return False
@@ -509,7 +526,9 @@ class ApprovalRelay:
         self.pending_inputs = []
         self.continuation_scope = None
         self.input_continues = False
+        self.input_reserved = False
         self.terminal_reason = None
+        self.terminal_detail = None
         self.input_ack = None
         self.native_decision = None
         self.tool_result = None
@@ -677,6 +696,7 @@ class ApprovalRelay:
 
     def on_event(self, event):
         terminal = None
+        detail = None
         with self.changed:
             if self.closed.is_set():
                 return
@@ -694,6 +714,8 @@ class ApprovalRelay:
                 elif self.binding is not None and event["expires_at_ms"] != self.expires:
                     terminal = "invalid-frame"
                 elif state in TERMINAL:
+                    if state == "invalid-frame":
+                        detail = "native-frame-rejected"
                     if state.startswith("decision-"):
                         if not self.binding or event.get("binding") != self.binding:
                             terminal = "invalid-frame"
@@ -709,6 +731,7 @@ class ApprovalRelay:
                         or event["expires_at_ms"] != binding["expires_at_ms"]
                     ):
                         terminal = "invalid-frame"
+                        detail = "binding-validation-failed"
                     elif self.binding and binding != self.binding:
                         terminal = "invalid-frame"
                     elif state == "paired":
@@ -746,17 +769,34 @@ class ApprovalRelay:
                 else:
                     terminal = "channel-closed"
         if terminal:
-            self._finish(terminal)
+            self._finish(terminal, detail=detail)
 
     def _frames(self):
         while True:
             with self.changed:
-                self.changed.wait_for(lambda: (self.request_frame and not self.attempted) or self.closed.is_set())
+                self.changed.wait_for(
+                    lambda: (
+                        self.closed.is_set()
+                        or (
+                            not self.attempted
+                            and not self.input_reserved
+                            and (self.request_frame or self._pending_input_ready())
+                        )
+                    )
+                )
                 if self.closed.is_set():
                     return
+                if not self.request_frame:
+                    queued_input = self._reserve_pending_input()
+                else:
+                    queued_input = None
                 self.request_frame = False
                 revision = self.revision
                 credentials = self._credentials()
+            if queued_input is not None:
+                scope, point, fields = queued_input
+                self._dispatch_input(scope, point, fields)
+                continue
             try:
                 queued_input = None
                 response = self.transport.frame(credentials)
@@ -800,21 +840,27 @@ class ApprovalRelay:
                         self.surface.metadata = metadata
                         self.surface.scope = secrets.token_urlsafe(24)
                         self.frame_published.set()
-                        if self.input_continues and self.pending_inputs:
-                            queued_input = (
-                                self.surface.scope,
-                                self.surface.metadata["rect"][:2],
-                                self.pending_inputs.pop(0),
-                            )
+                        if self._pending_input_ready():
+                            queued_input = self._reserve_pending_input()
                 if queued_input is not None:
                     scope, point, fields = queued_input
                     # These are distinct, ordered keystroke intents from the
                     # same delivered Vault canvas, not retries of a native
                     # action. Each receives a fresh native capability and human
                     # session check. Uncertain input closes and drops the rest.
-                    self.click(tuple(point), (800, 600), scope, _input=fields, _queued=True)
-            except (OSError, ValueError, ProtocolError):
-                self._finish("invalid-frame")
+                    self._dispatch_input(scope, point, fields)
+            except ProtocolError as error:
+                detail = {
+                    "Native frame rejected": "frame-http-rejected",
+                    "Native frame serial required": "frame-serial-invalid",
+                    "Bad dialog bounds": "frame-bounds-invalid",
+                    "Invalid frame": "frame-metadata-invalid",
+                    "Invalid native canvas": "frame-canvas-invalid",
+                    "Missing or duplicate native frame header": "frame-headers-invalid",
+                }.get(str(error), "frame-protocol-invalid")
+                self._finish("invalid-frame", detail=detail)
+            except (OSError, ValueError):
+                self._finish("invalid-frame", detail="frame-data-invalid")
             finally:
                 self.frame_processed.set()
 
@@ -829,6 +875,7 @@ class ApprovalRelay:
                 or count != 1
                 or size != (800, 600)
                 or (_input is not None and (not self.expected or self.expected.get("kind") != "vault_entry"))
+                or (not _queued and (self.input_reserved or self.pending_inputs))
             ):
                 return False
             metadata = surface.metadata
@@ -911,6 +958,8 @@ class ApprovalRelay:
             return False
 
     def input(self, scope, **fields):
+        overflow = False
+        point = None
         with self.lock:
             if (
                 not self.expected
@@ -921,28 +970,87 @@ class ApprovalRelay:
                 or self.clock_ms() >= self.expires
             ):
                 return False
-            if (
-                scope is not None
-                and scope == self.continuation_scope
-                and (self.attempted or self.surface.scope != scope)
-            ):
-                if not (self.attempted or self.input_continues) or len(self.pending_inputs) >= 64:
-                    return False
-                self.pending_inputs.append(copy.deepcopy(fields))
-                return True
-            if self.surface.metadata is None:
+            if scope is None or scope not in (self.surface.scope, self.continuation_scope):
                 return False
-            point = tuple(self.surface.metadata["rect"][:2])
-        return self.click(point, (800, 600), scope, _input=fields)
+            if self.input_reserved or self.attempted or self.pending_inputs or self.surface.scope != scope:
+                if not (self.input_reserved or self.attempted or self.input_continues):
+                    return False
+                if len(self.pending_inputs) >= 64:
+                    overflow = True
+                else:
+                    self.continuation_scope = scope
+                    self.pending_inputs.append(copy.deepcopy(fields))
+                    self.changed.notify_all()
+                    return True
+            else:
+                if self.surface.metadata is None:
+                    return False
+                self.input_reserved = True
+                self.continuation_scope = scope
+                point = tuple(self.surface.metadata["rect"][:2])
+        if overflow:
+            self._finish("input-rejected")
+            return False
+        if point is None:
+            return False
+        return self._dispatch_input(scope, point, fields)
+
+    def _pending_input_ready(self):
+        return bool(
+            self.input_continues
+            and self.pending_inputs
+            and not self.input_reserved
+            and self.surface.png
+            and self.surface.scope
+            and self.surface.metadata
+        )
+
+    def _reserve_pending_input(self):
+        # Called under the cache lock, before another reader can admit a newer
+        # key from this newly delivered frame. There is exactly one dispatcher.
+        metadata, scope = self.surface.metadata, self.surface.scope
+        if metadata is None or scope is None:
+            raise ProtocolError("Current input frame required")
+        self.input_reserved = True
+        return (scope, tuple(metadata["rect"][:2]), self.pending_inputs.pop(0))
+
+    def _dispatch_input(self, scope, point, fields):
+        accepted = False
+        queued = False
+        terminal = None
+        try:
+            accepted = self.click(tuple(point), (800, 600), scope, _input=fields, _queued=True)
+        finally:
+            with self.changed:
+                if not accepted and not self.closed.is_set():
+                    # No native POST was made: click only returns False without
+                    # closing when a paint crossed its pre-dispatch checks.
+                    # Preserve that admitted intent at the HEAD, then wait for
+                    # an actual fresh frame. Never retry an uncertain POST.
+                    if not self._usable():
+                        terminal = "expired"
+                    elif not self._human():
+                        terminal = "revoked"
+                    elif len(self.pending_inputs) >= 64:
+                        terminal = "input-rejected"
+                    else:
+                        self.pending_inputs.insert(0, copy.deepcopy(fields))
+                        self.input_continues = queued = True
+                self.input_reserved = False
+                self.changed.notify_all()
+            if terminal:
+                self._finish(terminal)
+        return accepted or (queued and not self.closed.is_set())
 
     def record_tool_result(self, result):
         self.tool_result = copy.deepcopy(result)
 
-    def _finish(self, reason, close_stream=True):
+    def _finish(self, reason, close_stream=True, *, detail=None):
         with self.changed:
             if self.closed.is_set():
                 return
             self.terminal_reason = reason
+            self.terminal_detail = detail
             self.surface.invalidate()
             self.request_frame = False
             self.pending_inputs.clear()
@@ -950,6 +1058,10 @@ class ApprovalRelay:
             self.closed.set()
             self.changed.notify_all()
             review = self._review
+        if reason == "invalid-frame":
+            # Categories only: never log bindings, headers, URLs, fields or
+            # native exception text. Diagnose the native/transport boundary.
+            logging.getLogger(__name__).warning("Native review frame rejected: %s", detail or "event-validation-failed")
         if close_stream:
             self.transport.close_events()
         if review:

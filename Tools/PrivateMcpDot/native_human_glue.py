@@ -125,6 +125,11 @@ class DeferredApprovalSurface:
             relay = self.relay
         return bool(relay and relay.surface.paste_with_frame(text, frame_scope))
 
+    def keyboard_continuation_scope(self, scope):
+        with self.lock:
+            relay = self.relay
+        return relay.surface.keyboard_continuation_scope(scope) if relay else None
+
     def wheel_with_frame(self, point, size, delta, frame_scope):
         with self.lock:
             relay = self.relay

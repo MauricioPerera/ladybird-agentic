@@ -94,6 +94,14 @@ del mismo canvas; cada una requiere una nueva capacidad nativa y sesión válida
 en orden y una sola vez. Una respuesta incierta descarta toda la cola. No se
 reintenta una acción del sitio ni se cambia de widget, lease o documento.
 
+Una tecla de un frame recién entregado tampoco puede adelantarse a las ya
+aceptadas. Durante la validación humana y el envío nativo se reserva un único
+despachador. Si cruza un repintado antes del envío, se conserva la intención a
+la cabeza hasta la siguiente imagen vigente; un POST incierto nunca se repite.
+Un frame neutral transitorio no habilita clics, pero conserva únicamente la
+continuación de teclado Vault ya vinculada. Revocar o vencer la lease elimina
+esa continuación. El desborde cierra la vista en lugar de truncar lo escrito.
+
 La entrada Vault dispone de un máximo de cinco minutos, acotado también por
 la sesión humana y la preparación; no renueva una lease vencida. Este plazo
 es específico de la edición de credenciales, no de los diálogos de aprobación.
