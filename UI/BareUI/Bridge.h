@@ -89,6 +89,11 @@ public:
     void ui_select_dropdown_answer(u64 view_id, bool accepted, u32 selected_item_id);
     void ui_context_menu_action(u64 view_id, u8 action);
     void ui_toggle_mute(u64 view_id);
+    void ui_create_tab_in_container(ByteString url, ByteString container_id);
+    void ui_create_container(ByteString name, ByteString color);
+    void ui_delete_container(ByteString id);
+    void ui_toggle_devtools();
+    void ui_confirm_answer(u64 view_id, u64 answer_id, bool allow);
     void ui_request_quit();
 
 private:
@@ -116,7 +121,8 @@ private:
     void push_download_state(Hub::DownloadState const&);
     Hub::NewViewRequest default_view_request() const;
     void set_active_view_internal(u64 view_id);
-    u64 open_tab_internal(URL::URL const&, Web::HTML::ActivateTab, Optional<u64> existing_view_id = {});
+    u64 open_tab_internal(URL::URL const&, Web::HTML::ActivateTab, Optional<u64> existing_view_id = {}, String container_id = {});
+    void push_containers_list(Vector<Hub::TabContainerInfo> const&);
 
     BareUIAppHandle* m_ui { nullptr };
     Core::EventLoop* m_hub_event_loop { nullptr };
@@ -204,8 +210,8 @@ private:
     virtual void app_update_tabs_display() override { }
     virtual void app_did_clear_history_since(UnixDateTime) override { }
     virtual void app_quit_for_signal() override;
-    virtual void app_did_enable_devtools(u16) override { }
-    virtual void app_did_disable_devtools() override { }
+    virtual void app_did_enable_devtools(u16 port) override;
+    virtual void app_did_disable_devtools() override;
     virtual void app_did_enable_mcp(u16 port, String token) override;
     virtual void app_did_disable_mcp() override;
     virtual void app_mcp_paused_changed(bool paused) override;
@@ -221,7 +227,7 @@ private:
     virtual void app_read_clipboard_item(u64 request_id) override;
     virtual void app_ask_user_for_download_path(u64 request_id, ByteString) override;
     virtual void settings_changed(ByteString, u64) override { }
-    virtual void containers_changed(Vector<Hub::TabContainerInfo>) override { }
+    virtual void containers_changed(Vector<Hub::TabContainerInfo> containers) override;
     virtual void web_ui_opened(u64, String, WebView::IsPrivate) override { }
     virtual void web_ui_message(u64, String, JsonValue) override { }
     virtual void web_ui_closed(u64) override { }
@@ -276,7 +282,7 @@ private:
     virtual void view_input_method_state_change(u64) override { }
     virtual void view_enter_tooltip_area(u64 view_id, ByteString tooltip) override;
     virtual void view_leave_tooltip_area(u64 view_id) override;
-    virtual void view_content_blocking_change(u64, WebView::ContentBlockingSnapshot) override { }
+    virtual void view_content_blocking_change(u64 view_id, WebView::ContentBlockingSnapshot snapshot) override;
     virtual void view_request_alert(u64, Utf16String) override;
     virtual void view_request_confirm(u64, Utf16String) override;
     virtual void view_request_prompt(u64, Utf16String, Utf16String) override;

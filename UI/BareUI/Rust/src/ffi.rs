@@ -6,7 +6,16 @@ use std::sync::Arc;
 
 use bareui::Options;
 
-use crate::app::{HostBridge, LadybirdBareUIApp, SelectOptionItem, UiStateHandle};
+use crate::app::{ContainerInfo, HostBridge, LadybirdBareUIApp, SelectOptionItem, UiStateHandle};
+
+/// Tab container metadata descriptor mirrored by `BareUIContainerInfo` in `bareui_ladybird_ui.h`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct BareUIContainerInfo {
+    pub id: *const c_char,
+    pub name: *const c_char,
+    pub color: *const c_char,
+}
 
 /// Select dropdown option descriptor mirrored by `BareUISelectOption` in `bareui_ladybird_ui.h`.
 #[repr(C)]
@@ -50,6 +59,11 @@ pub struct BareUICallbacks {
     pub on_select_dropdown_answer: Option<unsafe extern "C" fn(*mut c_void, u64, bool, u32)>,
     pub on_context_menu_action: Option<unsafe extern "C" fn(*mut c_void, u64, u8)>,
     pub on_toggle_mute: Option<unsafe extern "C" fn(*mut c_void, u64)>,
+    pub on_create_tab_in_container: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char)>,
+    pub on_create_container: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char)>,
+    pub on_delete_container: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub on_toggle_devtools: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub on_confirm_answer: Option<unsafe extern "C" fn(*mut c_void, u64, u64, bool)>,
     pub on_quit: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
@@ -248,6 +262,46 @@ impl HostBridge for FfiBridge {
         if let Some(f) = self.cb.on_toggle_mute {
             // SAFETY: Valid host callback and `user_data` per constructor contract.
             unsafe { f(self.cb.user_data, view_id) };
+        }
+    }
+
+    fn create_tab_in_container(&self, url: &str, container_id: &str) {
+        if let Some(f) = self.cb.on_create_tab_in_container {
+            let c_url = to_cstring_lossy(url);
+            let c_id = to_cstring_lossy(container_id);
+            // SAFETY: Valid host callback and `user_data`; CStrings live for the call duration.
+            unsafe { f(self.cb.user_data, c_url.as_ptr(), c_id.as_ptr()) };
+        }
+    }
+
+    fn create_container(&self, name: &str, color: &str) {
+        if let Some(f) = self.cb.on_create_container {
+            let c_name = to_cstring_lossy(name);
+            let c_color = to_cstring_lossy(color);
+            // SAFETY: Valid host callback and `user_data`; CStrings live for the call duration.
+            unsafe { f(self.cb.user_data, c_name.as_ptr(), c_color.as_ptr()) };
+        }
+    }
+
+    fn delete_container(&self, id: &str) {
+        if let Some(f) = self.cb.on_delete_container {
+            let c_id = to_cstring_lossy(id);
+            // SAFETY: Valid host callback and `user_data`; `c_id` lives for the call duration.
+            unsafe { f(self.cb.user_data, c_id.as_ptr()) };
+        }
+    }
+
+    fn toggle_devtools(&self) {
+        if let Some(f) = self.cb.on_toggle_devtools {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data) };
+        }
+    }
+
+    fn confirm_answer(&self, view_id: u64, answer_id: u64, allow: bool) {
+        if let Some(f) = self.cb.on_confirm_answer {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, answer_id, allow) };
         }
     }
 
@@ -839,4 +893,107 @@ pub unsafe extern "C" fn bareui_ladybird_push_tab_tooltip(
     // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
     let h = unsafe { &*handle };
     h.ui.push_tab_tooltip(view_id, cstr_to_string(tooltip));
+}
+
+/// Replaces the list of available tab containers in `BareUI` and wakes the event loop.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; when `count > 0`, `containers`
+/// must point to `count` contiguous initialized [`BareUIContainerInfo`] entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_containers(
+    handle: *const BareUIAppHandle,
+    containers: *const BareUIContainerInfo,
+    count: usize,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    let items = if count > 0 && !containers.is_null() {
+        (0..count)
+            .map(|i| {
+                // SAFETY: Caller guarantees `containers` points to `count` contiguous `BareUIContainerInfo` items.
+                let item = unsafe { &*containers.add(i) };
+                ContainerInfo {
+                    id: cstr_to_string(item.id),
+                    name: cstr_to_string(item.name),
+                    color: cstr_to_string(item.color),
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    h.ui.push_containers(items);
+}
+
+/// Updates embedded DevTools server state (`enabled`, `port`) in `BareUI` and wakes it.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_devtools_status(
+    handle: *const BareUIAppHandle,
+    enabled: bool,
+    port: u16,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_devtools_status(enabled, port);
+}
+
+/// Enqueues an inline confirmation prompt (BeforeUnload / External URL) in `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; string pointers must be null or
+/// valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_confirm_prompt(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    answer_id: u64,
+    message: *const c_char,
+    confirm_label: *const c_char,
+    cancel_label: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_confirm_prompt(
+        view_id,
+        answer_id,
+        cstr_to_string(message),
+        cstr_to_string(confirm_label),
+        cstr_to_string(cancel_label),
+    );
+}
+
+/// Updates content-blocking status and blocked resource count for `view_id` and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_blocking(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    enabled: bool,
+    blocked_count: u32,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_tab_blocking(view_id, enabled, blocked_count);
 }

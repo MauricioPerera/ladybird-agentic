@@ -198,6 +198,11 @@ pub trait HostBridge: Send + Sync {
     fn select_dropdown_answer(&self, view_id: u64, accepted: bool, selected_item_id: u32);
     fn context_menu_action(&self, view_id: u64, action: u8);
     fn toggle_mute(&self, view_id: u64);
+    fn create_tab_in_container(&self, url: &str, container_id: &str);
+    fn create_container(&self, name: &str, color: &str);
+    fn delete_container(&self, id: &str);
+    fn toggle_devtools(&self);
+    fn confirm_answer(&self, view_id: u64, answer_id: u64, allow: bool);
     fn quit(&self);
 }
 
@@ -227,6 +232,8 @@ pub struct TabState {
     pub is_muted: bool,
     pub tooltip: String,
     pub find_result: Option<(u32, u32)>,
+    pub blocking_enabled: bool,
+    pub blocked_count: u32,
     pub revision: u64,
 }
 
@@ -247,6 +254,8 @@ struct TabSnapshot {
     is_muted: bool,
     tooltip: String,
     find_result: Option<(u32, u32)>,
+    blocking_enabled: bool,
+    blocked_count: u32,
     revision: u64,
 }
 
@@ -320,6 +329,22 @@ pub struct PendingContextMenu {
     pub can_view_source: bool,
 }
 
+#[derive(Clone)]
+pub struct ContainerInfo {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Clone)]
+pub struct ConfirmPrompt {
+    pub view_id: u64,
+    pub answer_id: u64,
+    pub message: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
 #[derive(Default)]
 pub struct SharedState {
     pub tabs: Vec<TabState>,
@@ -335,6 +360,10 @@ pub struct SharedState {
     pub notices: Vec<String>,
     pub select_dropdown: Option<PendingSelectDropdown>,
     pub context_menu: Option<PendingContextMenu>,
+    pub containers: Vec<ContainerInfo>,
+    pub devtools_enabled: bool,
+    pub devtools_port: u16,
+    pub pending_confirms: Vec<ConfirmPrompt>,
     pub revision: u64,
 }
 
@@ -395,6 +424,8 @@ impl UiStateHandle {
                     is_muted: false,
                     tooltip: String::new(),
                     find_result: None,
+                    blocking_enabled: false,
+                    blocked_count: 0,
                     revision: 1,
                 });
             }
@@ -413,6 +444,7 @@ impl UiStateHandle {
             st.pending_approvals.retain(|a| a.view_id != view_id);
             st.pending_permissions.retain(|p| p.view_id != view_id);
             st.pending_js_dialogs.retain(|d| d.view_id != view_id);
+            st.pending_confirms.retain(|c| c.view_id != view_id);
             if st.select_dropdown.as_ref().is_some_and(|s| s.view_id == view_id) {
                 st.select_dropdown = None;
             }
@@ -749,6 +781,65 @@ impl UiStateHandle {
         }
         self.wake();
     }
+
+    pub fn push_containers(&self, containers: Vec<ContainerInfo>) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.containers = containers;
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    pub fn push_devtools_status(&self, enabled: bool, port: u16) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.devtools_enabled = enabled;
+            st.devtools_port = port;
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    pub fn push_confirm_prompt(
+        &self,
+        view_id: u64,
+        answer_id: u64,
+        message: String,
+        confirm_label: String,
+        cancel_label: String,
+    ) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if !st
+                .pending_confirms
+                .iter()
+                .any(|c| c.view_id == view_id && c.answer_id == answer_id)
+            {
+                st.pending_confirms.push(ConfirmPrompt {
+                    view_id,
+                    answer_id,
+                    message,
+                    confirm_label,
+                    cancel_label,
+                });
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn push_tab_blocking(&self, view_id: u64, enabled: bool, blocked_count: u32) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == view_id) {
+                tab.blocking_enabled = enabled;
+                tab.blocked_count = blocked_count;
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -756,6 +847,7 @@ enum SideDrawer {
     None,
     Mcp,
     Downloads,
+    Containers,
 }
 
 /// `BareUI` desktop shell rendering frames produced by Ladybird's `LibWeb`/`Hub` pipeline.
@@ -776,6 +868,7 @@ pub struct LadybirdBareUIApp {
     last_find_query: String,
     js_prompt_draft: String,
     last_js_dialog_sig: Option<(u64, u8, String)>,
+    new_container_name: String,
     side_drawer: SideDrawer,
     viewport_rect: Rect,
     last_viewport_sizes: HashMap<u64, (u32, u32, f32)>,
@@ -804,6 +897,7 @@ impl LadybirdBareUIApp {
             last_find_query: String::new(),
             js_prompt_draft: String::new(),
             last_js_dialog_sig: None,
+            new_container_name: String::new(),
             side_drawer: SideDrawer::None,
             viewport_rect: Rect::default(),
             last_viewport_sizes: HashMap::new(),
@@ -885,29 +979,36 @@ impl App for LadybirdBareUIApp {
             self.focus_find_next = true;
         }
 
-        let (
-            tabs,
-            active_id,
-            mcp_enabled,
-            mcp_port,
-            mcp_paused,
-            pending_approval,
-            pending_permission,
-            pending_js_dialog,
-            pending_notice,
-            pending_select,
-            pending_context_menu,
-            mcp_audit,
-            downloads,
-            active_frame,
-        ) = {
+        struct FrameSnapshot {
+            tabs: Vec<TabSnapshot>,
+            active_id: Option<u64>,
+            mcp_enabled: bool,
+            mcp_port: u16,
+            mcp_paused: bool,
+            devtools_enabled: bool,
+            devtools_port: u16,
+            pending_approval: Option<McpApproval>,
+            pending_permission: Option<PermissionPrompt>,
+            pending_js_dialog: Option<JsDialog>,
+            pending_confirm: Option<ConfirmPrompt>,
+            pending_notice: Option<String>,
+            pending_select: Option<PendingSelectDropdown>,
+            pending_context_menu: Option<PendingContextMenu>,
+            mcp_audit: Vec<McpAuditItem>,
+            downloads: Vec<DownloadItem>,
+            containers: Vec<ContainerInfo>,
+            active_frame: Option<CpuFrame>,
+        }
+
+        let snap = {
             let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let active_id = st.active_view_id.or_else(|| st.tabs.first().map(|t| t.view_id));
             let active_frame = active_id
                 .and_then(|id| st.tabs.iter().find(|t| t.view_id == id))
                 .and_then(|t| t.frame.clone());
-            (
-                st.tabs
+            FrameSnapshot {
+                tabs: st
+                    .tabs
                     .iter()
                     .map(|t| TabSnapshot {
                         view_id: t.view_id,
@@ -925,24 +1026,50 @@ impl App for LadybirdBareUIApp {
                         is_muted: t.is_muted,
                         tooltip: t.tooltip.clone(),
                         find_result: t.find_result,
+                        blocking_enabled: t.blocking_enabled,
+                        blocked_count: t.blocked_count,
                         revision: t.revision,
                     })
-                    .collect::<Vec<_>>(),
+                    .collect(),
                 active_id,
-                st.mcp_enabled,
-                st.mcp_port,
-                st.mcp_paused,
-                st.pending_approvals.first().cloned(),
-                st.pending_permissions.first().cloned(),
-                st.pending_js_dialogs.first().cloned(),
-                st.notices.first().cloned(),
-                st.select_dropdown.clone(),
-                st.context_menu.clone(),
-                st.mcp_audit.clone(),
-                st.downloads.clone(),
+                mcp_enabled: st.mcp_enabled,
+                mcp_port: st.mcp_port,
+                mcp_paused: st.mcp_paused,
+                devtools_enabled: st.devtools_enabled,
+                devtools_port: st.devtools_port,
+                pending_approval: st.pending_approvals.first().cloned(),
+                pending_permission: st.pending_permissions.first().cloned(),
+                pending_js_dialog: st.pending_js_dialogs.first().cloned(),
+                pending_confirm: st.pending_confirms.first().cloned(),
+                pending_notice: st.notices.first().cloned(),
+                pending_select: st.select_dropdown.clone(),
+                pending_context_menu: st.context_menu.clone(),
+                mcp_audit: st.mcp_audit.clone(),
+                downloads: st.downloads.clone(),
+                containers: st.containers.clone(),
                 active_frame,
-            )
+            }
         };
+        let FrameSnapshot {
+            tabs,
+            active_id,
+            mcp_enabled,
+            mcp_port,
+            mcp_paused,
+            devtools_enabled,
+            devtools_port,
+            pending_approval,
+            pending_permission,
+            pending_js_dialog,
+            pending_confirm,
+            pending_notice,
+            pending_select,
+            pending_context_menu,
+            mcp_audit,
+            downloads,
+            containers,
+            active_frame,
+        } = snap;
         self.cached_frame = active_frame;
 
         if let Some(dlg) = &pending_js_dialog {
@@ -969,6 +1096,7 @@ impl App for LadybirdBareUIApp {
         let active_container = active_tab.map_or("", |t| t.container_id.as_str());
         let active_tooltip = active_tab.map_or("", |t| t.tooltip.as_str());
         let active_find_result = active_tab.and_then(|t| t.find_result);
+        let active_blocked_count = active_tab.filter(|t| t.blocking_enabled).map_or(0, |t| t.blocked_count);
 
         let desired_title = if active_title.is_empty() {
             String::from("Ladybird (BareUI)")
@@ -1240,6 +1368,22 @@ impl App for LadybirdBareUIApp {
                         SideDrawer::Downloads
                     };
                 }
+
+                if ui
+                    .button("Containers")
+                    .icon(IconName::Layers)
+                    .icon_only()
+                    .ghost()
+                    .aria_label("Containers")
+                    .tooltip("Tab containers")
+                    .clicked()
+                {
+                    self.side_drawer = if self.side_drawer == SideDrawer::Containers {
+                        SideDrawer::None
+                    } else {
+                        SideDrawer::Containers
+                    };
+                }
             });
 
             if self.find_open {
@@ -1434,6 +1578,40 @@ impl App for LadybirdBareUIApp {
                             }
                         }
                         self.bridge.js_dialog_answer(dlg.view_id, dlg.kind, false, "");
+                    }
+                });
+            }
+
+            if let Some(cfm) = &pending_confirm {
+                ui.separator();
+                ui.row().w_fill().px(10).py(6).gap(8).bg_muted().children(|ui| {
+                    ui.text(&cfm.message).text_sm();
+                    ui.spacer();
+                    let ok_label = if cfm.confirm_label.is_empty() {
+                        "Allow"
+                    } else {
+                        cfm.confirm_label.as_str()
+                    };
+                    let cancel_label = if cfm.cancel_label.is_empty() {
+                        "Cancel"
+                    } else {
+                        cfm.cancel_label.as_str()
+                    };
+                    if ui.button(ok_label).primary().clicked() {
+                        {
+                            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            st.pending_confirms
+                                .retain(|c| !(c.view_id == cfm.view_id && c.answer_id == cfm.answer_id));
+                        }
+                        self.bridge.confirm_answer(cfm.view_id, cfm.answer_id, true);
+                    }
+                    if ui.button(cancel_label).outline().clicked() {
+                        {
+                            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            st.pending_confirms
+                                .retain(|c| !(c.view_id == cfm.view_id && c.answer_id == cfm.answer_id));
+                        }
+                        self.bridge.confirm_answer(cfm.view_id, cfm.answer_id, false);
                     }
                 });
             }
@@ -1714,6 +1892,25 @@ impl App for LadybirdBareUIApp {
                                 }
                             });
 
+                            ui.separator();
+                            ui.row().w_fill().gap(6).children(|ui| {
+                                let devtools_label = if devtools_enabled {
+                                    format!("DevTools: 127.0.0.1:{devtools_port}")
+                                } else {
+                                    String::from("DevTools: off")
+                                };
+                                ui.text(devtools_label).text_sm().muted();
+                                ui.spacer();
+                                let btn_label = if devtools_enabled {
+                                    "Stop DevTools"
+                                } else {
+                                    "Start DevTools"
+                                };
+                                if ui.button(btn_label).outline().clicked() {
+                                    self.bridge.toggle_devtools();
+                                }
+                            });
+
                             if let Some(id) = active_id {
                                 ui.separator();
                                 ui.text("Active Tab Policy").text_sm().font_bold();
@@ -1845,6 +2042,74 @@ impl App for LadybirdBareUIApp {
                                 }
                             });
                         });
+                } else if self.side_drawer == SideDrawer::Containers {
+                    ui.separator();
+                    ui.column()
+                        .w(300)
+                        .h_fill()
+                        .px(10)
+                        .py(8)
+                        .gap(6)
+                        .bg_surface()
+                        .children(|ui| {
+                            ui.row().w_fill().gap(6).children(|ui| {
+                                ui.text("Containers").font_bold();
+                                ui.spacer();
+                                if ui
+                                    .button("Close containers")
+                                    .icon(IconName::Close)
+                                    .icon_only()
+                                    .ghost()
+                                    .aria_label("Close containers")
+                                    .tooltip("Close containers")
+                                    .clicked()
+                                {
+                                    self.side_drawer = SideDrawer::None;
+                                }
+                            });
+
+                            ui.row().w_fill().gap(6).children(|ui| {
+                                let name_resp = ui
+                                    .text_input(&mut self.new_container_name)
+                                    .w_fill()
+                                    .placeholder("New container name")
+                                    .aria_label("New container name")
+                                    .response();
+                                let create_clicked = ui.button("Create").primary().clicked();
+                                if (create_clicked || name_resp.submitted())
+                                    && !self.new_container_name.trim().is_empty()
+                                {
+                                    let name = self.new_container_name.trim().to_owned();
+                                    self.new_container_name.clear();
+                                    self.bridge.create_container(&name, "blue");
+                                }
+                            });
+
+                            ui.separator();
+                            ui.scroll().w_fill().h_fill().children(|ui| {
+                                if containers.is_empty() {
+                                    ui.text("No containers available.").text_sm().muted();
+                                } else {
+                                    for c in &containers {
+                                        ui.column().w_fill().px(8).py(6).gap(4).bg_muted().children(|ui| {
+                                            ui.text(&c.name).text_sm().font_bold();
+                                            ui.text(&c.id).text_sm().muted();
+                                            ui.row().gap(6).children(|ui| {
+                                                if ui.button("New Tab").outline().clicked() {
+                                                    self.bridge.create_tab_in_container("about:newtab", &c.id);
+                                                }
+                                                if c.id != "default"
+                                                    && !c.id.is_empty()
+                                                    && ui.button("Delete").danger().clicked()
+                                                {
+                                                    self.bridge.delete_container(&c.id);
+                                                }
+                                            });
+                                        });
+                                    }
+                                }
+                            });
+                        });
                 }
             });
 
@@ -1885,6 +2150,11 @@ impl App for LadybirdBareUIApp {
             } else {
                 String::from("MCP:off")
             };
+            let blocking_info = if active_blocked_count > 0 {
+                format!("Blocked: {active_blocked_count} | ")
+            } else {
+                String::new()
+            };
             let zoom_info = if active_zoom == 100 {
                 String::new()
             } else {
@@ -1894,7 +2164,7 @@ impl App for LadybirdBareUIApp {
                 ui.text(left_status).text_sm();
                 ui.spacer();
                 ui.text(format_args!(
-                    "{dl_info}{zoom_info}{frame_info} | {mcp_info} | tabs: {}",
+                    "{blocking_info}{dl_info}{zoom_info}{frame_info} | {mcp_info} | tabs: {}",
                     tabs.len()
                 ))
                 .text_sm()
@@ -2010,6 +2280,21 @@ mod tests {
         }
         fn toggle_mute(&self, view_id: u64) {
             self.record(format!("mute:{view_id}"));
+        }
+        fn create_tab_in_container(&self, url: &str, container_id: &str) {
+            self.record(format!("create_tab_in_container:{url}:{container_id}"));
+        }
+        fn create_container(&self, name: &str, color: &str) {
+            self.record(format!("create_container:{name}:{color}"));
+        }
+        fn delete_container(&self, id: &str) {
+            self.record(format!("delete_container:{id}"));
+        }
+        fn toggle_devtools(&self) {
+            self.record("toggle_devtools");
+        }
+        fn confirm_answer(&self, view_id: u64, answer_id: u64, allow: bool) {
+            self.record(format!("confirm:{view_id}:{answer_id}:{allow}"));
         }
         fn quit(&self) {
             self.record("quit");
@@ -2374,5 +2659,60 @@ mod tests {
         assert!(events.iter().any(|e| e == "mute:21"));
         assert!(events.iter().any(|e| e == "ctx:21:5"));
         assert!(events.iter().any(|e| e == "select:21:true:42"));
+    }
+
+    #[test]
+    fn containers_devtools_confirm_prompt_and_blocking_work() {
+        use super::ContainerInfo;
+
+        let handle = UiStateHandle::new();
+        let bridge = Arc::new(RecordingBridge::default());
+        handle.push_tab_created(31, String::from("Work Tab"), String::from("https://work.local"), true);
+        handle.push_tab_blocking(31, true, 7);
+        handle.push_mcp_status(true, 9234, false);
+        handle.push_devtools_status(false, 0);
+        handle.push_confirm_prompt(
+            31,
+            55,
+            String::from("Leave page?"),
+            String::from("Leave"),
+            String::from("Stay"),
+        );
+        handle.push_containers(vec![ContainerInfo {
+            id: String::from("work"),
+            name: String::from("Work"),
+            color: String::from("blue"),
+        }]);
+
+        let mut target = Offscreen::new(1100.0, 680.0, 1.0).expect("offscreen surface");
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = LadybirdBareUIApp::new(
+            Arc::clone(&handle.state),
+            Arc::clone(&handle.waker),
+            Arc::clone(&bridge) as Arc<dyn HostBridge>,
+        );
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        assert!(
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value().is_some_and(|v| v.contains("Blocked: 7 |"))),
+            "expected blocked count in status bar"
+        );
+
+        click_button(&mut ctx, &mut target, &mut app, "Leave");
+        click_button(&mut ctx, &mut target, &mut app, "MCP:9234");
+        click_button(&mut ctx, &mut target, &mut app, "Start DevTools");
+        click_button(&mut ctx, &mut target, &mut app, "Containers");
+        click_button(&mut ctx, &mut target, &mut app, "New Tab");
+        click_button(&mut ctx, &mut target, &mut app, "Delete");
+
+        let events = bridge.events();
+        assert!(events.iter().any(|e| e == "confirm:31:55:true"));
+        assert!(events.iter().any(|e| e == "toggle_devtools"));
+        assert!(events.iter().any(|e| e == "create_tab_in_container:about:newtab:work"));
+        assert!(events.iter().any(|e| e == "delete_container:work"));
     }
 }

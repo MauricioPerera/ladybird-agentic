@@ -135,6 +135,12 @@ typedef struct BareUISelectOption {
     bool is_separator;
 } BareUISelectOption;
 
+typedef struct BareUIContainerInfo {
+    const char* id;
+    const char* name;
+    const char* color;
+} BareUIContainerInfo;
+
 typedef struct BareUICallbacks {
     void* user_data;
     void (*on_create_tab)(void* user_data, const char* url);
@@ -162,6 +168,11 @@ typedef struct BareUICallbacks {
     void (*on_select_dropdown_answer)(void* user_data, uint64_t view_id, bool accepted, uint32_t selected_item_id);
     void (*on_context_menu_action)(void* user_data, uint64_t view_id, uint8_t action);
     void (*on_toggle_mute)(void* user_data, uint64_t view_id);
+    void (*on_create_tab_in_container)(void* user_data, const char* url, const char* container_id);
+    void (*on_create_container)(void* user_data, const char* name, const char* color);
+    void (*on_delete_container)(void* user_data, const char* id);
+    void (*on_toggle_devtools)(void* user_data);
+    void (*on_confirm_answer)(void* user_data, uint64_t view_id, uint64_t answer_id, bool allow);
     void (*on_quit)(void* user_data);
 } BareUICallbacks;
 
@@ -191,6 +202,10 @@ void bareui_ladybird_push_select_dropdown(BareUIAppHandle* handle, uint64_t view
 void bareui_ladybird_push_context_menu(BareUIAppHandle* handle, uint64_t view_id, uint8_t kind, bool is_editable, bool has_selection, const char* link_url, const char* image_url, bool can_view_source);
 void bareui_ladybird_push_tab_audio(BareUIAppHandle* handle, uint64_t view_id, bool playing_audio, bool is_muted);
 void bareui_ladybird_push_tab_tooltip(BareUIAppHandle* handle, uint64_t view_id, const char* tooltip);
+void bareui_ladybird_push_containers(BareUIAppHandle* handle, const BareUIContainerInfo* containers, size_t count);
+void bareui_ladybird_push_devtools_status(BareUIAppHandle* handle, bool enabled, uint16_t port);
+void bareui_ladybird_push_confirm_prompt(BareUIAppHandle* handle, uint64_t view_id, uint64_t answer_id, const char* message, const char* confirm_label, const char* cancel_label);
+void bareui_ladybird_push_tab_blocking(BareUIAppHandle* handle, uint64_t view_id, bool enabled, uint32_t blocked_count);
 
 #ifdef __cplusplus
 }

@@ -18,6 +18,8 @@
 #include <LibWebCommon/HTML/SelectedFile.h>
 #include <LibWebCommon/HTML/VisibilityState.h>
 #include <LibWebCommon/Permissions/Permissions.h>
+#include <LibWebView/ContainerStore.h>
+#include <LibWebView/ContentBlocking.h>
 #include <LibWebView/ContextMenuRequest.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/TabIndicators.h>
@@ -219,18 +221,53 @@ void BareUIHubConnection::set_active_view_internal(u64 view_id)
     async_active_view_changed(view_id);
 }
 
-u64 BareUIHubConnection::open_tab_internal(URL::URL const& url, Web::HTML::ActivateTab activate_tab, Optional<u64> existing_view_id)
+template<typename ContainerList>
+static void push_containers_vec(BareUIAppHandle* ui, ContainerList const& list)
+{
+    struct OwnedContainer {
+        ByteString id;
+        ByteString name;
+        ByteString color;
+    };
+    Vector<OwnedContainer> owned;
+    owned.ensure_capacity(list.size());
+    for (auto const& c : list) {
+        owned.unchecked_append({
+            .id = c.id.to_byte_string(),
+            .name = c.name.to_byte_string(),
+            .color = c.color.to_byte_string(),
+        });
+    }
+    Vector<BareUIContainerInfo> ffi;
+    ffi.ensure_capacity(owned.size());
+    for (auto const& c : owned) {
+        ffi.unchecked_append({
+            .id = c.id.characters(),
+            .name = c.name.characters(),
+            .color = c.color.characters(),
+        });
+    }
+    bareui_ladybird_push_containers(ui, ffi.data(), ffi.size());
+}
+
+void BareUIHubConnection::push_containers_list(Vector<Hub::TabContainerInfo> const& containers)
+{
+    push_containers_vec(m_ui, containers);
+}
+
+u64 BareUIHubConnection::open_tab_internal(URL::URL const& url, Web::HTML::ActivateTab activate_tab, Optional<u64> existing_view_id, String container_id)
 {
     u64 view_id = existing_view_id.value_or(0);
     ByteString initial_title { "New Tab" };
     if (!existing_view_id.has_value()) {
+        auto req = default_view_request();
+        req.container_id = move(container_id);
 #ifdef LADYBIRD_HUB_IN_OWN_PROCESS
-        auto response = create_view(default_view_request());
+        auto response = create_view(move(req));
         view_id = response.view_id();
         auto const& st = response.state();
         initial_title = st.title.to_byte_string();
 #else
-        auto req = default_view_request();
         auto& view = Hub::Application::the().create_view({
             .is_private = req.is_private,
             .container_id = move(req.container_id),
@@ -734,6 +771,87 @@ void BareUIHubConnection::ui_toggle_mute(u64 view_id)
     });
 }
 
+void BareUIHubConnection::ui_create_tab_in_container(ByteString url, ByteString container_id)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, url = move(url), container_id = move(container_id)] {
+        auto target = WebView::sanitize_url(url.is_empty() ? "about:newtab"sv : url.view());
+        open_tab_internal(
+            target.value_or(WebView::sanitize_url("about:newtab"sv).value()),
+            Web::HTML::ActivateTab::Yes,
+            {},
+            String::from_utf8_with_replacement_character(container_id.view()));
+    });
+}
+
+void BareUIHubConnection::ui_create_container(ByteString name, ByteString color)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, name = move(name), color = move(color)] {
+        auto name_str = String::from_utf8_with_replacement_character(name.view());
+        auto color_str = String::from_utf8_with_replacement_character(color.view());
+#ifdef LADYBIRD_HUB_IN_OWN_PROCESS
+        auto res = create_container(move(name_str), move(color_str));
+        if (res.error().has_value()) {
+            auto msg = ByteString::formatted("Container error: {}", *res.error());
+            bareui_ladybird_push_notice(m_ui, msg.characters());
+        }
+#else
+        auto res = WebView::Application::container_store().create_container(move(name_str), move(color_str));
+        if (res.is_error()) {
+            auto msg = ByteString::formatted("Container error: {}", res.error());
+            bareui_ladybird_push_notice(m_ui, msg.characters());
+        } else {
+            push_containers_vec(m_ui, WebView::Application::container_store().list_containers());
+        }
+#endif
+    });
+}
+
+void BareUIHubConnection::ui_delete_container(ByteString id)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, id = move(id)] {
+        auto id_str = String::from_utf8_with_replacement_character(id.view());
+#ifdef LADYBIRD_HUB_IN_OWN_PROCESS
+        auto res = delete_container(move(id_str));
+        if (res.error().has_value()) {
+            auto msg = ByteString::formatted("Container delete error: {}", *res.error());
+            bareui_ladybird_push_notice(m_ui, msg.characters());
+        }
+#else
+        auto res = Hub::Application::the().delete_container(id_str);
+        if (res.is_error()) {
+            auto msg = ByteString::formatted("Container delete error: {}", res.error());
+            bareui_ladybird_push_notice(m_ui, msg.characters());
+        } else {
+            push_containers_vec(m_ui, WebView::Application::container_store().list_containers());
+        }
+#endif
+    });
+}
+
+void BareUIHubConnection::ui_toggle_devtools()
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this] {
+        async_toggle_devtools_enabled();
+    });
+}
+
+void BareUIHubConnection::ui_confirm_answer(u64 view_id, u64 answer_id, bool allow)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, answer_id, allow] {
+        async_view_answer(view_id, answer_id, allow);
+    });
+}
+
 void BareUIHubConnection::ui_request_quit()
 {
     if (!m_hub_event_loop)
@@ -773,9 +891,9 @@ void BareUIHubConnection::app_focus_view_from_notification(u64 view_id)
     }
 }
 
-void BareUIHubConnection::app_open_url_in_new_tab_from_notification(URL::URL url, Optional<u64>, WebView::IsPrivate, String)
+void BareUIHubConnection::app_open_url_in_new_tab_from_notification(URL::URL url, Optional<u64>, WebView::IsPrivate, String container_id)
 {
-    open_tab_internal(url, Web::HTML::ActivateTab::Yes);
+    open_tab_internal(url, Web::HTML::ActivateTab::Yes, {}, move(container_id));
 }
 
 void BareUIHubConnection::external_url_resolve_handler(u64 request_id, URL::URL)
@@ -788,9 +906,9 @@ void BareUIHubConnection::external_url_launch(u64, u64 request_id, URL::URL)
     async_external_url_launched(request_id, false);
 }
 
-void BareUIHubConnection::app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64>, WebView::IsPrivate, String)
+void BareUIHubConnection::app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64>, WebView::IsPrivate, String container_id)
 {
-    open_tab_internal(url, activate_tab);
+    open_tab_internal(url, activate_tab, {}, move(container_id));
 }
 
 void BareUIHubConnection::app_open_url_in_new_window(URL::URL url, WebView::IsPrivate)
@@ -798,9 +916,9 @@ void BareUIHubConnection::app_open_url_in_new_window(URL::URL url, WebView::IsPr
     open_tab_internal(url, Web::HTML::ActivateTab::Yes);
 }
 
-void BareUIHubConnection::app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor nav, Web::HTML::ActivateTab activate_tab, Optional<u64>, WebView::IsPrivate, String)
+void BareUIHubConnection::app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor nav, Web::HTML::ActivateTab activate_tab, Optional<u64>, WebView::IsPrivate, String container_id)
 {
-    open_tab_internal(nav.url, activate_tab);
+    open_tab_internal(nav.url, activate_tab, {}, move(container_id));
 }
 
 void BareUIHubConnection::app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor nav, WebView::IsPrivate)
@@ -812,6 +930,21 @@ void BareUIHubConnection::app_quit_for_signal()
 {
     if (m_hub_event_loop)
         m_hub_event_loop->quit(0);
+}
+
+void BareUIHubConnection::app_did_enable_devtools(u16 port)
+{
+    bareui_ladybird_push_devtools_status(m_ui, true, port);
+}
+
+void BareUIHubConnection::app_did_disable_devtools()
+{
+    bareui_ladybird_push_devtools_status(m_ui, false, 0);
+}
+
+void BareUIHubConnection::containers_changed(Vector<Hub::TabContainerInfo> containers)
+{
+    push_containers_list(containers);
 }
 
 void BareUIHubConnection::app_did_enable_mcp(u16 port, String)
@@ -1025,14 +1158,18 @@ void BareUIHubConnection::app_ask_user_for_download_path(u64 request_id, ByteStr
     async_answer_download_path(request_id, move(candidate));
 }
 
-void BareUIHubConnection::view_request_before_unload(u64 view_id, u64 answer_id, String)
+void BareUIHubConnection::view_request_before_unload(u64 view_id, u64 answer_id, String source)
 {
-    async_view_answer(view_id, answer_id, true);
+    auto msg = source.is_empty()
+        ? ByteString("Leave this page? Unsaved changes may be lost.")
+        : ByteString::formatted("Leave {}? Unsaved changes may be lost.", source);
+    bareui_ladybird_push_confirm_prompt(m_ui, view_id, answer_id, msg.characters(), "Leave", "Stay");
 }
 
-void BareUIHubConnection::view_request_external_url_confirmation(u64 view_id, u64 answer_id, URL::URL, URL::Origin, String)
+void BareUIHubConnection::view_request_external_url_confirmation(u64 view_id, u64 answer_id, URL::URL url, URL::Origin, String)
 {
-    async_view_answer(view_id, answer_id, false);
+    auto msg = ByteString::formatted("Open external link '{}'?", url.serialize());
+    bareui_ladybird_push_confirm_prompt(m_ui, view_id, answer_id, msg.characters(), "Open", "Cancel");
 }
 
 void BareUIHubConnection::view_request_mcp_action_approval(u64 view_id, u64 answer_id, String action_kind, String summary, String details)
@@ -1176,6 +1313,11 @@ void BareUIHubConnection::view_state_changed(u64 view_id, Hub::ViewState state)
     slot.is_muted = state.page_mute_state == Web::HTML::MuteState::Muted;
     slot.can_view_source = state.can_view_source;
     bareui_ladybird_push_tab_audio(m_ui, view_id, slot.playing_audio, slot.is_muted);
+    bareui_ladybird_push_tab_blocking(
+        m_ui,
+        view_id,
+        state.content_blocking_snapshot.enabled(),
+        static_cast<u32>(state.content_blocking_snapshot.blocked_resources.size()));
 
     bool crashed_now = state.crash_overlay_active && !slot.crash_overlay_active;
     slot.crash_overlay_active = state.crash_overlay_active;
@@ -1399,6 +1541,15 @@ void BareUIHubConnection::view_enter_tooltip_area(u64 view_id, ByteString toolti
 void BareUIHubConnection::view_leave_tooltip_area(u64 view_id)
 {
     bareui_ladybird_push_tab_tooltip(m_ui, view_id, "");
+}
+
+void BareUIHubConnection::view_content_blocking_change(u64 view_id, WebView::ContentBlockingSnapshot snapshot)
+{
+    bareui_ladybird_push_tab_blocking(
+        m_ui,
+        view_id,
+        snapshot.enabled(),
+        static_cast<u32>(snapshot.blocked_resources.size()));
 }
 
 void BareUIHubConnection::view_request_file_picker(u64 view_id, Web::HTML::FileFilter, Web::HTML::AllowMultipleFiles allow_multiple_files)
@@ -1645,6 +1796,44 @@ void cb_toggle_mute(void* user_data, uint64_t view_id)
         ctx->conn->ui_toggle_mute(view_id);
 }
 
+void cb_create_tab_in_container(void* user_data, char const* url, char const* container_id)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn) {
+        ctx->conn->ui_create_tab_in_container(
+            url ? ByteString(url) : ByteString("about:newtab"),
+            container_id ? ByteString(container_id) : ByteString {});
+    }
+}
+
+void cb_create_container(void* user_data, char const* name, char const* color)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn && name)
+        ctx->conn->ui_create_container(ByteString(name), color ? ByteString(color) : ByteString("blue"));
+}
+
+void cb_delete_container(void* user_data, char const* id)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn && id)
+        ctx->conn->ui_delete_container(ByteString(id));
+}
+
+void cb_toggle_devtools(void* user_data)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_toggle_devtools();
+}
+
+void cb_confirm_answer(void* user_data, uint64_t view_id, uint64_t answer_id, bool allow)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_confirm_answer(view_id, answer_id, allow);
+}
+
 void cb_quit(void* user_data)
 {
     auto* ctx = static_cast<CallbackContext*>(user_data);
@@ -1721,6 +1910,11 @@ ErrorOr<int> run_bareui_browser(Main::Arguments arguments)
         .on_select_dropdown_answer = cb_select_dropdown_answer,
         .on_context_menu_action = cb_context_menu_action,
         .on_toggle_mute = cb_toggle_mute,
+        .on_create_tab_in_container = cb_create_tab_in_container,
+        .on_create_container = cb_create_container,
+        .on_delete_container = cb_delete_container,
+        .on_toggle_devtools = cb_toggle_devtools,
+        .on_confirm_answer = cb_confirm_answer,
         .on_quit = cb_quit,
     };
 
@@ -1797,6 +1991,9 @@ ErrorOr<int> run_bareui_browser(Main::Arguments arguments)
 
         if (state.mcp_enabled)
             bareui_ladybird_push_mcp_status(ui_handle, true, state.mcp_port.value_or(0), state.mcp_paused);
+        if (state.devtools_enabled)
+            bareui_ladybird_push_devtools_status(ui_handle, true, state.devtools_port.value_or(0));
+        push_containers_vec(ui_handle, state.containers);
 
         if (state.urls.is_empty()) {
             client_conn->ui_create_tab("about:newtab");
@@ -1810,6 +2007,13 @@ ErrorOr<int> run_bareui_browser(Main::Arguments arguments)
 
         if (hub->mcp_enabled())
             bareui_ladybird_push_mcp_status(ui_handle, true, hub->mcp_port().value_or(0), hub->mcp_paused());
+        if (hub->devtools_enabled()) {
+            bareui_ladybird_push_devtools_status(
+                ui_handle,
+                true,
+                WebView::Application::browser_options().devtools_port.value_or(0));
+        }
+        push_containers_vec(ui_handle, WebView::Application::container_store().list_containers());
 
         auto const& startup_urls = WebView::Application::browser_options().urls;
         if (startup_urls.is_empty()) {
