@@ -216,14 +216,17 @@ class VaultInputOrder(unittest.TestCase):
                 relay = ApprovalRelay(wire, "fixture-actor", clock_ms=lambda: 1000, human_authorized=lambda: True)
                 self.addCleanup(relay.close)
                 # This case needs the same established binding/cache, not a new native lease.
-                relay.expected = dict(self.relay.expected)
-                relay.binding = dict(self.relay.binding)
-                relay.lease = dict(self.relay.lease)
+                expected, binding, lease = self.relay.expected, self.relay.binding, self.relay.lease
+                metadata = self.surface.metadata
+                assert expected is not None and binding is not None and lease is not None and metadata is not None
+                relay.expected = expected.copy()
+                relay.binding = binding.copy()
+                relay.lease = lease.copy()
                 relay.stream = self.relay.stream
                 relay.expires = self.relay.expires
                 relay.surface.png = self.surface.png
                 relay.surface.scope = self.surface.scope
-                relay.surface.metadata = dict(self.surface.metadata)
+                relay.surface.metadata = metadata.copy()
                 wire.post_click = lambda _, status=status, message=message: Reply.json(status, {"error": message})
                 self.assertFalse(relay.surface.key_with_frame(ord("x"), set(), relay.surface.scope))
                 self.assertEqual(relay.terminal_reason, "input-rejected")
