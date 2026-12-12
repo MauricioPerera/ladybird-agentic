@@ -122,6 +122,7 @@ PermissionPromptPopover::PermissionPromptPopover(QWidget* parent, WebView::Permi
     layout->addSpacing(8);
     auto add_button = [&](char const* name, QString const& text, Web::Permissions::PromptOutcome outcome) {
         auto* button = new QPushButton(text, &card());
+        m_answer_buttons.append(button);
         button->setObjectName(name);
         // NB: The platform style lays out a push button by a frame of its own rather than by the button, which would
         //     make it overlap its neighbors.

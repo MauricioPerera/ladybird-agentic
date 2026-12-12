@@ -11,10 +11,12 @@
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
 #include <AK/Optional.h>
+#include <AK/RefPtr.h>
 #include <AK/String.h>
 #include <AK/StringView.h>
 #include <AK/Vector.h>
 #include <LibURL/Forward.h>
+#include <LibWebView/Automation/FlowHistoryAuthority.h>
 #include <LibWebView/Forward.h>
 
 namespace WebView {
@@ -125,6 +127,9 @@ struct WEBVIEW_API FlowStepResult {
 };
 
 struct WEBVIEW_API FlowRunRecord {
+    // Native-only authority. serialize_flow_run and the disk parser must not
+    // serialize or reconstruct it, even if a JSON field uses the same name.
+    RefPtr<FlowHistoryAuthority> mcp_history_authority {};
     String run_id;
     String flow_id;
     String flow_name;

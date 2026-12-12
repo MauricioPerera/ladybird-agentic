@@ -37,13 +37,13 @@
 #    ifndef WIN32_LEAN_AND_MEAN
 #        define WIN32_LEAN_AND_MEAN
 #    endif
-#    include <windows.h>
-#    include <initguid.h>
 #    include <audioclient.h>
-#    include <mmdeviceapi.h>
-#    include <propsys.h>
-#    include <propkeydef.h>
 #    include <functiondiscoverykeys_devpkey.h>
+#    include <initguid.h>
+#    include <mmdeviceapi.h>
+#    include <propkeydef.h>
+#    include <propsys.h>
+#    include <windows.h>
 #    include <wrl/client.h>
 #endif
 
@@ -667,8 +667,7 @@ void TabRecorder::handle_worker_failure([[maybe_unused]] Error error)
         QPointer<TabRecorder> self(this);
         QMetaObject::invokeMethod(this, [self]() {
             if (self && self->is_recording())
-                (void)self->stop();
-        }, Qt::QueuedConnection);
+                (void)self->stop(); }, Qt::QueuedConnection);
     }
 }
 

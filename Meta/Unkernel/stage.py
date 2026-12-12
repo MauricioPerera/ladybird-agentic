@@ -3,12 +3,12 @@
 
 import argparse
 import hashlib
-from pathlib import Path
 import shutil
 import subprocess
 import tarfile
-from tempfile import TemporaryDirectory
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 APP = HERE / "mosaic"
@@ -28,7 +28,10 @@ ASSETS = {
 
 def stage(archive, clang, output):
     with archive.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha512").hexdigest() != ARCHIVE_SHA512:
+        hasher = hashlib.sha512()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            hasher.update(chunk)
+        if hasher.hexdigest() != ARCHIVE_SHA512:
             raise ValueError("Unkernel archive does not match the pinned SHA-512")
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -41,13 +44,29 @@ def stage(archive, clang, output):
                     raise ValueError(f"Expected a regular file for {source}")
                 target = root / "runtime" / destination
                 target.parent.mkdir(parents=True, exist_ok=True)
-                with package.extractfile(member) as contents, target.open("wb") as destination_stream:
+                contents = package.extractfile(member)
+                if contents is None:
+                    raise ValueError(f"Missing package contents for {source}")
+                with contents, target.open("wb") as destination_stream:
                     shutil.copyfileobj(contents, destination_stream)
         subprocess.run(
-            [clang, "--target=aarch64-linux-gnu", "-fuse-ld=lld", "-ffreestanding",
-             "-fno-stack-protector", "-nostdlib", "-static", "-O2", "-Wall", "-Wextra",
-             "-Werror", "-Wl,--build-id=none,-e,_start", str(HERE / "mosaic.c"),
-             "-o", str(root / "mosaic")],
+            [
+                clang,
+                "--target=aarch64-linux-gnu",
+                "-fuse-ld=lld",
+                "-ffreestanding",
+                "-fno-stack-protector",
+                "-nostdlib",
+                "-static",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Wl,--build-id=none,-e,_start",
+                str(HERE / "mosaic.c"),
+                "-o",
+                str(root / "mosaic"),
+            ],
             check=True,
         )
         shutil.copytree(APP, root, dirs_exist_ok=True, ignore=shutil.ignore_patterns("ladybird-app.json"))

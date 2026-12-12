@@ -26,11 +26,19 @@ public:
         auto previous_count = m_pages_with_devtools_client.fetch_sub(1);
         VERIFY(previous_count > 0);
     }
+    [[nodiscard]] bool has_response_body_observer() const { return has_devtools_client() || m_pages_with_mcp_client.load() > 0; }
+    void page_did_gain_mcp_client() { m_pages_with_mcp_client.fetch_add(1); }
+    void page_did_lose_mcp_client()
+    {
+        auto previous_count = m_pages_with_mcp_client.fetch_sub(1);
+        VERIFY(previous_count > 0);
+    }
 
 private:
     NetworkActivityObservers() = default;
 
     Atomic<size_t, AK::MemoryOrder::memory_order_relaxed> m_pages_with_devtools_client { 0 };
+    Atomic<size_t, AK::MemoryOrder::memory_order_relaxed> m_pages_with_mcp_client { 0 };
 };
 
 }

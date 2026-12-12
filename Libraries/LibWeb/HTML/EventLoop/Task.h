@@ -125,7 +125,7 @@ public:
     u32 timer_nesting_level() const { return m_timer_nesting_level; }
     void set_timer_nesting_level(u32 nesting_level) { m_timer_nesting_level = nesting_level; }
 
-    void execute();
+    WEB_API void execute();
     void discard();
 
     DOM::Document const* document() const;

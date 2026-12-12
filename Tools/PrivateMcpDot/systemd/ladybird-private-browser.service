@@ -1,0 +1,26 @@
+[Unit]
+Description=Ladybird graphical browser with private native MCP
+Requires=ladybird-private-display.service
+After=ladybird-private-display.service
+
+[Service]
+Type=notify
+NotifyAccess=all
+TimeoutStartSec=60
+User=ladybird-ui
+Group=ladybird-ui
+RuntimeDirectory=ladybird-private-mcp
+RuntimeDirectoryMode=0700
+WorkingDirectory=/var/lib/ladybird-ui
+Environment=HOME=/var/lib/ladybird-ui
+EnvironmentFile=/etc/ladybird-private-ui/gateway.env
+EnvironmentFile=-/etc/ladybird-private-ui/browser-tabs.env
+EnvironmentFile=-/usr/local/libexec/ladybird-private-ui/native-runtime.env
+ExecStart=/usr/local/libexec/ladybird-private-ui/start-browser
+ExecStartPost=/usr/bin/python3 -I -B /usr/local/libexec/ladybird-private-ui/bootstrap-browser-tabs.py
+UMask=0077
+Environment=LADYBIRD_PERMISSIONS_FILE=/var/lib/ladybird-permissions/permissions.json
+LoadCredential=ladybird-native-service:/etc/ladybird-private-ui/native-service-token
+LoadCredential=human-approval-token:/etc/ladybird-private-ui/human-approval-token
+Restart=on-failure
+RestartSec=2

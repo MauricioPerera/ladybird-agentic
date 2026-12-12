@@ -102,6 +102,16 @@ enum class MCPAccessMode : u8 {
     WebMCPOnly = 4,
 };
 
+// Captured only by the native opener, before its related top-level view is made.
+// Operator page grants are deliberately absent: the child uses its own origin.
+struct MCPPopupAccessState {
+    Optional<u64> opener_tab_id {};
+    String container_id {};
+    MCPAccessMode access_mode { MCPAccessMode::Blocked };
+    Optional<MCPCapabilitySet> capability_ceiling {};
+    Optional<URL::Origin> pinned_origin {};
+};
+
 class MicrophoneAuthorizerForTesting;
 
 struct GeolocationRequestKey {
@@ -125,10 +135,12 @@ struct PermissionPromptRequest {
     bool is_file { false };
     bool show_os_hint { false };
     PermissionPromptKind kind { PermissionPromptKind::Question };
+    u64 prompt_id { 0 }; // Native per-view identity, never a title/origin lookup.
 
     bool is_same_request_as(PermissionPromptRequest const& other) const
     {
-        return name == other.name && kind == other.kind && is_file == other.is_file && top_level_origin.is_same_origin(other.top_level_origin);
+        return name == other.name && kind == other.kind && is_file == other.is_file && top_level_origin.is_same_origin(other.top_level_origin)
+            && (!prompt_id || !other.prompt_id || prompt_id == other.prompt_id);
     }
 };
 
@@ -161,6 +173,8 @@ public:
 
     // Asks the user, unless an identical prompt is already up, in which case its answer goes to every request for it.
     void request_permission_prompt(PermissionPromptRequest, PermissionPromptCallback);
+    Optional<PermissionPromptRequest> pending_notification_prompt() const;
+    void cancel_permission_prompt(u64 prompt_id);
     void set_next_permission_prompt_outcome_for_testing(Web::Permissions::PermissionName, Web::Permissions::PromptOutcome, bool held);
     // Answers the held prompt once this many requests wait on it, since the requests arrive over another connection.
     void release_held_permission_prompt_for_testing(u32 waiters);
@@ -202,6 +216,10 @@ public:
     // A view that shows a page on behalf of another view, such as a Picture-in-Picture window, is part of that view's
     // tab rather than a tab or window of its own.
     Optional<u64> owner_view_id() const { return m_owner_view_id; }
+    // Set only after Hub validates the existing native human lease; never from
+    // a fragment, model arguments, renderer message or ordinary MCP bearer.
+    void set_human_vault_binding(JsonObject binding) { m_human_vault_binding = move(binding); }
+    Optional<JsonObject> const& human_vault_binding() const { return m_human_vault_binding; }
     // The view whose tab this view is part of, which is none for a view whose owner is gone or that has left its tab.
     Optional<ViewImplementation&> tab_view();
     // The owner's document that this view acts for, which limits what the view is allowed, until it leaves the tab.
@@ -263,8 +281,13 @@ public:
     static bool mcp_artifact_preview_url_matches(URL::URL const& preview_url, URL::URL const& target_url);
     bool mcp_artifact_preview_allows(URL::URL const& url) const;
     Optional<MCPCapabilitySet> const& mcp_capability_ceiling() const { return m_mcp_capability_ceiling; }
+    Optional<u64> mcp_opener_tab_id() const { return m_mcp_opener_tab_id; }
+    MCPPopupAccessState mcp_popup_access_state() const;
+    void initialize_mcp_popup_access(MCPPopupAccessState const&);
+    void activate_mcp_popup_access();
     void set_mcp_access_allowed(bool);
     void set_mcp_access_mode(MCPAccessMode);
+    void update_mcp_network_body_observer();
     void set_mcp_capability_ceiling(Optional<MCPCapabilitySet> ceiling) { m_mcp_capability_ceiling = ceiling; }
     void set_mcp_pinned_origin(Optional<URL::Origin> origin) { m_mcp_pinned_origin = move(origin); }
     void set_mcp_artifact_preview_url(URL::URL url) { m_mcp_artifact_preview_url = move(url); }
@@ -734,7 +757,8 @@ public:
     Function<void(Utf16String const& message)> on_request_set_prompt_text;
     Function<void()> on_before_browser_initiated_navigation;
     Function<void(URL::URL const&, URL::Origin const&, ExternalURLHandler const&, Function<void(bool)>)> on_request_external_url_confirmation;
-    Function<Function<void()>(String const& action_kind, String const& summary, String const& details, Function<void(bool)>)> on_request_mcp_action_approval;
+    Function<void(JsonObject, Function<void(JsonObject)>)> on_human_mcp_approval_command;
+    Function<Function<void()>(JsonObject const& native_binding, String const& action_kind, String const& summary, String const& details, Function<void(bool)>)> on_request_mcp_action_approval;
     Function<void()> on_request_accept_dialog;
     Function<void()> on_request_website_issue_report;
     Function<void()> on_request_screenshot;
@@ -1334,6 +1358,7 @@ protected:
         bool shown { false };
     };
     Vector<PendingPermissionPrompt> m_pending_permission_prompts;
+    u64 m_next_permission_prompt_id { 1 };
 
     struct PermissionPromptOutcomeForTesting {
         Web::Permissions::PromptOutcome outcome;
@@ -1386,6 +1411,7 @@ protected:
     //        is required to be globally unique for Firefox DevTools.
     u64 m_view_id { 0 };
     Optional<u64> m_owner_view_id;
+    Optional<JsonObject> m_human_vault_binding;
     // NB: Counted so that whether this view owns another is known without looking at every view.
     size_t m_owned_view_count { 0 };
     bool m_counts_as_owned_view { false };
@@ -1425,6 +1451,8 @@ protected:
     RefPtr<Gfx::Bitmap const> m_favicon;
     bool m_pinned { false };
     MCPAccessMode m_mcp_access_mode { MCPAccessMode::Blocked };
+    Optional<u64> m_mcp_opener_tab_id;
+    void did_change_mcp_access_state();
     Optional<URL::Origin> m_mcp_pinned_origin;
     Optional<URL::URL> m_mcp_artifact_preview_url;
     Optional<MCPCapabilitySet> m_mcp_capability_ceiling;

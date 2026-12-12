@@ -10,6 +10,7 @@
 #include <AK/Vector.h>
 #include <LibWebCommon/Permissions/Permissions.h>
 #include <LibWebView/ViewImplementation.h>
+#include <QAbstractButton>
 #include <UI/Qt/Popover.h>
 
 class QKeyEvent;
@@ -27,6 +28,7 @@ public:
     PermissionPromptPopover(QWidget* parent, WebView::PermissionPromptRequest const&);
 
     WebView::PermissionPromptRequest const& request() const { return m_request; }
+    QVector<QPointer<QAbstractButton>> const& answer_buttons() const { return m_answer_buttons; }
 
     void update_chrome_style(QPalette const&);
 
@@ -58,6 +60,7 @@ private:
     QLabel* m_icon_tile { nullptr };
     bool m_finished { false };
     bool m_suspended { false };
+    QVector<QPointer<QAbstractButton>> m_answer_buttons;
 };
 
 // Shows one permission prompt at a time, in the order the requests arrived.

@@ -169,75 +169,75 @@ export const RECORDER_STOP_SCRIPT = `return (() => {
 })();`;
 
 function locatorKey(loc) {
-  if (!loc) return '';
-  return `${loc.kind}|${loc.value || ''}|${loc.role || ''}|${loc.name || ''}`;
+    if (!loc) return "";
+    return `${loc.kind}|${loc.value || ""}|${loc.role || ""}|${loc.name || ""}`;
 }
 
-export function normalizeRecordedEvents(rawEvents = [], serviceId = 'mail') {
-  const steps = [];
-  let extractCount = 0;
+export function normalizeRecordedEvents(rawEvents = [], serviceId = "mail") {
+    const steps = [];
+    let extractCount = 0;
 
-  for (const ev of rawEvents || []) {
-    if (!ev || !ev.type) continue;
-    if (ev.type === 'fill') {
-      const key = locatorKey(ev.locator);
-      const prev = steps[steps.length - 1];
-      if (prev && prev.action === 'fill' && locatorKey(prev.locator) === key) {
-        prev.text = ev.text ?? '';
-        continue;
-      }
-      steps.push({
-        kind: 'step',
-        action: 'fill',
-        serviceId,
-        label: `Fill ${ev.locator?.name || ev.locator?.value || 'input'}`.slice(0, 48),
-        locator: ev.locator,
-        text: ev.text ?? '',
-        clear: true,
-        runWhen: 'always',
-        retryCount: 0,
-        retryDelayMs: 1500,
-        onError: 'stop',
-      });
-    } else if (ev.type === 'click') {
-      steps.push({
-        kind: 'step',
-        action: 'click',
-        serviceId,
-        label: `Click ${ev.locator?.name || ev.locator?.value || ev.tag || 'element'}`.slice(0, 48),
-        locator: ev.locator,
-        runWhen: 'always',
-        retryCount: 0,
-        retryDelayMs: 1500,
-        onError: 'stop',
-      });
-    } else if (ev.type === 'extract') {
-      extractCount++;
-      steps.push({
-        kind: 'step',
-        action: 'extract',
-        serviceId,
-        label: `Extract ${ev.preview || ev.locator?.value || extractCount}`.slice(0, 48),
-        locator: ev.locator,
-        save_as: `extracted_${extractCount}`,
-        runWhen: 'always',
-        retryCount: 0,
-        retryDelayMs: 1500,
-        onError: 'stop',
-      });
-    } else if (ev.type === 'press') {
-      steps.push({
-        kind: 'step',
-        action: 'press',
-        serviceId,
-        label: `Press ${ev.key || 'Enter'}`,
-        key: ev.key || 'Enter',
-        runWhen: 'always',
-        retryCount: 0,
-        retryDelayMs: 1500,
-        onError: 'stop',
-      });
+    for (const ev of rawEvents || []) {
+        if (!ev || !ev.type) continue;
+        if (ev.type === "fill") {
+            const key = locatorKey(ev.locator);
+            const prev = steps[steps.length - 1];
+            if (prev && prev.action === "fill" && locatorKey(prev.locator) === key) {
+                prev.text = ev.text ?? "";
+                continue;
+            }
+            steps.push({
+                kind: "step",
+                action: "fill",
+                serviceId,
+                label: `Fill ${ev.locator?.name || ev.locator?.value || "input"}`.slice(0, 48),
+                locator: ev.locator,
+                text: ev.text ?? "",
+                clear: true,
+                runWhen: "always",
+                retryCount: 0,
+                retryDelayMs: 1500,
+                onError: "stop",
+            });
+        } else if (ev.type === "click") {
+            steps.push({
+                kind: "step",
+                action: "click",
+                serviceId,
+                label: `Click ${ev.locator?.name || ev.locator?.value || ev.tag || "element"}`.slice(0, 48),
+                locator: ev.locator,
+                runWhen: "always",
+                retryCount: 0,
+                retryDelayMs: 1500,
+                onError: "stop",
+            });
+        } else if (ev.type === "extract") {
+            extractCount++;
+            steps.push({
+                kind: "step",
+                action: "extract",
+                serviceId,
+                label: `Extract ${ev.preview || ev.locator?.value || extractCount}`.slice(0, 48),
+                locator: ev.locator,
+                save_as: `extracted_${extractCount}`,
+                runWhen: "always",
+                retryCount: 0,
+                retryDelayMs: 1500,
+                onError: "stop",
+            });
+        } else if (ev.type === "press") {
+            steps.push({
+                kind: "step",
+                action: "press",
+                serviceId,
+                label: `Press ${ev.key || "Enter"}`,
+                key: ev.key || "Enter",
+                runWhen: "always",
+                retryCount: 0,
+                retryDelayMs: 1500,
+                onError: "stop",
+            });
+        }
     }
-  }
-  return steps;
+    return steps;
 }

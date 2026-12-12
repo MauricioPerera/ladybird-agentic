@@ -34,6 +34,9 @@ private:
     void delete_credential(JsonValue const&);
     void test_totp(JsonValue const&);
     void send_action_result(bool ok, Optional<String> message = {}, Optional<String> credential_id = {});
+    bool requires_human_scope() const;
+    Optional<JsonObject> human_scope() const;
+    bool may_edit_credential(StringView id) const;
 
     WeakPtr<VaultStore> m_store;
     WeakPtr<ContainerStore> m_containers;

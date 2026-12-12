@@ -24,6 +24,11 @@
 #include <LibCore/Directory.h>
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
+#if defined(AK_OS_LINUX)
+#    include <LibCore/Environment.h>
+#    include <sys/statvfs.h>
+#    include <unistd.h>
+#endif
 #include <LibCore/Process.h>
 #include <LibCore/Socket.h>
 #include <LibCore/StandardPaths.h>
@@ -65,21 +70,19 @@
 #include <LibWebView/Application.h>
 #include <LibWebView/Automation/FlowRunner.h>
 #include <LibWebView/Automation/FlowStore.h>
-#include <LibWebView/ContainerStore.h>
 #include <LibWebView/Automation/FlowTypes.h>
 #include <LibWebView/BlobURLStore.h>
 #include <LibWebView/CanonicalDocument.h>
-#include <LibWebView/Extensions/ExtensionManager.h>
-#include <LibWebView/Extensions/ExtensionStore.h>
-#include <LibWebView/Extensions/ExtensionTypes.h>
 #include <LibWebView/CompositorClient.h>
 #include <LibWebView/CompositorPresentationClient.h>
-#include <LibWebView/NotificationManager.h>
-#include <LibWebView/MCPContentShield.h>
+#include <LibWebView/ContainerStore.h>
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/CrashReport.h>
 #include <LibWebView/CrashReportOutbox.h>
 #include <LibWebView/CrashReportStore.h>
+#include <LibWebView/Extensions/ExtensionManager.h>
+#include <LibWebView/Extensions/ExtensionStore.h>
+#include <LibWebView/Extensions/ExtensionTypes.h>
 #include <LibWebView/FontService.h>
 #include <LibWebView/FontServiceHost.h>
 #include <LibWebView/HSTSStore.h>
@@ -88,9 +91,12 @@
 #include <LibWebView/ImageDecoderManager.h>
 #include <LibWebView/IndexedDBRegistry.h>
 #include <LibWebView/IndexedDBStore.h>
+#include <LibWebView/MCPAgentPermissions.h>
+#include <LibWebView/MCPContentShield.h>
 #include <LibWebView/NoOpDefaultBrowser.h>
 #include <LibWebView/NoOpMicrophoneAuthorizer.h>
 #include <LibWebView/NoOpNotificationBackend.h>
+#include <LibWebView/NotificationManager.h>
 #include <LibWebView/PageTranslation.h>
 #include <LibWebView/PermissionManager.h>
 #include <LibWebView/PictureInPictureManager.h>
@@ -102,8 +108,6 @@
 #include <LibWebView/Skills/SkillStore.h>
 #include <LibWebView/Skills/SkillTypes.h>
 #include <LibWebView/SpellChecker.h>
-#include <LibWebView/Vault/VaultStore.h>
-#include <LibWebView/Vault/VaultTypes.h>
 #include <LibWebView/StorageAreaRegistry.h>
 #include <LibWebView/SystemProbeClient.h>
 #include <LibWebView/TabDiscarder.h>
@@ -113,6 +117,8 @@
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebView/UserAgent.h>
 #include <LibWebView/Utilities.h>
+#include <LibWebView/Vault/VaultStore.h>
+#include <LibWebView/Vault/VaultTypes.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
@@ -514,6 +520,9 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     bool mcp_allow_private_network = false;
     bool mcp_disable_eval_js = false;
     bool mcp_allow_eval_js = false;
+    Optional<StringView> mcp_permissions_file;
+    Optional<StringView> mcp_service_token_file;
+    Optional<StringView> mcp_human_approval_token_file;
     bool mcp_disable_webmcp = false;
     bool mcp_webmcp_only = false;
     bool mcp_disable_screenshots = false;
@@ -745,6 +754,9 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     args_parser.add_option(mcp_blocked_domains_arg, "Comma-separated domain denylist for MCP navigation (supports *.domain.com)", "mcp-blocked-domains", 0, "domains");
     args_parser.add_option(mcp_allow_private_network, "Allow MCP agents to navigate to localhost/private/LAN IP addresses (disables default SSRF protection)", "mcp-allow-private-network", 0);
     args_parser.add_option(mcp_disable_eval_js, "Keep the eval_js MCP tool disabled (default: disabled)", "mcp-disable-eval-js", 0);
+    args_parser.add_option(mcp_permissions_file, "Operator-managed agent permissions JSON", "mcp-permissions-file", 0, "path");
+    args_parser.add_option(mcp_human_approval_token_file, "Root-configured private human approval credential file; absent disables private human routes", "mcp-human-approval-token-file", 0, "path");
+    args_parser.add_option(mcp_service_token_file, "Private service credential file (never exposed to agents)", "mcp-service-token-file", 0, "path");
     args_parser.add_option(mcp_allow_eval_js, "Explicitly enable the eval_js MCP tool (disabled by default for prompt-injection hardening)", "mcp-allow-eval-js", 0);
     args_parser.add_option(mcp_disable_webmcp, "Disable WebMCP call_page_tool execution", "mcp-disable-webmcp", 0);
     args_parser.add_option(mcp_webmcp_only, "Restrict MCP server to WebMCP-only privacy mode (blocks DOM reads, screenshots, eval_js, navigation, console/network logs; allows only list_tabs, get_active_tab, list_page_tools, call_page_tool)", "mcp-webmcp-only", 0);
@@ -858,6 +870,9 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
         .devtools_port = devtools_port,
         .mcp_port = mcp_port,
         .mcp_token = mcp_token.has_value() ? Optional<String> { TRY(String::from_utf8(*mcp_token)) } : OptionalNone {},
+        .mcp_permissions_file = mcp_permissions_file.has_value() ? Optional<ByteString> { ByteString { *mcp_permissions_file } } : OptionalNone {},
+        .mcp_service_token_file = mcp_service_token_file.has_value() ? Optional<ByteString> { ByteString { *mcp_service_token_file } } : OptionalNone {},
+        .mcp_human_approval_token_file = mcp_human_approval_token_file.has_value() ? Optional<ByteString> { ByteString { *mcp_human_approval_token_file } } : OptionalNone {},
         .mcp_upload_root = mcp_upload_dir.has_value() ? Optional<ByteString> { ByteString { *mcp_upload_dir } } : OptionalNone {},
         .mcp_allow_extension_install = mcp_allow_extension_install,
         .mcp_allow_skill_write = mcp_allow_skill_write,
@@ -1372,17 +1387,10 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                             }
                         }
                         on_complete(move(val), {});
-                    }, {}, move(service_key), expected_document_id, move(expected_origin), move(expected_container), AppServiceAutomationCapability::Eval);
-                },
-                .on_service_read_markdown = [this](StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) {
-                    app_service_read_markdown(service_id, move(root_selector), main_content_only, include_links, include_images, max_chars, move(on_complete));
-                },
-                .on_service_list_tools = [this](StringView service_id, bool include_declarative, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) {
-                    app_service_list_tools(service_id, include_declarative, move(on_complete));
-                },
-                .on_service_call_tool = [this](StringView service_id, String tool_name, JsonObject arguments, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) {
-                    app_service_call_tool(service_id, move(tool_name), move(arguments), move(on_complete));
-                },
+                    }, {}, move(service_key), expected_document_id, move(expected_origin), move(expected_container), AppServiceAutomationCapability::Eval); },
+                .on_service_read_markdown = [this](StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) { app_service_read_markdown(service_id, move(root_selector), main_content_only, include_links, include_images, max_chars, move(on_complete)); },
+                .on_service_list_tools = [this](StringView service_id, bool include_declarative, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) { app_service_list_tools(service_id, include_declarative, move(on_complete)); },
+                .on_service_call_tool = [this](StringView service_id, String tool_name, JsonObject arguments, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) { app_service_call_tool(service_id, move(tool_name), move(arguments), move(on_complete)); },
                 .on_service_register_consent = [this, app_name = app_manifest->name](AppServiceConfig const& service, Function<void(bool approved)> on_decision) {
                     if (m_browser_options.headless_mode.has_value() && m_browser_options.mcp_auto_approve) {
                         on_decision(true);
@@ -1476,10 +1484,9 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         origins_sb.string_view(),
                         container_label,
                         perms_sb.string_view()));
-                    target_view->on_request_mcp_action_approval("app_service"_string, move(summary), move(details), [state](bool approved) {
+                    target_view->on_request_mcp_action_approval(JsonObject {}, "app_service"_string, move(summary), move(details), [state](bool approved) {
                         state->finish(approved);
-                    });
-                },
+                    }); },
                 .on_flows_list = [this]() -> Vector<FlowDefinition> {
                     return app_flow_store().list_flows();
                 },
@@ -1589,8 +1596,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
                         return;
                     }
                     if (!wait_for_completion)
-                        shared_done->invoke(app_flow_store().get_run(started.value()), {});
-                },
+                        shared_done->invoke(app_flow_store().get_run(started.value()), {}); },
                 .on_artifact_read = [this](StringView artifact_id) -> Optional<AppArtifactPayload> {
                     if (!m_app_mode_server)
                         return {};
@@ -5788,6 +5794,8 @@ static bool is_view_mcp_eligible(ViewImplementation const& view, bool require_mc
     if (!mcp_container_is_allowed_by_policy(view.container_id(), policy))
         return false;
     auto const* application = Application::is_initialized() ? &Application::the() : nullptr;
+    if (application && application->agent_page_blocked(view.container_id(), view.url()))
+        return false;
     bool is_same_origin_effective = view.mcp_access_mode() == MCPAccessMode::SameOrigin
         || (application && application->effective_tab_capabilities(view).pin_origin);
     if (is_same_origin_effective && !mcp_url_is_within_same_origin_boundary(view.url(), view.mcp_pinned_origin()))
@@ -5920,6 +5928,7 @@ static MCP::TabInfo view_to_mcp_tab_info(ViewImplementation const& view, Optiona
         .mcp_access_mode = String::from_utf8_without_validation(mcp_access_mode_name(view.mcp_access_mode()).bytes()),
         .is_loading = view.is_loading(),
         .is_active = active_view_id.has_value() && *active_view_id == view.view_id(),
+        .opener_tab_id = view.mcp_opener_tab_id(),
     };
 }
 
@@ -6040,6 +6049,47 @@ ErrorOr<void> Application::launch_mcp_server()
 
     auto requested_port = m_browser_options.mcp_port.value_or(WebView::default_mcp_port);
     auto server = TRY(MCP::MCPServer::create(*this, requested_port, token));
+    if (m_browser_options.mcp_service_token_file.has_value()) {
+        auto service_file = TRY(Core::File::open(*m_browser_options.mcp_service_token_file, Core::File::OpenMode::Read));
+        auto bytes = TRY(service_file->read_until_eof());
+        auto service_token = TRY(String::from_utf8(StringView { bytes.bytes() }.trim_whitespace()));
+        if (service_token.bytes().size() != 64 || service_token == token)
+            return Error::from_string_literal("Invalid private MCP service credential");
+        server->set_service_token(move(service_token));
+    }
+    if (m_browser_options.mcp_human_approval_token_file.has_value()) {
+#ifdef AK_OS_WINDOWS
+        return Error::from_string_literal("Private human credential ownership policy requires a configured Unix root-owned file");
+#else
+        auto file = TRY(Core::File::open(*m_browser_options.mcp_human_approval_token_file,
+            Core::File::OpenMode::Read | Core::File::OpenMode::NoFollow | Core::File::OpenMode::Nonblocking));
+        auto stat = TRY(file->stat());
+        bool protected_owner = stat.st_uid == 0 && !(stat.st_mode & (S_IRWXG | S_IRWXO));
+#    if defined(AK_OS_LINUX)
+        // LoadCredential uses UID-owned0400 or root-owned0440 with a per-UID
+        // read ACL, depending on systemd. Opening as the service UID already
+        // checks that ACL. Neither mode suffices on an ordinary writable mount.
+        bool private_systemd_mode = (stat.st_uid == ::geteuid() && !(stat.st_mode & (S_IWUSR | S_IRWXG | S_IRWXO)))
+            || (stat.st_uid == 0 && (stat.st_mode & 0777) == 0440);
+        if (!protected_owner && private_systemd_mode) {
+            auto directory = Core::Environment::get("CREDENTIALS_DIRECTORY"sv);
+            if (directory.has_value()) {
+                auto configured = LexicalPath(*m_browser_options.mcp_human_approval_token_file);
+                auto canonical_directory = TRY(FileSystem::real_path(*directory));
+                auto canonical_parent = TRY(FileSystem::real_path(configured.parent().string()));
+                struct statvfs mount {};
+                protected_owner = canonical_directory == canonical_parent
+                    && LexicalPath(*directory).string() == configured.parent().string()
+                    && ::fstatvfs(file->fd(), &mount) == 0 && (mount.f_flag & ST_RDONLY);
+            }
+        }
+#    endif
+        if (!S_ISREG(stat.st_mode) || !protected_owner || (stat.st_mode & (S_IWGRP | S_IWOTH | S_IRWXO)) || stat.st_size < 64 || stat.st_size > 128)
+            return Error::from_string_literal("Private human credential requires protected root/systemd credential storage");
+        auto bytes = TRY(file->read_until_eof());
+        TRY(server->set_human_approval_token(TRY(String::from_utf8(StringView { bytes.bytes() }.trim_whitespace()))));
+#endif
+    }
     auto actual_port = server->local_port().value_or(requested_port);
 
     m_mcp_token = move(token);
@@ -6181,9 +6231,22 @@ void Application::set_mcp_paused(bool paused)
     if (m_mcp_paused == paused)
         return;
     m_mcp_paused = paused;
+    if (paused && m_human_approval_session)
+        m_human_approval_session->close_all();
     if (m_mcp)
         m_mcp->set_paused(paused);
+    ViewImplementation::for_each_view([](ViewImplementation& view) {
+        view.update_mcp_network_body_observer();
+        return IterationDecision::Continue;
+    });
     if (paused) {
+        for (auto& [view_id, entries] : m_mcp_network_requests) {
+            for (auto& entry : entries) {
+                entry.response_body.clear();
+                entry.response_body_source_allowed = false;
+                entry.response_body_is_final_exposed = false;
+            }
+        }
         clear_mcp_network_intercept_rules();
         static constexpr auto paused_msg = "MCP automation is currently paused by the user"sv;
         if (m_flow_runner)
@@ -6466,6 +6529,9 @@ struct Application::PendingMCPApproval final
     {
         if (completed)
             return;
+        // A late native UI response never revives an expired/replaced scope.
+        if (approved && (MonotonicTime::now() >= deadline || !scope_is_current || !scope_is_current()))
+            approved = false;
         completed = true;
         if (timer) {
             timer->stop();
@@ -6491,6 +6557,9 @@ struct Application::PendingMCPApproval final
     String summary;
     Function<void(bool)> callback;
     Function<void()> dismiss_dialog;
+    Function<bool()> scope_is_current;
+    i64 expires_at_ms { UnixDateTime::now().milliseconds_since_epoch() + 60000 };
+    MonotonicTime deadline { MonotonicTime::now() + AK::Duration::from_seconds(60) };
     RefPtr<Core::Timer> timer;
     bool completed { false };
 };
@@ -6522,8 +6591,25 @@ void Application::cancel_all_mcp_approvals()
     }
 }
 
-void Application::request_mcp_approval_on_view(Optional<ViewImplementation&> view, Optional<u64> tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback, Optional<Web::HTML::CrossProcessId> document_id)
+void Application::request_mcp_approval_on_view(Optional<ViewImplementation&> view, Optional<u64> tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback, Optional<Web::HTML::CrossProcessId> document_id, bool browser_scope)
 {
+    auto request_id = generate_random_uuid();
+    auto context = m_agent_tool_context;
+    auto original = move(callback);
+    callback = [this, context, request_id, original = move(original)](bool approved) mutable {
+        auto previous = m_agent_tool_context;
+        m_agent_tool_context = context;
+        ScopeGuard restore = [&] { m_agent_tool_context = move(previous); };
+        // Linearize the authorized operation in the browser, not at a remote
+        // pointer event. In particular extension callbacks below otherwise only
+        // recheck pause, not a revoked A2F administration grant.
+        if (approved && (m_mcp_paused || (context.has_value() && !context->get_bool("service"sv).value_or(false) && authorize_agent_tool(context->get_string("tool"sv).value_or(String {}), context->get_object("arguments"sv).value_or(JsonObject {})).has_value())))
+            approved = false;
+        if (m_human_approval_session)
+            m_human_approval_session->pending_finished(request_id, approved);
+        original(approved);
+    };
+
     ++m_mcp_audit_stats.approvals_requested;
     notify_mcp_audit_observers();
 
@@ -6535,17 +6621,392 @@ void Application::request_mcp_approval_on_view(Optional<ViewImplementation&> vie
 
     auto resolved_view_id = tab_id.value_or(view->view_id());
     auto pending = adopt_ref(*new PendingMCPApproval(this, resolved_view_id, document_id, action_kind, summary, move(callback)));
+    auto expected_container = view->container_id();
+    auto expected_url = view->url();
+    Optional<Web::HTML::CrossProcessId> expected_document = document_id;
+    if (!expected_document.has_value() && view->has_traversable())
+        expected_document = view->traversable().active_document().id();
+    // Presentation scope expires on document replacement even for a browser-wide
+    // operation; its effect scope remains explicitly browser-wide in the UI.
+    pending->document_id = expected_document;
+    pending->scope_is_current = [this, resolved_view_id, expected_container, expected_url, expected_document, context] {
+        if (!Application::is_initialized() || &Application::the() != this || m_mcp_paused)
+            return false;
+        auto current = ViewImplementation::find_view_by_id(resolved_view_id);
+        if (!current.has_value() || current->owner_view_id().has_value() || current->is_private() == IsPrivate::Yes
+            || current->container_id() != expected_container || current->url() != expected_url)
+            return false;
+        if (expected_document.has_value() && (!current->has_traversable() || current->traversable().active_document().id() != *expected_document))
+            return false;
+        if (context.has_value() && !context->get_bool("service"sv).value_or(false)) {
+            auto previous = m_agent_tool_context;
+            m_agent_tool_context = context;
+            ScopeGuard restore = [&] { m_agent_tool_context = move(previous); };
+            if (authorize_agent_tool(context->get_string("tool"sv).value_or(String {}), context->get_object("arguments"sv).value_or(JsonObject {})).has_value())
+                return false;
+        }
+        return true;
+    };
+    if (m_mcp_approval_generation.is_empty())
+        m_mcp_approval_generation = generate_random_uuid();
+    JsonObject native_binding;
+    native_binding.set("binding_version"sv, 1);
+    native_binding.set("request_id"sv, request_id);
+    native_binding.set("browser_generation"sv, m_mcp_approval_generation);
+    native_binding.set("tab_id"sv, resolved_view_id);
+    native_binding.set("container_id"sv, expected_container);
+    native_binding.set("origin"sv, expected_url.origin().serialize());
+    native_binding.set("page_url"sv, expected_url.to_string());
+    native_binding.set("kind"sv, action_kind);
+    native_binding.set("operation_scope"sv, browser_scope ? "browser"sv : "page"sv);
+    native_binding.set("expires_at_ms"sv, pending->expires_at_ms);
+    auto dispatch_correlation = context.has_value() ? context->get_string("dispatch_correlation"sv) : Optional<String> {};
+    auto dispatch_actor = context.has_value() ? context->get_string("dispatch_actor"sv) : Optional<String> {};
+    if (dispatch_correlation.has_value() && dispatch_actor.has_value()) {
+        native_binding.set("dispatch_correlation"sv, *dispatch_correlation);
+        native_binding.set("dispatch_actor"sv, *dispatch_actor);
+    }
+    // No fallback by tab/kind/hash: normal agent calls cannot redeem a human arm.
+    native_binding.set("remote_eligible"sv, dispatch_correlation.has_value() && !dispatch_correlation->is_empty() && dispatch_actor.has_value() && !dispatch_actor->is_empty() && expected_document.has_value() && find_allowed_mcp_view(resolved_view_id).has_value());
+    if (expected_document.has_value()) {
+        native_binding.set("document_namespace_id"sv, expected_document->namespace_id);
+        native_binding.set("document_local_id"sv, expected_document->local_id);
+    }
     m_pending_mcp_approvals.remove_all_matching([](auto const& weak) { return weak.is_null(); });
     m_pending_mcp_approvals.append(pending->make_weak_ptr<PendingMCPApproval>());
-    pending->timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(60), [pending] {
+    if (m_human_approval_session && native_binding.get_bool("remote_eligible"sv).value_or(false)) {
+        auto weak = pending->make_weak_ptr<PendingMCPApproval>();
+        m_human_approval_session->register_pending(native_binding, [weak] {
+            auto current = weak.strong_ref();
+            return current && !current->completed && MonotonicTime::now() < current->deadline && current->scope_is_current && current->scope_is_current(); }, [weak] { if (auto current = weak.strong_ref()) current->finish(false, true); });
+    }
+    if (pending->completed)
+        return; // A lost human stream can cancel during registration.
+    pending->expires_at_ms = *native_binding.get_integer<i64>("expires_at_ms"sv);
+    auto remaining = max<i64>(0, pending->expires_at_ms - UnixDateTime::now().milliseconds_since_epoch());
+    pending->deadline = min(pending->deadline, MonotonicTime::now() + AK::Duration::from_milliseconds(remaining));
+    pending->timer = Core::Timer::create_single_shot(pending->deadline - MonotonicTime::now(), [pending] {
         pending->finish(false, true);
     });
     pending->timer->start();
-    auto dismiss_dialog = view->on_request_mcp_action_approval(move(action_kind), move(summary), move(details), [pending](bool approved) {
+    auto dismiss_dialog = view->on_request_mcp_action_approval(native_binding, move(action_kind), move(summary), move(details), [pending](bool approved) {
         pending->finish(approved);
     });
     if (!pending->completed)
         pending->dismiss_dialog = move(dismiss_dialog);
+}
+
+bool Application::agent_page_blocked(StringView container, URL::URL const& url) const
+{
+    if (!m_browser_options.mcp_permissions_file.has_value())
+        return false;
+    auto policy = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+    return policy.is_error() || mcp_agent_permission(policy.value(), container, url).mode == "blocked"sv;
+}
+
+Function<void()> Application::enter_trusted_dispatch_context(JsonObject const& metadata)
+{
+    auto previous = m_agent_tool_context;
+    if (!m_agent_tool_context.has_value())
+        m_agent_tool_context = JsonObject {};
+    m_agent_tool_context->set("dispatch_correlation"sv, metadata.get_string("dispatch_correlation"sv).value_or(String {}));
+    m_agent_tool_context->set("dispatch_actor"sv, metadata.get_string("dispatch_actor"sv).value_or(String {}));
+    return [this, previous = move(previous)]() mutable { m_agent_tool_context = move(previous); };
+}
+
+Function<void()> Application::enter_agent_tool_context(bool service, StringView tool, JsonObject const& args)
+{
+    if (!scoped_agent_permissions_enabled())
+        return {};
+    auto previous = m_agent_tool_context;
+    JsonObject context;
+    context.set("service"sv, service);
+    context.set("tool"sv, tool);
+    context.set("arguments"sv, args);
+    if (!tool.is_one_of("open_tab"sv, "navigate"sv, "reload"sv, "go_back"sv, "go_forward"sv, "close_tab"sv, "switch_tab"sv, "run_flow"sv)) {
+        if (auto id = args.get_u64("tab_id"sv); id.has_value()) {
+            if (auto view = ViewImplementation::find_view_by_id(*id); view.has_value() && view->has_traversable()) {
+                context.set("tab_id"sv, *id);
+                context.set("container"sv, view->container_id());
+                context.set("origin"sv, view->url().origin().serialize());
+                if (!service && m_browser_options.mcp_permissions_file.has_value()) {
+                    auto policy = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+                    auto mode = policy.is_error() ? "blocked"_string : mcp_agent_permission(policy.value(), view->container_id(), view->url()).mode;
+                    context.set("requires_write"sv, mode == "full"sv && tool.is_one_of("click"sv, "type_text"sv));
+                    context.set("preparation_only"sv, mode == "approval"sv && tool == "type_text"sv);
+                    context.set("navigation_click"sv, mode != "full"sv && tool == "click"sv);
+                }
+                auto document = view->traversable().active_document().id();
+                context.set("namespace_id"sv, document.namespace_id);
+                context.set("local_id"sv, document.local_id);
+            }
+        }
+    }
+    m_agent_tool_context = move(context);
+    return [this, previous = move(previous)]() mutable { m_agent_tool_context = move(previous); };
+}
+
+void Application::human_approval_request(StringView action, JsonObject args, Function<void(MCP::HumanApprovalReply)> complete)
+{
+    if (m_mcp_paused && action != "close"sv) {
+        complete({ .status = 403 });
+        return;
+    }
+    if (!m_human_approval_session) {
+        if (action != "arm"sv) {
+            complete({ .status = 404 });
+            return;
+        }
+        m_human_approval_session = make<HumanApprovalSession>(HumanApprovalSession::Backend {
+            .resolve_scope = [this](JsonObject const& args) -> Optional<JsonObject> {
+                auto id = args.get_u64("tab_id"sv);
+                auto kind = args.get_string("kind"sv);
+                auto scope = args.get_string("operation_scope"sv);
+                auto correlation = args.get_string("dispatch_correlation"sv);
+                auto actor = args.get_string("actor"sv);
+                if (!correlation.has_value() || correlation->bytes().size() < 43 || correlation->bytes().size() > 128
+                    || !actor.has_value() || actor->is_empty())
+                    return {};
+                if (!id.has_value() || !kind.has_value() || kind->is_empty() || kind->bytes().size() > 128
+                    || !scope.has_value() || !scope->is_one_of("page"sv, "browser"sv))
+                    return {};
+                auto view = find_allowed_mcp_view(*id);
+                if (!view.has_value() || !view->has_traversable() || is_view_mcp_secret_tainted(*id)
+                    || !effective_tab_capabilities(*view).has(MCPCapability::ReadMetadata)
+                    || args.get_string("container_id"sv) != view->container_id())
+                    return {};
+                JsonObject read_scope;
+                read_scope.set("tab_id"sv, *id);
+                if (authorize_agent_tool("get_page_snapshot"sv, read_scope).has_value())
+                    return {};
+                if ((args.get_string("origin"sv).has_value() && args.get_string("origin"sv) != view->url().origin().serialize())
+                    || (args.get_string("page_url"sv).has_value() && args.get_string("page_url"sv) != view->url().to_string()))
+                    return {};
+                auto doc = view->traversable().active_document().id();
+                JsonObject expected;
+                expected.set("tab_id"sv, *id);
+                expected.set("container_id"sv, view->container_id());
+                expected.set("origin"sv, view->url().origin().serialize());
+                expected.set("page_url"sv, view->url().to_string());
+                expected.set("document_namespace_id"sv, doc.namespace_id);
+                expected.set("document_local_id"sv, doc.local_id);
+                expected.set("kind"sv, *kind);
+                expected.set("operation_scope"sv, *scope);
+                expected.set("dispatch_correlation"sv, *correlation);
+                expected.set("dispatch_actor"sv, *actor);
+                return expected;
+            },
+            .ui_command = [](u64 id, JsonObject command, Function<void(JsonObject)> complete) {
+                auto view = ViewImplementation::find_view_by_id(id);
+                if (!view.has_value() || !view->on_human_mcp_approval_command) { complete({}); return; }
+                view->on_human_mcp_approval_command(move(command), move(complete)); },
+            .present = [this](JsonObject expected, String lease, Function<void(MCP::HumanApprovalReply)> complete) { present_native_human_surface(move(expected), move(lease), move(complete)); },
+            .publish_event = [this](StringView stream, JsonObject event) { if (m_mcp) m_mcp->notify_human_approval_event(stream, move(event)); },
+        });
+    }
+    m_human_approval_session->request(action, args, move(complete));
+}
+
+void Application::human_site_permission_finished(u64 view_id, u64 prompt_id, bool allowed)
+{
+    if (m_human_approval_session)
+        m_human_approval_session->pending_finished(MUST(String::formatted("site-permission-{}-{}", view_id, prompt_id)), allowed);
+}
+
+void Application::present_native_human_surface(JsonObject expected, String lease, Function<void(MCP::HumanApprovalReply)> complete)
+{
+    auto id = expected.get_u64("tab_id"sv);
+    auto view = id.has_value() ? find_allowed_mcp_view(*id) : Optional<ViewImplementation&> {};
+    auto unavailable = [&] {
+        JsonObject error;
+        error.set("error"sv, "No current native permission prompt; do not repeat an uncertain page action"sv);
+        complete({ .status = 409, .body = move(error) });
+    };
+    auto vault = expected.get_string("kind"sv) == "vault_entry"sv;
+    if (!m_human_approval_session || !view.has_value() || !view->has_traversable()
+        || (!vault && expected.get_string("kind"sv) != "site_permission_notifications"sv) || expected.get_string("operation_scope"sv) != "page"sv) {
+        unavailable();
+        return;
+    }
+    auto request = view->pending_notification_prompt();
+    if ((!vault && !request.has_value()) || !view->on_human_mcp_approval_command) {
+        unavailable();
+        return;
+    }
+    auto prompt_id = request.has_value() ? request->prompt_id : 0;
+    auto current = [this, id = *id, expected, prompt_id, vault] {
+        auto view = find_allowed_mcp_view(id);
+        if (m_mcp_paused || !view.has_value() || !view->has_traversable() || is_view_mcp_secret_tainted(id)
+            || view->container_id() != expected.get_string("container_id"sv) || view->url().to_string() != expected.get_string("page_url"sv)
+            || !effective_tab_capabilities(*view).has(MCPCapability::ReadMetadata))
+            return false;
+        auto doc = view->traversable().active_document().id();
+        auto prompt = view->pending_notification_prompt();
+        JsonObject read_scope;
+        read_scope.set("tab_id"sv, id);
+        if (authorize_agent_tool("get_page_snapshot"sv, read_scope).has_value())
+            return false;
+        return doc.namespace_id == expected.get_u64("document_namespace_id"sv) && doc.local_id == expected.get_u64("document_local_id"sv)
+            && (vault || (prompt.has_value() && prompt->prompt_id == prompt_id));
+    };
+    if (!current()) {
+        unavailable();
+        return;
+    }
+    if (m_mcp_approval_generation.is_empty())
+        m_mcp_approval_generation = generate_random_uuid();
+    auto binding = expected;
+    binding.set("binding_version"sv, 1);
+    binding.set("request_id"sv, vault ? generate_random_uuid() : MUST(String::formatted("site-permission-{}-{}", *id, prompt_id)));
+    binding.set("browser_generation"sv, m_mcp_approval_generation);
+    binding.set("answer_id"sv, prompt_id);
+    binding.set("remote_eligible"sv, true);
+    binding.set("expires_at_ms"sv, UnixDateTime::now().milliseconds_since_epoch() + (vault ? 300000 : 60000));
+    m_human_approval_session->register_pending(binding, move(current), [id = *id, prompt_id, vault] {
+        if (vault)
+            return; // finish() already detaches/closes only the owned Vault view.
+        if (auto view = ViewImplementation::find_view_by_id(id); view.has_value())
+            view->cancel_permission_prompt(prompt_id);
+    });
+    JsonObject command;
+    command.set("action"sv, vault ? "present_vault"sv : "present_permission"sv);
+    command.set("binding"sv, binding);
+    command.set("lease_id"sv, lease);
+    view->on_human_mcp_approval_command(move(command), [this, binding, lease, complete = move(complete)](JsonObject reply) mutable {
+        if (reply.get_bool("presented"sv).value_or(false) && m_human_approval_session->binding_is_current(binding)) {
+            m_human_approval_session->ui_bound(binding);
+            JsonObject result;
+            result.set("presented"sv, true);
+            complete({ .status = 200, .body = move(result) });
+        } else {
+            // The close/logout can cross the pending UI presentation reply.
+            // Detach again with the exact lease, even if its earlier detach
+            // reached Qt before it had installed the new widget.
+            if (auto source = ViewImplementation::find_view_by_id(*binding.get_u64("tab_id"sv)); source.has_value() && source->on_human_mcp_approval_command) {
+                JsonObject detach;
+                detach.set("action"sv, "detach"sv);
+                detach.set("lease_id"sv, lease);
+                detach.set("binding"sv, binding);
+                source->on_human_mcp_approval_command(move(detach), [](auto) { });
+            }
+            m_human_approval_session->pending_finished(*binding.get_string("request_id"sv), false);
+            complete({ .status = 409 });
+        }
+    });
+}
+
+bool Application::human_vault_binding_current(JsonObject const& binding) const
+{
+    return !m_mcp_paused && binding.get_string("kind"sv) == "vault_entry"sv && m_human_approval_session
+        && m_human_approval_session->binding_is_current(binding);
+}
+
+bool Application::bind_human_vault_view(u64 source_id, u64 owned_id, JsonObject const& binding)
+{
+    auto source = find_allowed_mcp_view(source_id);
+    auto owned = ViewImplementation::find_view_by_id(owned_id);
+    if (!source.has_value() || !owned.has_value() || !human_vault_binding_current(binding)
+        || binding.get_u64("tab_id"sv) != source_id || owned->owner_view_id() != source_id
+        || owned->container_id() != source->container_id() || owned->is_private() != IsPrivate::No
+        || owned->is_mcp_access_allowed() || owned->url() != URL::about_blank()
+        || !m_human_approval_session->claim_vault_view(binding, owned_id))
+        return false;
+    owned->set_human_vault_binding(binding);
+    return true;
+}
+
+bool Application::human_vault_view_current(JsonObject const& binding, u64 id) const
+{
+    return human_vault_binding_current(binding) && m_human_approval_session->vault_view_is_current(binding, id);
+}
+
+void Application::human_approval_permissions_changed()
+{
+    if (m_human_approval_session)
+        m_human_approval_session->revalidate();
+}
+
+void Application::human_approval_stream_closed(StringView stream)
+{
+    if (m_human_approval_session)
+        m_human_approval_session->stream_closed(stream);
+}
+
+void Application::human_approval_ui_bound(JsonObject const& binding)
+{
+    if (m_human_approval_session)
+        m_human_approval_session->ui_bound(binding);
+}
+
+void Application::human_approval_ui_frame(StringView lease, JsonObject const& binding, JsonObject metadata, ByteBuffer png)
+{
+    if (m_human_approval_session)
+        m_human_approval_session->ui_frame(lease, binding, move(metadata), move(png));
+}
+
+Optional<String> Application::authorize_agent_tool(StringView name, JsonObject const& args) const
+{
+    if (!m_browser_options.mcp_permissions_file.has_value())
+        return {};
+    auto policy = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+    if (policy.is_error())
+        return "Agent permissions are unavailable; ask the operator to restore the policy"_string;
+    Optional<ViewImplementation&> view;
+    auto tab_id = args.get_u64("tab_id"sv);
+    if (tab_id.has_value())
+        view = find_allowed_mcp_view(*tab_id);
+    auto container = args.get_string("container_id"sv).value_or(active_ephemeral_container_id().value_or("agent"_string));
+    URL::URL url = URL::about_blank();
+    if (view.has_value()) {
+        container = view->container_id();
+        url = view->url();
+    } else if (tab_id.has_value()) {
+        return "Agent permission target tab is unavailable"_string;
+    }
+    if (name.is_one_of("open_tab"sv, "navigate"sv)) {
+        if (auto target = args.get_string("url"sv); target.has_value() && !target->is_empty()) {
+            auto parsed = URL::Parser::basic_parse(*target);
+            if (!parsed.has_value())
+                return "Invalid permission target URL"_string;
+            url = *parsed;
+        }
+    }
+    auto permission = mcp_agent_permission(policy.value(), container, url);
+    if (m_agent_tool_context.has_value() && m_agent_tool_context->get_string("tool"sv) == name
+        && m_agent_tool_context->get_u64("tab_id"sv) == args.get_u64("tab_id"sv)
+        && m_agent_tool_context->get_bool("requires_write"sv).value_or(false) && permission.mode != "full"sv)
+        return "Write permission was revoked while this operation was pending"_string;
+    if (permission.mode == "blocked"sv && (view.has_value() || name == "open_tab"sv))
+        return "This profile/page is blocked by the operator's A2F-managed permissions"_string;
+    if (mcp_agent_read_tool(name) || mcp_agent_navigation_tool(name) || name == "run_flow"sv || name == "click"sv)
+        return {};
+    if (name.is_one_of("capture_download_artifact"sv, "manage_download"sv, "capture_network_response"sv,
+            "capture_tab_artifact"sv, "clear_tab_artifacts"sv, "open_artifact_preview"sv)) {
+        if ((view.has_value() && permission.documents) || policy.value().get_bool("administration"sv).value_or(false))
+            return {};
+        return "File access requires an A2F-approved documents permission for this profile/page"_string;
+    }
+    if (name.is_one_of("create_container"sv, "migrate_tab_container"sv, "save_flow"sv, "delete_flow"sv,
+            "inject_extension"sv, "install_unpacked_extension"sv, "set_extension_enabled"sv, "reload_extension"sv, "remove_extension"sv,
+            "save_skill"sv, "delete_skill"sv, "click_guest_screen"sv, "type_guest_text"sv, "press_guest_key"sv)) {
+        if (policy.value().get_bool("administration"sv).value_or(false))
+            return {};
+        return "Browser administration requires an A2F-approved administration permission"_string;
+    }
+    if (view.has_value() && permission.mode == "full"sv)
+        return {};
+    // Preparation permits direct DOM text filling only. No buttons, keyboard
+    // submission, arbitrary scripts, or generic Flow writes inherit this grant.
+    if (view.has_value() && permission.mode == "approval"sv && name == "type_text"sv
+        && args.get_string("ref"sv).has_value() && !args.get_bool("use_keyboard"sv).value_or(false)
+        && !args.get_string("element_id"sv).has_value()) {
+        auto origin = view->url().origin().serialize();
+        auto path = view->url().serialize_path();
+        if (origin == "https://web.whatsapp.com"sv || (origin == "https://www.linkedin.com"sv && (path == "/article/new/"sv || path.starts_with("/article/edit/"sv))))
+            return {};
+        return "Protected preparation is available in the LinkedIn editor and WhatsApp self chat; other pages require an explicit full-write grant"_string;
+    }
+    return "This action requires an A2F-approved write permission for the current profile/page; preparation mode permits type_text with a textbox ref and human submission only"_string;
 }
 
 Optional<MCPAccessMode> Application::effective_container_mcp_policy(StringView container_id) const
@@ -6589,6 +7050,30 @@ String Application::effective_tab_mcp_access_mode_name(ViewImplementation const&
     return mcp_capability_set_mode_name(effective_tab_capabilities(view), m_browser_options.mcp_webmcp_only);
 }
 
+JsonObject Application::mcp_tab_permission_metadata(ViewImplementation const& view, Optional<URL::URL> const& pending_target) const
+{
+    JsonObject result;
+    // Native tab/container/global ceiling; deliberately not an A2F write grant.
+    result.set("mcp_access_mode"sv, effective_tab_mcp_access_mode_name(view));
+    Optional<String> agent_mode;
+    if (m_browser_options.mcp_permissions_file.has_value()) {
+        auto policy = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+        agent_mode = policy.is_error() ? "blocked"_string : mcp_agent_permission(policy.value(), view.container_id(), pending_target.value_or(view.url())).mode;
+        result.set("agent_permission_mode"sv, *agent_mode);
+    }
+    // A no-wait response describes the requested target, not a committed grant.
+    // Availability must be refreshed after the native navigation completes.
+    result.set("permissions_provisional"sv, pending_target.has_value());
+    auto caps = effective_tab_capabilities(view);
+    bool eval_allowed = !pending_target.has_value() && !view.is_loading() && !m_mcp_paused
+        && is_view_mcp_eligible(view, true, mcp_security_policy())
+        && caps.has(MCPCapability::ReadDOM) && caps.has(MCPCapability::MutateDOM) && caps.has(MCPCapability::EvalJS)
+        && (!agent_mode.has_value() || *agent_mode == "full"sv)
+        && !is_view_mcp_secret_tainted(view.view_id());
+    result.set("eval_js_allowed"sv, eval_allowed);
+    return result;
+}
+
 Optional<String> Application::check_mcp_read_allowed(u64 tab_id, StringView action_description, bool is_webmcp_operation) const
 {
     if (m_mcp_paused)
@@ -6597,6 +7082,11 @@ Optional<String> Application::check_mcp_read_allowed(u64 tab_id, StringView acti
     if (!view.has_value())
         return String::from_utf8_without_validation(mcp_denied_message.bytes());
 
+    if (m_browser_options.mcp_permissions_file.has_value()) {
+        auto permissions = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+        if (permissions.is_error() || mcp_agent_permission(permissions.value(), view->container_id(), view->url()).mode == "blocked"sv)
+            return "Page reading is blocked by the operator's agent permissions"_string;
+    }
     auto caps = effective_tab_capabilities(*view);
     if (caps.is_blocked())
         return MUST(String::formatted("MCP access mode for tab {} (container '{}') is Blocked (cannot {})", tab_id, view->container_id(), action_description));
@@ -6616,6 +7106,25 @@ Optional<String> Application::check_mcp_read_allowed(u64 tab_id, StringView acti
     return {};
 }
 
+Optional<String> Application::check_mcp_tab_lifecycle_allowed(u64 tab_id, StringView action_description) const
+{
+    if (m_mcp_paused)
+        return "MCP automation is currently paused by the user"_string;
+    // Includes live top-level/non-private view, tab opt-in, allowed container,
+    // current A2F profile/page permission and same-origin boundary checks.
+    auto view = find_allowed_mcp_view(tab_id);
+    if (!view.has_value())
+        return String::from_utf8_without_validation(mcp_denied_message.bytes());
+    auto caps = effective_tab_capabilities(*view);
+    if (caps.is_blocked())
+        return MUST(String::formatted("MCP access is Blocked for tab {} (cannot {})", tab_id, action_description));
+    if (!caps.has(MCPCapability::ReadDOM))
+        return MUST(String::formatted("Tab {} is in WebMCP-Only mode (cannot {})", tab_id, action_description));
+    // Closing a permitted tab does not read or mutate the document. In particular
+    // it grants neither MutateDOM nor EvalJS to ReadOnly artifact previews.
+    return {};
+}
+
 Optional<String> Application::check_mcp_mutation_allowed(u64 tab_id, StringView action_description, Optional<URL::URL> const& target_url, bool is_webmcp_operation) const
 {
     if (m_mcp_paused)
@@ -6624,6 +7133,12 @@ Optional<String> Application::check_mcp_mutation_allowed(u64 tab_id, StringView 
     if (!view.has_value())
         return String::from_utf8_without_validation(mcp_denied_message.bytes());
 
+    if (m_agent_tool_context.has_value() && !m_agent_tool_context->get_bool("service"sv).value_or(false)) {
+        auto tool = m_agent_tool_context->get_string("tool"sv).value_or("eval_js"_string);
+        auto args = m_agent_tool_context->get_object("arguments"sv).value_or(JsonObject {});
+        if (auto denial = authorize_agent_tool(tool, args); denial.has_value())
+            return denial;
+    }
     auto caps = effective_tab_capabilities(*view);
     if (caps.is_blocked())
         return MUST(String::formatted("MCP access mode for tab {} (container '{}') is Blocked (cannot {})", tab_id, view->container_id(), action_description));
@@ -6634,10 +7149,11 @@ Optional<String> Application::check_mcp_mutation_allowed(u64 tab_id, StringView 
             return MUST(String::formatted("MCP access mode for tab {} (container '{}') is Read-Only (cannot {})", tab_id, view->container_id(), action_description));
         return MUST(String::formatted("WebMCP tool calls are disabled or blocked for tab {} (container '{}') (cannot {})", tab_id, view->container_id(), action_description));
     }
-    if (!is_webmcp_operation && (!caps.has(MCPCapability::MutateDOM) || (target_url.has_value() && !caps.has(MCPCapability::Navigate))))
+    bool read_navigation = scoped_agent_permissions_enabled() && target_url.has_value() && caps.has(MCPCapability::ReadDOM);
+    if (!is_webmcp_operation && !read_navigation && (!caps.has(MCPCapability::MutateDOM) || (target_url.has_value() && !caps.has(MCPCapability::Navigate))))
         return MUST(String::formatted("MCP access mode for tab {} (container '{}') is Read-Only (cannot {})", tab_id, view->container_id(), action_description));
 
-    if (caps.pin_origin) {
+    if (caps.pin_origin && !(scoped_agent_permissions_enabled() && target_url.has_value())) {
         auto const& pinned = view->mcp_pinned_origin();
         auto current_origin = view->url().origin();
         if (view->url() != URL::about_blank()) {
@@ -6679,6 +7195,10 @@ void Application::authorize_mcp_navigation(u64 tab_id, String action_description
         return;
     }
 
+    if (scoped_agent_permissions_enabled()) {
+        on_complete({}, true);
+        return;
+    }
     bool needs_egress_approval = mcp_egress_requires_approval(target_url, view->url());
     bool needs_cross_origin_approval = !needs_egress_approval
         && !is_agent_isolated_container_id(view->container_id())
@@ -6809,7 +7329,7 @@ void Application::request_mcp_user_approval_any_view(String action_kind, String 
     }
 
     Optional<u64> target_tab_id = target_view.has_value() ? Optional<u64> { target_view->view_id() } : OptionalNone {};
-    request_mcp_approval_on_view(target_view, target_tab_id, move(action_kind), move(summary), move(details), move(callback));
+    request_mcp_approval_on_view(target_view, target_tab_id, move(action_kind), move(summary), move(details), move(callback), {}, true);
 }
 
 void Application::did_restrict_mcp_network_access_for_view(u64 view_id)
@@ -6819,6 +7339,7 @@ void Application::did_restrict_mcp_network_access_for_view(u64 view_id)
 
 void Application::did_revoke_mcp_access_for_view(u64 view_id)
 {
+    invalidate_flow_history_for_view(view_id);
     clear_mcp_network_intercept_rules_for_view(view_id);
     fail_mcp_requests_for_view(view_id, mcp_denied_message);
     if (m_flow_runner)
@@ -6833,8 +7354,24 @@ void Application::did_revoke_mcp_access_for_view(u64 view_id)
     notify_mcp_audit_observers();
 }
 
+void Application::will_close_mcp_view(Badge<ViewImplementation>, u64 view_id)
+{
+    // A native browsing-context close removes the view from routing before the
+    // frontend releases it. Seal while the original view is still registered.
+    seal_flow_history_for_view(view_id);
+}
+
+void Application::did_change_mcp_tab_metadata(Badge<ViewImplementation>, u64)
+{
+    if (m_mcp)
+        m_mcp->notify_resource_updated("ladybird://tabs"sv);
+}
+
 void Application::did_close_mcp_view(u64 view_id)
 {
+    seal_flow_history_for_view(view_id);
+    if (m_mcp)
+        m_mcp->notify_resource_updated("ladybird://tabs"sv);
     clear_mcp_network_intercept_rules_for_view(view_id);
     if (m_flow_runner)
         m_flow_runner->did_close_view(view_id);
@@ -7043,7 +7580,38 @@ void Application::enqueue_automation_webdriver_command(u64 view_id, String name,
         return;
     }
 
+    auto agent_context = require_mcp_permission ? m_agent_tool_context : Optional<JsonObject> {};
+    auto original_callback = move(on_complete);
+    on_complete = [this, agent_context, original_callback = move(original_callback)](Web::WebDriver::Response response) mutable {
+        auto previous = m_agent_tool_context;
+        m_agent_tool_context = agent_context;
+        ScopeGuard restore = [&] { m_agent_tool_context = move(previous); };
+        if (agent_context.has_value() && !agent_context->get_bool("service"sv).value_or(false)) {
+            auto tool = agent_context->get_string("tool"sv).value_or("eval_js"_string);
+            auto args = agent_context->get_object("arguments"sv).value_or(JsonObject {});
+            if (auto denial = authorize_agent_tool(tool, args); denial.has_value()) {
+                original_callback(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Permissions changed while the request was in flight; result withheld"sv));
+                return;
+            }
+        }
+        original_callback(move(response));
+    };
     Optional<Web::HTML::CrossProcessId> payload_expected_document_id;
+    if (agent_context.has_value() && !agent_context->get_bool("service"sv).value_or(false)
+        && agent_context->get_u64("tab_id"sv) == view_id) {
+        auto view = ViewImplementation::find_view_by_id(view_id);
+        if (!view.has_value() || !view->has_traversable()) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, "Permission target disappeared"sv));
+            return;
+        }
+        auto document = view->traversable().active_document().id();
+        if (agent_context->get_u64("namespace_id"sv) != document.namespace_id || agent_context->get_u64("local_id"sv) != document.local_id
+            || agent_context->get_string("container"sv) != view->container_id() || agent_context->get_string("origin"sv) != view->url().origin().serialize()) {
+            on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Page changed during the authorized operation"sv));
+            return;
+        }
+        payload_expected_document_id = document;
+    }
     if (app_service_id.has_value()) {
         if (upload_authorization.has_value()) {
             on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::InvalidArgument, "Conflicting automation document authorizations"sv));
@@ -7095,6 +7663,7 @@ void Application::enqueue_automation_webdriver_command(u64 view_id, String name,
         .expected_container = move(expected_container),
         .app_service_capability = app_service_capability,
         .upload_authorization = move(upload_authorization),
+        .agent_context = move(agent_context),
     });
     if (!queue->in_flight_command_id.has_value())
         dispatch_next_mcp_content_command(view_id);
@@ -7109,11 +7678,33 @@ void Application::dispatch_next_mcp_content_command(u64 view_id)
 
     while (!queue.in_flight_command_id.has_value() && !queue.queued.is_empty()) {
         auto command = queue.queued.take_first();
+        auto previous_agent_context = m_agent_tool_context;
+        m_agent_tool_context = command.agent_context;
+        ScopeGuard restore_agent_context = [&] { m_agent_tool_context = move(previous_agent_context); };
         auto view = find_automation_view(view_id, command.require_mcp_permission);
         if (!view.has_value()) {
             if (command.on_complete)
                 command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::NoSuchWindow, String::from_utf8_without_validation(mcp_denied_message.bytes())));
             continue;
+        }
+        if (command.agent_context.has_value() && !command.agent_context->get_bool("service"sv).value_or(false)) {
+            auto tool = command.agent_context->get_string("tool"sv).value_or("eval_js"_string);
+            auto arguments = command.agent_context->get_object("arguments"sv).value_or(JsonObject {});
+            if (auto denial = authorize_agent_tool(tool, arguments); denial.has_value()) {
+                if (command.on_complete)
+                    command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, *denial));
+                continue;
+            }
+            auto const& context = *command.agent_context;
+            if (context.get_u64("tab_id"sv) == view_id) {
+                auto document = view->traversable().active_document().id();
+                if (context.get_u64("namespace_id"sv) != document.namespace_id || context.get_u64("local_id"sv) != document.local_id
+                    || context.get_string("container"sv) != view->container_id() || context.get_string("origin"sv) != view->url().origin().serialize()) {
+                    if (command.on_complete)
+                        command.on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Page changed before execution"sv));
+                    continue;
+                }
+            }
         }
         if (command.app_service_id.has_value()) {
             VERIFY(command.expected_document_id.has_value());
@@ -7233,7 +7824,7 @@ void Application::wait_for_mcp_navigation(u64 view_id, MCP::OnToolCallComplete o
             result.set("title"sv, allowed_view->title().to_well_formed_utf8());
             result.set("container_id"sv, allowed_view->container_id());
             result.set("ephemeral"sv, is_ephemeral_container_id(allowed_view->container_id()));
-            result.set("mcp_access_mode"sv, effective_tab_mcp_access_mode_name(*allowed_view));
+            mcp_tab_permission_metadata(*allowed_view).for_each_member([&](String const& key, JsonValue const& value) { result.set(key, value); });
             result.set("is_loading"sv, allowed_view->is_loading());
             bool hide_hints = m_browser_options.mcp_webmcp_only
                 || allowed_view->mcp_access_mode() == MCPAccessMode::WebMCPOnly
@@ -7410,7 +8001,7 @@ Web::HTML::NavigationURLPolicy Application::mcp_navigation_url_policy_for(ViewIm
         .allow_private_network = mcp_policy.allow_private_network,
     };
 
-    navigation_policy.require_redirect_origin_approval = m_mcp_egress_tainted || !is_agent_isolated_container_id(view.container_id());
+    navigation_policy.require_redirect_origin_approval = !scoped_agent_permissions_enabled() && (m_mcp_egress_tainted || !is_agent_isolated_container_id(view.container_id()));
     if (!navigation_policy.require_redirect_origin_approval)
         return navigation_policy;
 
@@ -7462,6 +8053,7 @@ bool Application::is_view_mcp_secret_tainted(u64 view_id) const
 
 void Application::mark_view_mcp_secret_tainted(u64 view_id, StringView secret_to_scrub)
 {
+    invalidate_flow_history_for_view(view_id);
     m_mcp_secret_tainted_views.set(view_id);
     m_mcp_snapshot_baselines.remove(view_id);
     if (auto entries = m_mcp_network_requests.get(view_id); entries.has_value()) {
@@ -7534,6 +8126,8 @@ void Application::did_start_load_for_extensions(ViewImplementation& view, URL::U
 {
     if (view.owner_view_id().has_value())
         return;
+    if (m_mcp)
+        m_mcp->notify_resource_updated("ladybird://tabs"sv);
     clear_mcp_network_intercept_rules_for_view(view.view_id());
     clear_view_mcp_secret_taint(view.view_id());
     if (url.scheme() != "http"sv && url.scheme() != "https"sv)
@@ -7546,6 +8140,8 @@ void Application::did_finish_load_for_extensions(ViewImplementation& view, URL::
 {
     if (view.owner_view_id().has_value())
         return;
+    if (m_mcp)
+        m_mcp->notify_resource_updated("ladybird://tabs"sv);
     if (url.scheme() != "http"sv && url.scheme() != "https"sv)
         return;
     inject_webmcp_shim_if_needed(view, url);
@@ -7692,7 +8288,12 @@ Vector<MCP::TabInfo> Application::list_allowed_tabs() const
     ViewImplementation::for_each_view([&](ViewImplementation& view) {
         if (is_view_mcp_eligible(view, true, policy)) {
             auto info = view_to_mcp_tab_info(view, active_id);
-            info.mcp_access_mode = effective_tab_mcp_access_mode_name(view);
+            auto permissions = mcp_tab_permission_metadata(view);
+            info.mcp_access_mode = *permissions.get_string("mcp_access_mode"sv);
+            if (auto mode = permissions.get_string("agent_permission_mode"sv); mode.has_value())
+                info.agent_permission_mode = *mode;
+            info.eval_js_allowed = permissions.get_bool("eval_js_allowed"sv).value_or(false);
+            info.permissions_provisional = permissions.get_bool("permissions_provisional"sv).value_or(false);
             bool hide_hints = webmcp_only
                 || view.mcp_access_mode() == MCPAccessMode::WebMCPOnly
                 || effective_container_mcp_policy(view.container_id()) == MCPAccessMode::WebMCPOnly;
@@ -7715,7 +8316,12 @@ Optional<MCP::TabInfo> Application::active_allowed_tab() const
     if (!is_view_mcp_eligible(*active_view, true, mcp_security_policy()))
         return {};
     auto info = view_to_mcp_tab_info(*active_view, active_view->view_id());
-    info.mcp_access_mode = effective_tab_mcp_access_mode_name(*active_view);
+    auto permissions = mcp_tab_permission_metadata(*active_view);
+    info.mcp_access_mode = *permissions.get_string("mcp_access_mode"sv);
+    if (auto mode = permissions.get_string("agent_permission_mode"sv); mode.has_value())
+        info.agent_permission_mode = *mode;
+    info.eval_js_allowed = permissions.get_bool("eval_js_allowed"sv).value_or(false);
+    info.permissions_provisional = permissions.get_bool("permissions_provisional"sv).value_or(false);
     bool hide_hints = m_browser_options.mcp_webmcp_only
         || active_view->mcp_access_mode() == MCPAccessMode::WebMCPOnly
         || effective_container_mcp_policy(active_view->container_id()) == MCPAccessMode::WebMCPOnly;
@@ -7848,6 +8454,7 @@ void Application::cleanup_unused_ephemeral_containers(Optional<u64> ignore_view_
 
 void Application::on_mcp_session_closed()
 {
+    m_flow_history_generation = {};
     cancel_all_mcp_approvals();
     if (m_flow_runner)
         m_flow_runner->cancel_mcp_runs("MCP session closed"sv);
@@ -8010,7 +8617,6 @@ void Application::open_tab(Optional<String> url, bool activate, bool wait_for_lo
         view->set_mcp_access_mode(initial_mode);
         if (parsed_url.has_value() && *parsed_url != URL::about_blank() && !parsed_url->origin().is_opaque() && effective_tab_capabilities(*view).pin_origin)
             view->set_mcp_pinned_origin(parsed_url->origin());
-        auto effective_mode_name = effective_tab_mcp_access_mode_name(*view);
 
         if (!parsed_url.has_value() || *parsed_url == URL::about_blank()) {
             JsonObject result;
@@ -8020,7 +8626,7 @@ void Application::open_tab(Optional<String> url, bool activate, bool wait_for_lo
             result.set("container_id"sv, view->container_id());
             result.set("ephemeral"sv, is_ephemeral_container_id(view->container_id()));
             result.set("mcp_access_allowed"sv, true);
-            result.set("mcp_access_mode"sv, move(effective_mode_name));
+            mcp_tab_permission_metadata(*view).for_each_member([&](String const& key, JsonValue const& value) { result.set(key, value); });
             cb(mcp_ok_json(JsonValue { move(result) }));
             return;
         }
@@ -8039,7 +8645,7 @@ void Application::open_tab(Optional<String> url, bool activate, bool wait_for_lo
         result.set("container_id"sv, view->container_id());
         result.set("ephemeral"sv, is_ephemeral_container_id(view->container_id()));
         result.set("mcp_access_allowed"sv, true);
-        result.set("mcp_access_mode"sv, move(effective_mode_name));
+        mcp_tab_permission_metadata(*view, parsed_url).for_each_member([&](String const& key, JsonValue const& value) { result.set(key, value); });
         result.set("is_loading"sv, true);
         if (!(m_browser_options.mcp_webmcp_only || initial_mode == MCPAccessMode::WebMCPOnly)) {
             if (auto hints = matching_skills_json_for_url(*parsed_url); !hints.is_empty())
@@ -8050,7 +8656,7 @@ void Application::open_tab(Optional<String> url, bool activate, bool wait_for_lo
         cb(mcp_ok_json(JsonValue { move(result) }));
     };
 
-    if (parsed_url.has_value() && mcp_egress_requires_approval(*parsed_url)) {
+    if (!scoped_agent_permissions_enabled() && parsed_url.has_value() && mcp_egress_requires_approval(*parsed_url)) {
         auto target_origin = parsed_url->origin().serialize();
         auto summary = MUST(String::formatted("Open new MCP tab to external origin {}", target_origin));
         auto details = MUST(String::formatted("Target URL: {}\nNote: A sensitive non-'agent' tab was read in this MCP session. Approve opening an external origin?", parsed_url->to_string()));
@@ -8087,13 +8693,14 @@ void Application::switch_tab(u64 tab_id, MCP::OnToolCallComplete on_complete)
 
     JsonObject result;
     result.set("switched"sv, true);
+    mcp_tab_permission_metadata(*view).for_each_member([&](String const& key, JsonValue const& value) { result.set(key, value); });
     result.set("tab_id"sv, tab_id);
     on_complete(mcp_ok_json(JsonValue { move(result) }));
 }
 
 void Application::close_tab(u64 tab_id, MCP::OnToolCallComplete on_complete)
 {
-    if (auto err = check_mcp_mutation_allowed(tab_id, "close tab"sv); err.has_value()) {
+    if (auto err = check_mcp_tab_lifecycle_allowed(tab_id, "close tab"sv); err.has_value()) {
         on_complete(mcp_error_result(*err));
         return;
     }
@@ -8296,6 +8903,7 @@ void Application::migrate_tab_container(u64 tab_id, String target_container_id, 
             result.set("url"sv, source_url.to_string());
             result.set("title"sv, sanitize_mcp_untrusted_text(new_view->title().to_well_formed_utf8()).text);
             result.set("is_loading"sv, source_url != URL::about_blank());
+            mcp_tab_permission_metadata(*new_view, source_url == URL::about_blank() ? Optional<URL::URL> {} : Optional<URL::URL> { source_url }).for_each_member([&](String const& key, JsonValue const& value) { result.set(key, value); });
             cb(mcp_ok_json(JsonValue { move(result) }));
             return;
         }
@@ -8353,6 +8961,10 @@ void Application::navigate_tab(u64 tab_id, String url, bool wait_for_load, MCP::
     auto parsed_url = maybe_url.release_value();
 
     auto perform_navigate = [this, tab_id, parsed_url, wait_for_load](MCP::OnToolCallComplete cb) mutable {
+        if (scoped_agent_permissions_enabled()) {
+            if (auto target_view = find_allowed_mcp_view(tab_id); target_view.has_value())
+                target_view->set_mcp_pinned_origin(parsed_url.origin());
+        }
         if (auto err = check_mcp_mutation_allowed(tab_id, "navigate tab"sv, parsed_url); err.has_value()) {
             cb(mcp_error_result(*err));
             return;
@@ -8363,6 +8975,7 @@ void Application::navigate_tab(u64 tab_id, String url, bool wait_for_load, MCP::
             return;
         }
         bool is_same_document_hash_navigation = current_view->url().scheme().is_one_of("http"sv, "https"sv)
+            && parsed_url.fragment().has_value()
             && parsed_url.equals(current_view->url(), URL::ExcludeFragment::Yes);
         auto navigation_policy = mcp_navigation_url_policy_for(*current_view, parsed_url);
         if (wait_for_load && parsed_url != URL::about_blank() && !is_same_document_hash_navigation) {
@@ -8378,6 +8991,7 @@ void Application::navigate_tab(u64 tab_id, String url, bool wait_for_load, MCP::
         result.set("container_id"sv, current_view->container_id());
         result.set("ephemeral"sv, is_ephemeral_container_id(current_view->container_id()));
         result.set("same_document"sv, is_same_document_hash_navigation);
+        mcp_tab_permission_metadata(*current_view, Optional<URL::URL> { parsed_url }).for_each_member([&](String const& key, JsonValue const& value) { result.set(key, value); });
         bool hide_hints = m_browser_options.mcp_webmcp_only
             || current_view->mcp_access_mode() == MCPAccessMode::WebMCPOnly
             || effective_container_mcp_policy(current_view->container_id()) == MCPAccessMode::WebMCPOnly;
@@ -8423,6 +9037,7 @@ void Application::reload_tab(u64 tab_id, bool wait_for_load, MCP::OnToolCallComp
     JsonObject result;
     result.set("tab_id"sv, tab_id);
     result.set("reloading"sv, true);
+    mcp_tab_permission_metadata(*view, Optional<URL::URL> { view->url() }).for_each_member([&](String const& key, JsonValue const& value) { result.set(key, value); });
     on_complete(mcp_ok_json(JsonValue { move(result) }));
 }
 
@@ -8882,6 +9497,20 @@ void Application::record_mcp_console_output(u64 view_id, ConsoleOutput const& ou
         entries.take_first();
     }
     entries.append(move(entry));
+
+    // Reuse the existing page -> browser console IPC and MCP resource SSE.
+    // This is only an invalidation signal: page text is never broadcast here.
+    // A consumer reads the resource once in response, rather than scanning it.
+    if (m_mcp && !check_mcp_read_allowed(view_id, "observe console resource"sv).has_value()) {
+        auto view = find_allowed_mcp_view(view_id);
+        bool events_allowed = !m_browser_options.mcp_permissions_file.has_value();
+        if (view.has_value() && m_browser_options.mcp_permissions_file.has_value()) {
+            auto policy = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+            events_allowed = !policy.is_error() && mcp_agent_permission(policy.value(), view->container_id(), view->url()).events;
+        }
+        if (events_allowed)
+            m_mcp->notify_resource_updated(MUST(String::formatted("ladybird://console/tab/{}", view_id)));
+    }
 }
 
 static Optional<Web::HTML::CrossProcessId> active_top_level_document_id_for_mcp_view(u64 view_id)
@@ -8942,7 +9571,7 @@ void Application::record_mcp_network_response_headers(u64 view_id, u64 request_i
 
 void Application::record_mcp_network_response_body(u64 view_id, u64 request_id, u64 transport_epoch, ReadonlyBytes data)
 {
-    if (data.is_empty() || is_view_mcp_secret_tainted(view_id))
+    if (data.is_empty() || is_view_mcp_secret_tainted(view_id) || check_mcp_read_allowed(view_id, "buffer network response"sv).has_value())
         return;
     auto entries = m_mcp_network_requests.get(view_id);
     if (!entries.has_value())
@@ -9002,7 +9631,7 @@ void Application::record_mcp_network_response_body(u64 view_id, u64 request_id, 
 
 void Application::record_mcp_network_response_body_completed(u64 view_id, u64 request_id, u64 transport_epoch)
 {
-    if (is_view_mcp_secret_tainted(view_id))
+    if (is_view_mcp_secret_tainted(view_id) || check_mcp_read_allowed(view_id, "complete network response buffer"sv).has_value())
         return;
 
     auto entries = m_mcp_network_requests.get(view_id);
@@ -9056,11 +9685,11 @@ void Application::record_app_service_network_started(u64 view_id, u64 request_id
     if (inflight.size() >= 256)
         inflight.clear();
     inflight.set(request_id, ServiceInFlightRequest {
-        .url = url,
-        .method = MUST(String::from_byte_string(method)),
-        .initiator_type = initiator_type,
-        .status_code = {},
-    });
+                                 .url = url,
+                                 .method = MUST(String::from_byte_string(method)),
+                                 .initiator_type = initiator_type,
+                                 .status_code = {},
+                             });
 }
 
 void Application::record_app_service_network_headers(u64 view_id, u64 request_id, u32 status_code)
@@ -10173,6 +10802,61 @@ return { cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height /
 
 void Application::click_element(u64 tab_id, Optional<String> ref, Optional<String> selector, Optional<String> element_id, String strategy, Optional<i32> x, Optional<i32> y, String button, u32 click_count, Vector<String> modifiers, MCP::OnToolCallComplete on_complete)
 {
+    if (scoped_agent_permissions_enabled() && m_agent_tool_context.has_value()
+        && !m_agent_tool_context->get_bool("service"sv).value_or(false)) {
+        auto current = ViewImplementation::find_view_by_id(tab_id);
+        auto policy = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+        if (current.has_value() && !policy.is_error() && m_agent_tool_context->get_bool("navigation_click"sv).value_or(true)) {
+            if (auto denial = check_mcp_read_allowed(tab_id, "follow a navigation link"sv); denial.has_value()) {
+                on_complete(mcp_error_result(*denial));
+                return;
+            }
+            JsonObject cfg;
+            if (ref.has_value())
+                cfg.set("ref"sv, *ref);
+            if (selector.has_value())
+                cfg.set("selector"sv, *selector);
+            if (x.has_value())
+                cfg.set("x"sv, *x);
+            if (y.has_value())
+                cfg.set("y"sv, *y);
+            StringBuilder script;
+            script.append("const cfg = arguments[0] || {};\n"sv);
+            script.append(mcp_target_resolver_js);
+            script.append(R"JS(
+let el;
+if (cfg.ref || cfg.selector) { const resolved = resolveTarget(cfg); if (resolved.error) return { error: resolved.error }; el = resolved.el; }
+else if (Number.isInteger(cfg.x) && Number.isInteger(cfg.y)) el = document.elementFromPoint(cfg.x, cfg.y);
+const link = el?.closest('a[href]');
+if (!link || !/^https?:$/.test(new URL(link.href).protocol)) return { error: 'Reading mode permits following HTTP links, not activating buttons or forms' };
+return { navigation_url: link.href };
+)JS"sv);
+            execute_mcp_js_json(*this, tab_id, MUST(script.to_string()), move(cfg), [this, tab_id, on_complete = move(on_complete)](MCP::ToolCallResult result) mutable {
+                if (result.is_error) {
+                    on_complete(move(result));
+                    return;
+                }
+                auto json = JsonValue::from_string(result.text);
+                auto url = !json.is_error() && json.value().is_object() ? json.value().as_object().get_string("navigation_url"sv) : Optional<String> {};
+                if (!url.has_value()) {
+                    on_complete(mcp_error_result("This target is not a navigation link"sv));
+                    return;
+                }
+                JsonObject args;
+                args.set("tab_id"sv, tab_id);
+                args.set("url"sv, *url);
+                if (auto denial = authorize_agent_tool("navigate"sv, args); denial.has_value()) {
+                    on_complete(mcp_error_result(*denial));
+                    return;
+                }
+                auto restore = enter_agent_tool_context(false, "navigate"sv, args);
+                ScopeGuard context_guard = [&] { if (restore) restore(); };
+                navigate_tab(tab_id, *url, true, move(on_complete));
+            });
+            return;
+        }
+    }
+
     if (auto err = check_mcp_mutation_allowed(tab_id, "click element"sv); err.has_value()) {
         on_complete(mcp_error_result(*err));
         return;
@@ -10408,6 +11092,14 @@ void Application::type_text(u64 tab_id, Optional<String> ref, Optional<String> s
             JsonObject cfg;
             cfg.set("ref"sv, *ref);
             cfg.set("text"sv, move(text));
+            bool preparation_only = false;
+            if (m_browser_options.mcp_permissions_file.has_value()) {
+                auto policy = read_mcp_agent_permissions(*m_browser_options.mcp_permissions_file);
+                auto current_view = find_allowed_mcp_view(tab_id);
+                preparation_only = !policy.is_error() && current_view.has_value() && mcp_agent_permission(policy.value(), current_view->container_id(), current_view->url()).mode == "approval"sv;
+            }
+            preparation_only = preparation_only || (m_agent_tool_context.has_value() && m_agent_tool_context->get_bool("preparation_only"sv).value_or(false));
+            cfg.set("prepare_only"sv, preparation_only);
             cfg.set("clear"sv, clear_first);
             StringBuilder js;
             js.append("const cfg = arguments[0] || {};\n"sv);
@@ -10416,6 +11108,18 @@ void Application::type_text(u64 tab_id, Optional<String> ref, Optional<String> s
 const res = resolveTarget(cfg);
 if (res.error) return { error: res.error };
 const el = res.el;
+if (cfg.prepare_only) {
+  const win = getOwnerWindow(el);
+  if (win.location.origin === 'https://www.linkedin.com') {
+    if (!el.matches('textarea.article-editor-headline__textarea, .ProseMirror[contenteditable="true"][role="textbox"]')) return { error: 'Preparation is limited to LinkedIn editor fields' };
+  } else if (win.location.origin === 'https://web.whatsapp.com') {
+    const prefs = win.require('WAWebUserPrefsMeUser');
+    const serialize = v => typeof v === 'string' ? v : v?._serialized ?? v?.$1;
+    const own = new Set([prefs.getMaybeMePnUser?.(), prefs.getMaybeMeLidUser?.(), prefs.getMaybeMeUser?.()].map(serialize).filter(Boolean));
+    const active = win.require('WAWebCollections').Chat.getActive?.();
+    if (!own.has(serialize(active?.id)) || !el.isContentEditable || el.getAttribute('role') !== 'textbox') return { error: 'Preparation is limited to the WhatsApp self chat' };
+  } else return { error: 'This page has no protected preparation surface' };
+}
 if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', inline: 'nearest' });
 if (typeof el.focus === 'function') el.focus();
 if (el.isContentEditable) {
@@ -10891,12 +11595,12 @@ return out;
                 }
 
                 m_mcp_snapshot_baselines.set(tab_id, MCPSnapshotBaseline {
-                    .url = move(cur_url),
-                    .title = move(cur_title),
-                    .root_selector = move(root_key),
-                    .text_excerpt = move(cur_text),
-                    .elements = move(cur_elements),
-                });
+                                                         .url = move(cur_url),
+                                                         .title = move(cur_title),
+                                                         .root_selector = move(root_key),
+                                                         .text_excerpt = move(cur_text),
+                                                         .elements = move(cur_elements),
+                                                     });
 
                 obj = shield_mcp_json_object(this, "get_page_snapshot"sv, tab_id, obj);
                 res.text = JsonValue { move(obj) }.serialized();
@@ -11475,104 +12179,104 @@ void Application::drag(u64 tab_id, Optional<String> from_ref, Optional<String> f
             ensure_mcp_view_system_focus(*view);
 
         auto run_perform_actions = [this, tab_id, clamped_steps, clamped_duration_ms, modifier_values = move(modifier_values)](i32 start_x, i32 start_y, i32 end_x, i32 end_y, MCP::OnToolCallComplete inner_cb) {
-        JsonArray ptr_actions;
+            JsonArray ptr_actions;
 
-        JsonObject move_start;
-        move_start.set("type"sv, "pointerMove"sv);
-        move_start.set("origin"sv, "viewport"sv);
-        move_start.set("x"sv, static_cast<i64>(start_x));
-        move_start.set("y"sv, static_cast<i64>(start_y));
-        move_start.set("duration"sv, 0);
-        ptr_actions.must_append(move(move_start));
+            JsonObject move_start;
+            move_start.set("type"sv, "pointerMove"sv);
+            move_start.set("origin"sv, "viewport"sv);
+            move_start.set("x"sv, static_cast<i64>(start_x));
+            move_start.set("y"sv, static_cast<i64>(start_y));
+            move_start.set("duration"sv, 0);
+            ptr_actions.must_append(move(move_start));
 
-        JsonObject ptr_down;
-        ptr_down.set("type"sv, "pointerDown"sv);
-        ptr_down.set("button"sv, 0);
-        ptr_actions.must_append(move(ptr_down));
+            JsonObject ptr_down;
+            ptr_down.set("type"sv, "pointerDown"sv);
+            ptr_down.set("button"sv, 0);
+            ptr_actions.must_append(move(ptr_down));
 
-        u64 base_step_ms = clamped_duration_ms / clamped_steps;
-        u64 extra_ms = clamped_duration_ms % clamped_steps;
-        for (u32 i = 1; i <= clamped_steps; ++i) {
-            double t = static_cast<double>(i) / static_cast<double>(clamped_steps);
-            i32 x = static_cast<i32>(round(start_x + (end_x - start_x) * t));
-            i32 y = static_cast<i32>(round(start_y + (end_y - start_y) * t));
+            u64 base_step_ms = clamped_duration_ms / clamped_steps;
+            u64 extra_ms = clamped_duration_ms % clamped_steps;
+            for (u32 i = 1; i <= clamped_steps; ++i) {
+                double t = static_cast<double>(i) / static_cast<double>(clamped_steps);
+                i32 x = static_cast<i32>(round(start_x + (end_x - start_x) * t));
+                i32 y = static_cast<i32>(round(start_y + (end_y - start_y) * t));
 
-            JsonObject step_move;
-            step_move.set("type"sv, "pointerMove"sv);
-            step_move.set("origin"sv, "viewport"sv);
-            step_move.set("x"sv, static_cast<i64>(x));
-            step_move.set("y"sv, static_cast<i64>(y));
-            step_move.set("duration"sv, base_step_ms + (i == 1 ? extra_ms : 0));
-            ptr_actions.must_append(move(step_move));
+                JsonObject step_move;
+                step_move.set("type"sv, "pointerMove"sv);
+                step_move.set("origin"sv, "viewport"sv);
+                step_move.set("x"sv, static_cast<i64>(x));
+                step_move.set("y"sv, static_cast<i64>(y));
+                step_move.set("duration"sv, base_step_ms + (i == 1 ? extra_ms : 0));
+                ptr_actions.must_append(move(step_move));
+            }
+
+            JsonObject ptr_up;
+            ptr_up.set("type"sv, "pointerUp"sv);
+            ptr_up.set("button"sv, 0);
+            ptr_actions.must_append(move(ptr_up));
+
+            JsonObject ptr_params;
+            ptr_params.set("pointerType"sv, "mouse"sv);
+
+            auto payload = build_synchronized_actions_payload("pointer"sv, "mcp-mouse"sv, move(ptr_params), move(ptr_actions), modifier_values);
+
+            enqueue_mcp_webdriver_command(tab_id, "perform_actions"_string, move(payload), {}, [start_x, start_y, end_x, end_y, clamped_steps, clamped_duration_ms, inner_cb = move(inner_cb)](Web::WebDriver::Response response) {
+                if (response.is_error()) {
+                    inner_cb(format_mcp_webdriver_error(response.error()));
+                    return;
+                }
+                JsonObject result;
+                result.set("dragged"sv, true);
+                JsonObject from_obj;
+                from_obj.set("x"sv, static_cast<i64>(start_x));
+                from_obj.set("y"sv, static_cast<i64>(start_y));
+                JsonObject to_obj;
+                to_obj.set("x"sv, static_cast<i64>(end_x));
+                to_obj.set("y"sv, static_cast<i64>(end_y));
+                result.set("from"sv, move(from_obj));
+                result.set("to"sv, move(to_obj));
+                result.set("steps"sv, static_cast<u64>(clamped_steps));
+                result.set("duration_ms"sv, static_cast<u64>(clamped_duration_ms));
+                inner_cb(mcp_ok_json(JsonValue { move(result) }));
+            });
+        };
+
+        bool has_from_el = (from_ref.has_value() && !from_ref->is_empty()) || (from_selector.has_value() && !from_selector->is_empty());
+        bool has_to_el = (to_ref.has_value() && !to_ref->is_empty()) || (to_selector.has_value() && !to_selector->is_empty());
+
+        if (!has_from_el && from_x.has_value() && from_y.has_value() && !has_to_el && ((to_x.has_value() && to_y.has_value()) || delta_x.has_value() || delta_y.has_value())) {
+            i32 end_x = to_x.value_or(*from_x + delta_x.value_or(0));
+            i32 end_y = to_y.value_or(*from_y + delta_y.value_or(0));
+            run_perform_actions(*from_x, *from_y, end_x, end_y, move(cb));
+            return;
         }
 
-        JsonObject ptr_up;
-        ptr_up.set("type"sv, "pointerUp"sv);
-        ptr_up.set("button"sv, 0);
-        ptr_actions.must_append(move(ptr_up));
+        JsonObject cfg;
+        if (from_ref.has_value() && !from_ref->is_empty())
+            cfg.set("fromRef"sv, *from_ref);
+        if (from_selector.has_value() && !from_selector->is_empty())
+            cfg.set("fromSelector"sv, *from_selector);
+        if (from_x.has_value() && from_y.has_value()) {
+            cfg.set("fromX"sv, static_cast<i64>(*from_x));
+            cfg.set("fromY"sv, static_cast<i64>(*from_y));
+        }
+        if (to_ref.has_value() && !to_ref->is_empty())
+            cfg.set("toRef"sv, *to_ref);
+        if (to_selector.has_value() && !to_selector->is_empty())
+            cfg.set("toSelector"sv, *to_selector);
+        if (to_x.has_value() && to_y.has_value()) {
+            cfg.set("toX"sv, static_cast<i64>(*to_x));
+            cfg.set("toY"sv, static_cast<i64>(*to_y));
+        }
+        if (delta_x.has_value())
+            cfg.set("deltaX"sv, static_cast<i64>(*delta_x));
+        if (delta_y.has_value())
+            cfg.set("deltaY"sv, static_cast<i64>(*delta_y));
 
-        JsonObject ptr_params;
-        ptr_params.set("pointerType"sv, "mouse"sv);
-
-        auto payload = build_synchronized_actions_payload("pointer"sv, "mcp-mouse"sv, move(ptr_params), move(ptr_actions), modifier_values);
-
-        enqueue_mcp_webdriver_command(tab_id, "perform_actions"_string, move(payload), {}, [start_x, start_y, end_x, end_y, clamped_steps, clamped_duration_ms, inner_cb = move(inner_cb)](Web::WebDriver::Response response) {
-            if (response.is_error()) {
-                inner_cb(format_mcp_webdriver_error(response.error()));
-                return;
-            }
-            JsonObject result;
-            result.set("dragged"sv, true);
-            JsonObject from_obj;
-            from_obj.set("x"sv, static_cast<i64>(start_x));
-            from_obj.set("y"sv, static_cast<i64>(start_y));
-            JsonObject to_obj;
-            to_obj.set("x"sv, static_cast<i64>(end_x));
-            to_obj.set("y"sv, static_cast<i64>(end_y));
-            result.set("from"sv, move(from_obj));
-            result.set("to"sv, move(to_obj));
-            result.set("steps"sv, static_cast<u64>(clamped_steps));
-            result.set("duration_ms"sv, static_cast<u64>(clamped_duration_ms));
-            inner_cb(mcp_ok_json(JsonValue { move(result) }));
-        });
-    };
-
-    bool has_from_el = (from_ref.has_value() && !from_ref->is_empty()) || (from_selector.has_value() && !from_selector->is_empty());
-    bool has_to_el = (to_ref.has_value() && !to_ref->is_empty()) || (to_selector.has_value() && !to_selector->is_empty());
-
-    if (!has_from_el && from_x.has_value() && from_y.has_value() && !has_to_el && ((to_x.has_value() && to_y.has_value()) || delta_x.has_value() || delta_y.has_value())) {
-        i32 end_x = to_x.value_or(*from_x + delta_x.value_or(0));
-        i32 end_y = to_y.value_or(*from_y + delta_y.value_or(0));
-        run_perform_actions(*from_x, *from_y, end_x, end_y, move(cb));
-        return;
-    }
-
-    JsonObject cfg;
-    if (from_ref.has_value() && !from_ref->is_empty())
-        cfg.set("fromRef"sv, *from_ref);
-    if (from_selector.has_value() && !from_selector->is_empty())
-        cfg.set("fromSelector"sv, *from_selector);
-    if (from_x.has_value() && from_y.has_value()) {
-        cfg.set("fromX"sv, static_cast<i64>(*from_x));
-        cfg.set("fromY"sv, static_cast<i64>(*from_y));
-    }
-    if (to_ref.has_value() && !to_ref->is_empty())
-        cfg.set("toRef"sv, *to_ref);
-    if (to_selector.has_value() && !to_selector->is_empty())
-        cfg.set("toSelector"sv, *to_selector);
-    if (to_x.has_value() && to_y.has_value()) {
-        cfg.set("toX"sv, static_cast<i64>(*to_x));
-        cfg.set("toY"sv, static_cast<i64>(*to_y));
-    }
-    if (delta_x.has_value())
-        cfg.set("deltaX"sv, static_cast<i64>(*delta_x));
-    if (delta_y.has_value())
-        cfg.set("deltaY"sv, static_cast<i64>(*delta_y));
-
-    StringBuilder js;
-    js.append("const cfg = arguments[0] || {};\n"sv);
-    js.append(mcp_target_resolver_js);
-    js.append(R"JS(
+        StringBuilder js;
+        js.append("const cfg = arguments[0] || {};\n"sv);
+        js.append(mcp_target_resolver_js);
+        js.append(R"JS(
 let sx, sy;
 if (cfg.fromRef || cfg.fromSelector) {
   const src = resolveTarget({ ref: cfg.fromRef, selector: cfg.fromSelector });
@@ -11607,11 +12311,11 @@ if (cfg.toRef || cfg.toSelector) {
 return { sx, sy, ex, ey };
 )JS"sv);
 
-    JsonArray args;
-    args.must_append(move(cfg));
-    JsonObject payload;
-    payload.set("script"sv, MUST(js.to_string()));
-    payload.set("args"sv, move(args));
+        JsonArray args;
+        args.must_append(move(cfg));
+        JsonObject payload;
+        payload.set("script"sv, MUST(js.to_string()));
+        payload.set("args"sv, move(args));
 
         enqueue_mcp_webdriver_command(tab_id, "execute_script"_string, move(payload), {}, [run_perform_actions = move(run_perform_actions), cb = move(cb)](Web::WebDriver::Response response) mutable {
             if (response.is_error()) {
@@ -11926,8 +12630,7 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
                 result.set("element_id"sv, resolved_element_id);
                 result.set("file_count"sv, static_cast<u64>(file_count));
                 result.set("paths"sv, move(paths_array));
-                cb(mcp_ok_json(JsonValue { move(result) }));
-            }, move(approved_files), upload_authorization);
+                cb(mcp_ok_json(JsonValue { move(result) })); }, move(approved_files), upload_authorization);
         };
 
         if (element_id.has_value() && !element_id->is_empty()) {
@@ -11953,8 +12656,7 @@ void Application::upload_file(u64 tab_id, Optional<String> ref, Optional<String>
                         return;
                     }
                     send_files(move(eid), move(on_complete));
-                }, {}, upload_authorization);
-            }, {}, upload_authorization);
+                }, {}, upload_authorization); }, {}, upload_authorization);
             return;
         }
 
@@ -12031,8 +12733,7 @@ return el;
                 on_complete(mcp_error_result("Matched target response missing element handle"sv));
                 return;
             }
-            send_files(*uuid, move(on_complete));
-        }, {}, upload_authorization);
+            send_files(*uuid, move(on_complete)); }, {}, upload_authorization);
     };
     request_mcp_user_approval(tab_id, "upload_file"_string, move(summary), move(details), move(on_approval), document_id);
 }
@@ -13505,6 +14206,14 @@ void Application::run_flow(Optional<String> flow_id, Optional<JsonValue> inline_
             return;
         MCP::ToolCallResult result;
         result.is_error = record.status != "passed"sv;
+        if (!Application::is_initialized()) {
+            shared->callback(mcp_error_result("Application shutting down"sv));
+            return;
+        }
+        if (auto error = Application::the().authorize_flow_record(record); error.has_value()) {
+            shared->callback(mcp_error_result(*error));
+            return;
+        }
         auto serialized_run = serialize_flow_run(record);
         if (Application::is_initialized()) {
             serialized_run = shield_mcp_json_object(&Application::the(), "run_flow"sv, record.tab_id, serialized_run);
@@ -13522,17 +14231,182 @@ void Application::run_flow(Optional<String> flow_id, Optional<JsonValue> inline_
     }
 }
 
+void Application::begin_flow_history_authority(FlowRunRecord& record, ViewImplementation& view, bool require_mcp_permission)
+{
+    if (m_flow_history_generation.is_empty())
+        m_flow_history_generation = generate_mcp_boundary_nonce();
+    auto authority = adopt_ref(*new FlowHistoryAuthority);
+    authority->generation = m_flow_history_generation;
+    authority->run_id = record.run_id;
+    authority->view_id = view.view_id();
+    authority->browsing_session_id = view.session().id();
+    authority->view = view.make_weak_ptr();
+    authority->supports_closed_history = require_mcp_permission;
+    record.mcp_history_authority = authority;
+    m_flow_history_authorities.remove_all_matching([](auto const& weak) { return weak.is_null(); });
+    m_flow_history_authorities.append(authority->make_weak_ptr());
+}
+
+void Application::observe_flow_history_source(FlowRunRecord& record, ViewImplementation const& view, bool supported, bool screenshot)
+{
+    auto authority = record.mcp_history_authority;
+    if (!authority || authority->view.ptr() != &view || authority->closed)
+        return;
+    if (authority->browsing_session_id != view.session().id()) {
+        authority->invalidated = true;
+        return;
+    }
+    authority->supports_closed_history &= supported;
+    authority->includes_screenshot |= screenshot;
+    if (is_view_mcp_secret_tainted(view.view_id())) {
+        authority->invalidated = true;
+        return;
+    }
+    // An empty tab contributes no page content. Never turn an opaque/internal
+    // document into a reusable web-source grant.
+    if (view.url() == URL::about_blank())
+        return;
+    if (!view.has_traversable() || !view.url().scheme().is_one_of("http"sv, "https"sv)) {
+        authority->supports_closed_history = false;
+        return;
+    }
+    // Local UI/service runs still record native source identity even when MCP
+    // has no grant. This bookkeeping grants no access and never blocks UI work.
+    // It prevents a later live-tab opt-in at B from relabeling earlier A data.
+    if (check_mcp_read_allowed(view.view_id(), "retain flow history"sv).has_value())
+        authority->supports_closed_history = false;
+    auto const& document = view.traversable().active_document();
+    if (!view.traversable().children().is_empty() || document.origin().is_opaque()
+        || !document.origin().is_same_origin(view.url().origin()))
+        authority->supports_closed_history = false;
+    auto document_id = document.id();
+    // A same-document URL change cannot relabel its creation source.
+    if (document.creation_url() != view.url()) {
+        if (!document.creation_url().scheme().is_one_of("http"sv, "https"sv))
+            authority->supports_closed_history = false;
+        else if (!authority->sources.contains_slow(FlowHistoryAuthority::Source { document.creation_url(), view.container_id(), document_id })) {
+            if (authority->sources.size() >= 512) {
+                authority->invalidated = true;
+                authority->supports_closed_history = false;
+                return;
+            }
+            authority->sources.append({ document.creation_url(), view.container_id(), document_id });
+        }
+    }
+    for (auto const& source : authority->sources) {
+        if (source.document_id == document_id && source.container == view.container_id() && source.url == view.url())
+            return;
+    }
+    // Bound bookkeeping independently of the client-supplied flow length.
+    if (authority->sources.size() >= 512) {
+        authority->invalidated = true;
+        authority->supports_closed_history = false;
+        return;
+    }
+    authority->sources.append({ view.url(), view.container_id(), document_id });
+}
+
+void Application::invalidate_flow_history_for_view(u64 view_id)
+{
+    for (auto const& weak : m_flow_history_authorities) {
+        auto authority = weak.strong_ref();
+        if (authority && authority->view && authority->view->view_id() == view_id)
+            authority->invalidated = true;
+    }
+}
+
+void Application::seal_flow_history_for_view(u64 view_id)
+{
+    for (auto const& weak : m_flow_history_authorities) {
+        auto authority = weak.strong_ref();
+        if (!authority || authority->closed || !authority->view || authority->view->view_id() != view_id)
+            continue;
+        auto& view = *authority->view;
+        // Seal before native routing removes the closing view; direct frontend
+        // destruction also reaches this hook before unregistering the view.
+        // Repeated close/destructor notifications cannot replace that receipt.
+        // A missing or revoked view is never inferred to be a clean close.
+        if (check_mcp_read_allowed(view_id, "retain closed flow history"sv).has_value()
+            || is_view_mcp_secret_tainted(view_id))
+            authority->invalidated = true;
+        auto caps = effective_tab_capabilities(view);
+        for (auto const& source : authority->sources) {
+            if (source.container != view.container_id()
+                || !caps.has(MCPCapability::ReadDOM)
+                || (caps.pin_origin && !mcp_url_is_within_same_origin_boundary(source.url, view.mcp_pinned_origin())))
+                authority->invalidated = true;
+        }
+        authority->closed = true;
+    }
+}
+
+Optional<String> Application::authorize_flow_record(FlowRunRecord const& record) const
+{
+    if (m_mcp_paused)
+        return "MCP automation is currently paused by the user"_string;
+    auto authority = record.mcp_history_authority;
+    if (!authority || authority->generation != m_flow_history_generation || authority->run_id != record.run_id
+        || record.tab_id != authority->view_id)
+        return "Flow history has no native authorization in this MCP session"_string;
+    if (authority->invalidated)
+        return "Flow history was invalidated by source revocation or credential quarantine"_string;
+    // Check every previously captured source even while the tab is alive at B.
+    // Its current B grant must never authorize historical A content.
+    auto policy = mcp_security_policy();
+    for (auto const& source : authority->sources) {
+        BrowsingSession const* session = nullptr;
+        if (source.container.is_empty())
+            session = m_default_session.ptr();
+        else if (auto current = m_container_sessions.get(source.container); current.has_value())
+            session = *current;
+        if (!session || session->id() != authority->browsing_session_id)
+            return "Flow history source browsing session has expired or was replaced"_string;
+        if (!mcp_container_is_allowed_by_policy(source.container, policy)
+            || mcp_validate_url_against_policy(source.url, policy).is_error()
+            || agent_page_blocked(source.container, source.url))
+            return "Flow history source is blocked by current MCP policy"_string;
+        if (auto mode = effective_container_mcp_policy(source.container); mode.has_value()
+            && !mcp_capabilities_for_mode_name(mcp_access_mode_name(*mode)).has(MCPCapability::ReadDOM))
+            return "Flow history source container no longer permits page reads"_string;
+    }
+    if (!authority->closed) {
+        // Preserve the original live-tab capabilities, including Vault,
+        // downloads/artifacts and WebMCP-only flows. Pointer identity, not a
+        // recycled numeric tab ID, proves which native view owns this run.
+        if (!authority->view || record.tab_id != authority->view->view_id())
+            return "Flow source tab is unavailable"_string;
+        if (auto error = check_mcp_read_allowed(authority->view->view_id(), "read flow run"sv); error.has_value())
+            return error;
+        if (is_view_mcp_secret_tainted(authority->view->view_id()))
+            return String::from_utf8_without_validation(mcp_vault_quarantine_message.bytes());
+        return {};
+    }
+    if (authority->invalidated || !authority->supports_closed_history || authority->sources.is_empty())
+        return "Closed flow history has no complete authorization provenance"_string;
+
+    if (policy.webmcp_only || (authority->includes_screenshot && policy.disable_screenshots)
+        || (authority->includes_webmcp && policy.disable_webmcp))
+        return "Closed flow history is blocked by current MCP policy"_string;
+    // Flow Screenshot currently uses the native raw viewport command. It does
+    // not claim the media-redacted receipt produced by take_screenshot. Keep a
+    // real redaction requirement rather than inventing a grant for raw pixels.
+    if (authority->includes_screenshot && policy.redact_screenshot_media)
+        return "Closed screenshot history lacks a media-redacted capture receipt"_string;
+    return {};
+}
+
 void Application::list_flow_runs(Optional<String> flow_id, size_t limit, MCP::OnToolCallComplete on_complete)
 {
     if (m_mcp_paused) {
         on_complete(mcp_error_result("MCP automation is currently paused by the user"sv));
         return;
     }
-    auto runs = flow_store().list_runs(flow_id.has_value() ? Optional<StringView> { *flow_id } : OptionalNone {}, limit);
+    auto runs = flow_store().list_runs(flow_id.has_value() ? Optional<StringView> { *flow_id } : OptionalNone {}, NumericLimits<size_t>::max());
     JsonArray array;
     for (auto const& run : runs) {
-        if (run.tab_id.has_value()
-            && (check_mcp_read_allowed(*run.tab_id, "list flow runs"sv).has_value() || is_view_mcp_secret_tainted(*run.tab_id)))
+        if (array.size() >= limit)
+            break;
+        if (authorize_flow_record(run).has_value())
             continue;
         array.must_append(serialize_flow_run(run));
     }
@@ -13554,15 +14428,9 @@ void Application::get_flow_run(String run_id, MCP::OnToolCallComplete on_complet
         on_complete(mcp_error_result("Flow run not found"sv));
         return;
     }
-    if (run->tab_id.has_value()) {
-        if (auto err = check_mcp_read_allowed(*run->tab_id, "get flow run"sv); err.has_value()) {
-            on_complete(mcp_error_result(*err));
-            return;
-        }
-        if (is_view_mcp_secret_tainted(*run->tab_id)) {
-            on_complete(mcp_error_result(mcp_vault_quarantine_message));
-            return;
-        }
+    if (auto error = authorize_flow_record(*run); error.has_value()) {
+        on_complete(mcp_error_result(*error));
+        return;
     }
     auto obj = shield_mcp_json_object(this, "get_flow_run"sv, run->tab_id, serialize_flow_run(*run));
     on_complete(scrub_mcp_tool_result(mcp_ok_json(JsonValue { move(obj) })));
@@ -14016,8 +14884,10 @@ void Application::call_page_tool(u64 tab_id, String tool_name, JsonObject argume
     call_page_tool_impl(tab_id, move(tool_name), move(arguments), move(on_complete));
 }
 
-void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, MCP::OnToolCallComplete on_complete)
+void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, MCP::OnToolCallComplete on_complete, RefPtr<FlowHistoryAuthority> flow_history_authority)
 {
+    if (flow_history_authority)
+        flow_history_authority->includes_webmcp = true;
     // Tool annotations are controlled by the page, so they cannot grant mutation authority.
     if (auto err = check_mcp_mutation_allowed(tab_id, "call WebMCP page tool"sv, {}, true); err.has_value()) {
         on_complete(mcp_error_result(*err));
@@ -14061,6 +14931,11 @@ void Application::call_page_tool_impl(u64 tab_id, String tool_name, JsonObject a
                 return Error::from_string_literal("Refusing to inject Vault-tainted tab artifact into page tool arguments");
             if (check_mcp_artifact_source_container_allowed(art).has_value())
                 return Error::from_string_literal("Refusing to inject an artifact from an MCP-blocked source container");
+            // These bytes/handles come from another native resource ledger.
+            // Its URL/container/taint exist, but it has no document/session-bound
+            // history receipt yet. Do not silently attribute them to this page.
+            if (flow_history_authority)
+                flow_history_authority->supports_closed_history = false;
             if (!art.source_origin.is_empty())
                 artifact_source_origins.append(art.source_origin);
             if (!target_is_offline_app && (art.source_origin != dest_origin || art.source_container != dest_container))
@@ -14355,8 +15230,7 @@ return window[cfg.native_api_name].inspectTool(cfg.tool_name, cfg.inspection_tic
                 make_handle_response(move(newly_granted), move(response));
             });
         });
-        return;
-    }, expected_document_id);
+        return; }, expected_document_id);
 }
 
 static JsonValue scrub_app_service_json(Application const& app, JsonValue value)
@@ -14432,8 +15306,7 @@ void Application::enqueue_app_service_document_command(AppServiceAuthorizationBi
                 return;
             }
         }
-        on_complete(move(response));
-    }, {}, binding.service_id, binding.document_id, binding.origin, binding.container, binding.capability);
+        on_complete(move(response)); }, {}, binding.service_id, binding.document_id, binding.origin, binding.container, binding.capability);
 }
 
 void Application::app_service_read_markdown(StringView service_id, Optional<String> root_selector, bool main_content_only, bool include_links, bool include_images, size_t max_chars, Function<void(Optional<JsonValue>, Optional<String>)> on_complete)
@@ -14929,8 +15802,7 @@ void Application::capture_tab_artifact(u64 tab_id, String kind, Optional<String>
             auto content = obj.get_string(field_key).value_or(String {});
             auto scrubbed = scrub_mcp_secrets(content);
             bool truncated = obj.get_bool("truncated"sv).value_or(false);
-            store_and_finish(move(normalized_kind), move(mime_type), move(effective_label), move(src_url), move(src_origin), move(src_container), move(scrubbed), {}, {}, false, truncated, move(on_complete));
-        }, expected_document_id);
+            store_and_finish(move(normalized_kind), move(mime_type), move(effective_label), move(src_url), move(src_origin), move(src_container), move(scrubbed), {}, {}, false, truncated, move(on_complete)); }, expected_document_id);
         return;
     }
 
@@ -15360,6 +16232,19 @@ void Application::handle_mcp_download_removed(u64 download_id, IsPrivate is_priv
         finish_mcp_download_wait(wait_id, mcp_error_result("Download was removed before completing"sv));
 }
 
+static bool mcp_download_matches_filters(FileDownloader::Download const& dl, Optional<u64> download_id, Optional<String> const& filename_contains, Optional<String> const& container_id, Optional<i64> since_ms)
+{
+    if (download_id.has_value() && dl.id != *download_id)
+        return false;
+    if (container_id.has_value() && !container_id->is_empty()
+        && normalize_download_container(*container_id) != normalize_download_container(dl.container_id))
+        return false;
+    if (since_ms.has_value() && dl.created_time.milliseconds_since_epoch() < *since_ms)
+        return false;
+    return !filename_contains.has_value() || filename_contains->is_empty()
+        || dl.destination.basename().contains(*filename_contains, CaseSensitivity::CaseInsensitive);
+}
+
 void Application::handle_mcp_download_event(FileDownloader::Download const& dl)
 {
     if (dl.is_private == IsPrivate::Yes)
@@ -15389,22 +16274,11 @@ void Application::handle_mcp_download_event(FileDownloader::Download const& dl)
     if (m_mcp_download_waits.is_empty() || !download_status_is_terminal(dl.status))
         return;
 
-    auto filename = dl.destination.basename();
-    auto created_ms = dl.created_time.milliseconds_since_epoch();
-
     Vector<u64> matched_wait_ids;
     for (auto const& [wait_id, wait] : m_mcp_download_waits) {
         if (wait->enforce_mcp_policy && !mcp_policy_ok)
             continue;
-        if (wait->download_id.has_value() && dl.id != *wait->download_id)
-            continue;
-        if (wait->container_id.has_value() && !wait->container_id->is_empty()
-            && normalize_download_container(*wait->container_id) != effective_container)
-            continue;
-        if (wait->since_ms.has_value() && created_ms < *wait->since_ms)
-            continue;
-        if (wait->filename_contains.has_value() && !wait->filename_contains->is_empty()
-            && !filename.contains(*wait->filename_contains, CaseSensitivity::CaseInsensitive))
+        if (!mcp_download_matches_filters(dl, wait->download_id, wait->filename_contains, wait->container_id, wait->since_ms))
             continue;
         matched_wait_ids.append(wait_id);
     }
@@ -15511,6 +16385,10 @@ u64 Application::start_automation_download_wait(Optional<u64> download_id, Optio
             return 0;
         }
         if (download_status_is_terminal(dl->status)) {
+            if (!mcp_download_matches_filters(*dl, download_id, filename_contains, container_id, since_ms)) {
+                on_complete(mcp_error_result("Download does not match the requested filters"sv));
+                return 0;
+            }
             JsonObject out;
             out.set("matched"sv, true);
             out.set("already_finished"sv, true);
@@ -15527,13 +16405,7 @@ u64 Application::start_automation_download_wait(Optional<u64> download_id, Optio
                 continue;
             if (enforce_mcp_policy && check_mcp_download_allowed(dl, false).has_value())
                 continue;
-            if (dl.created_time.milliseconds_since_epoch() < *since_ms)
-                continue;
-            if (container_id.has_value() && !container_id->is_empty()
-                && normalize_download_container(dl.container_id) != normalize_download_container(*container_id))
-                continue;
-            if (filename_contains.has_value() && !filename_contains->is_empty()
-                && !dl.destination.basename().contains(*filename_contains, CaseSensitivity::CaseInsensitive))
+            if (!mcp_download_matches_filters(dl, download_id, filename_contains, container_id, since_ms))
                 continue;
             if (!latest_match || dl.created_time > latest_match->created_time || (dl.created_time == latest_match->created_time && dl.id > latest_match->id))
                 latest_match = &dl;
@@ -16276,6 +17148,7 @@ void Application::open_artifact_preview(String artifact_id, bool activate, bool 
     out.set("byte_length"sv, static_cast<u64>(byte_length));
     out.set("container_id"sv, move(container_copy));
     out.set("airgapped_csp"sv, true);
+    mcp_tab_permission_metadata(*view, Optional<URL::URL> { *parsed_url }).for_each_member([&](String const& key, JsonValue const& value) { out.set(key, value); });
     out.set("is_loading"sv, true);
     on_complete(mcp_ok_json(JsonValue { move(out) }));
 }
@@ -16350,6 +17223,54 @@ void Application::resources_read(String uri, MCP::OnProtocolCallComplete on_comp
         return;
     }
     auto uri_view = uri.bytes_as_string_view();
+    if (uri_view == "ladybird://tabs"sv) {
+        JsonArray items;
+        for (auto const& tab : list_allowed_tabs()) {
+            if (check_mcp_read_allowed(tab.id, "read tabs resource"sv).has_value() || is_view_mcp_secret_tainted(tab.id))
+                continue;
+            JsonObject item;
+            item.set("id"sv, tab.id);
+            item.set("container_id"sv, tab.container_id);
+            item.set("url"sv, tab.url);
+            item.set("is_loading"sv, tab.is_loading);
+            items.must_append(move(item));
+        }
+        JsonObject payload;
+        payload.set("tabs"sv, move(items));
+        JsonObject item;
+        item.set("uri"sv, uri);
+        item.set("mimeType"sv, "application/json"sv);
+        item.set("text"sv, scrub_secrets_from_string(JsonValue { move(payload) }.serialized(), m_mcp_active_secrets.span()));
+        JsonArray contents;
+        contents.must_append(move(item));
+        JsonObject result;
+        result.set("contents"sv, move(contents));
+        on_complete({ .is_error = false, .result = move(result) });
+        return;
+    }
+    if (uri_view.starts_with("ladybird://console/tab/"sv)) {
+        auto tab_id = uri_view.substring_view("ladybird://console/tab/"sv.length()).to_number<u64>();
+        if (!tab_id.has_value()) {
+            on_complete(mcp_proto_error(-32602, "Invalid console tab URI"sv));
+            return;
+        }
+        get_console_logs(*tab_id, max_mcp_buffered_events, false, [uri = move(uri), on_complete = move(on_complete)](MCP::ToolCallResult logs) mutable {
+            if (logs.is_error) {
+                on_complete(mcp_proto_error(-32602, logs.text));
+                return;
+            }
+            JsonObject item;
+            item.set("uri"sv, uri);
+            item.set("mimeType"sv, "application/json"sv);
+            item.set("text"sv, move(logs.text));
+            JsonArray contents;
+            contents.must_append(move(item));
+            JsonObject result;
+            result.set("contents"sv, move(contents));
+            on_complete({ .is_error = false, .result = move(result) });
+        });
+        return;
+    }
     if (uri_view == "ladybird://notifications"sv || uri_view.starts_with("ladybird://notifications/"sv)) {
         Optional<u64> tab_filter;
         Optional<String> origin_filter;
@@ -17255,8 +18176,7 @@ return { submitted: true, credential_id: cfg.credential_id, filled_fields: fille
                 finish_mcp_navigation_wait(wait_id, mcp_error_result("Navigation timeout"sv));
             });
             wait->timer->start();
-            m_mcp_nav_waits.set(wait_id, move(wait));
-        }, expected_document_id);
+            m_mcp_nav_waits.set(wait_id, move(wait)); }, expected_document_id);
     });
 }
 

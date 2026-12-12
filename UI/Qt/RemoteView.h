@@ -403,8 +403,9 @@ public:
     decltype(Hub::View::on_request_set_prompt_text) on_request_set_prompt_text;
     decltype(Hub::View::on_before_browser_initiated_navigation) on_before_browser_initiated_navigation;
     Function<void(URL::URL const&, URL::Origin const&, String const& application_name, Function<void(bool)>)> on_request_external_url_confirmation;
-    Function<void(u64 answer_id, String const& action_kind, String const& summary, String const& details, Function<void(bool)>)> on_request_mcp_action_approval;
-    Function<void(u64 answer_id)> on_cancel_mcp_action_approval;
+    Function<void(JsonObject, Function<void(JsonObject)>)> on_human_mcp_approval_command;
+    Function<void(u64 answer_id, JsonObject const& native_binding, String const& action_kind, String const& summary, String const& details, Function<void(bool)>)> on_request_mcp_action_approval;
+    Function<void(u64 answer_id, JsonObject const& native_binding)> on_cancel_mcp_action_approval;
     decltype(Hub::View::on_request_accept_dialog) on_request_accept_dialog;
     decltype(Hub::View::on_request_website_issue_report) on_request_website_issue_report;
     decltype(Hub::View::on_request_screenshot) on_request_screenshot;

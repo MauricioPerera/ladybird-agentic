@@ -5,12 +5,15 @@ SPDX-License-Identifier: BSD-2-Clause
 -->
 <html lang="en">
     <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src resource:; style-src resource:; base-uri 'none'; form-action 'none'">
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="default-src 'none'; script-src resource:; style-src resource:; base-uri 'none'; form-action 'none'"
+        />
         <title>Android Apps</title>
-        <link rel="stylesheet" href="resource://ladybird/ladybird.css">
-        <link rel="stylesheet" href="resource://ladybird/about-pages/android.css">
+        <link rel="stylesheet" href="resource://ladybird/ladybird.css" />
+        <link rel="stylesheet" href="resource://ladybird/about-pages/android.css" />
         <script type="module" src="resource://ladybird/about-pages/android.js"></script>
     </head>
     <body>
@@ -19,7 +22,7 @@ SPDX-License-Identifier: BSD-2-Clause
             <p>Open a compatible APK from your device. The app runs offline in this tab.</p>
             <div class="file-picker">
                 <label for="apk">Android package</label>
-                <input id="apk" type="file" accept=".apk,application/vnd.android.package-archive">
+                <input id="apk" type="file" accept=".apk,application/vnd.android.package-archive" />
             </div>
             <p id="status" role="status"></p>
             <section id="activity" aria-label="Android app" hidden></section>

@@ -1,4 +1,6 @@
+#include <AK/ByteBuffer.h>
 #include <AK/JsonValue.h>
+#include <AK/JsonObject.h>
 #include <LibHTTP/Cache/CacheMode.h>
 #include <LibHTTP/Cookie/IncludeCredentials.h>
 #include <LibHTTP/Header.h>
@@ -248,6 +250,10 @@ endpoint HubServer
     answer_download_path(u64 request_id, Optional<ByteString> path) =|
     update_settings(u64 change_id, ByteString changes_json) =|
     view_answer(u64 view_id, u64 answer_id, bool answer) =|
+    view_human_approval_result(u64 view_id, u64 command_id, String command_nonce, JsonObject result) =|
+    view_human_approval_frame(u64 view_id, String lease_id, JsonObject binding, JsonObject metadata, ByteBuffer png) =|
+    bind_human_vault_view(u64 source_id, u64 owned_id, JsonObject binding) => (bool bound)
+    view_answer_mcp_approval(u64 view_id, u64 answer_id, String request_id, String browser_generation, bool answer) =|
     view_answer_permission_request(u64 view_id, u64 answer_id, Web::Permissions::PromptOutcome outcome) =|
     destroy_view(u64 view_id) =|
     view_set_viewport(u64 view_id, Web::DevicePixelSize size, double device_pixel_ratio) =|

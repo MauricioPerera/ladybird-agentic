@@ -78,6 +78,31 @@ public:
     WebView::SkillStore& skill_store() { return m_skill_store; }
     WebView::VaultStore& vault_store() { return m_vault_store; }
     HashTable<u64>& tainted_tabs() { return m_tainted_tabs; }
+    size_t private_human_calls { 0 };
+    size_t private_human_stream_closes { 0 };
+    size_t private_permission_invalidations { 0 };
+    bool last_native_context_service { true };
+    JsonObject last_trusted_dispatch;
+    Optional<bool> resource_read_allowed;
+    virtual Function<void()> enter_agent_tool_context(bool service, StringView, JsonObject const&) override
+    {
+        last_native_context_service = service;
+        return {};
+    }
+    virtual Function<void()> enter_trusted_dispatch_context(JsonObject const& metadata) override
+    {
+        last_trusted_dispatch = metadata;
+        return {};
+    }
+    virtual void human_approval_request(StringView, JsonObject, Function<void(MCP::HumanApprovalReply)> reply) override
+    {
+        ++private_human_calls;
+        JsonObject body;
+        body.set("private_human_hit"sv, true);
+        reply({ .status = 200, .body = move(body) });
+    }
+    virtual void human_approval_stream_closed(StringView) override { ++private_human_stream_closes; }
+    virtual void human_approval_permissions_changed() override { ++private_permission_invalidations; }
     bool allow_skill_write { false };
     bool allow_mock_open_tab { false };
     bool mock_webmcp_only { false };
@@ -911,6 +936,10 @@ public:
 
     virtual void resources_read(String uri, MCP::OnProtocolCallComplete cb) override
     {
+        if (resource_read_allowed.has_value()) {
+            cb({ .is_error = !*resource_read_allowed, .result = JsonObject {} });
+            return;
+        }
         auto res = m_skill_store.read_skill_resource(uri, false);
         if (res.is_error()) {
             cb({ .is_error = true, .error_code = -32602, .error_message = MUST(String::formatted("{}", res.error())) });
@@ -1291,7 +1320,7 @@ struct HttpResponse {
     ByteBuffer raw_body;
 };
 
-HttpResponse send_mcp_http_path(u16 port, StringView path, Optional<StringView> bearer_token, StringView body, Optional<StringView> origin_header = {}, Optional<StringView> session_id_header = {}, StringView method = "POST"sv)
+HttpResponse send_mcp_http_path(u16 port, StringView path, Optional<StringView> bearer_token, StringView body, Optional<StringView> origin_header = {}, Optional<StringView> session_id_header = {}, StringView method = "POST"sv, StringView private_test_headers = {})
 {
     auto socket = MUST(Core::TCPSocket::connect(Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port }));
 
@@ -1308,6 +1337,7 @@ HttpResponse send_mcp_http_path(u16 port, StringView path, Optional<StringView> 
         req.appendff("Mcp-Session-Id: {}\r\n", *session_id_header);
     if (!body.is_empty() || method == "POST"sv)
         req.appendff("Content-Length: {}\r\n", body.length());
+    req.append(private_test_headers);
     req.append("Connection: close\r\n\r\n"sv);
     req.append(body);
 
@@ -1609,16 +1639,14 @@ TEST_CASE(mcp_initialize_and_tools_list_schemas)
         else if (name == "drag"sv) {
             found_drag = true;
             drag_tool = tool;
-        }
-        else if (name == "upload_file"sv)
+        } else if (name == "upload_file"sv)
             found_upload_file = true;
         else if (name == "list_upload_files"sv)
             found_list_upload_files = true;
         else if (name == "get_page_snapshot"sv) {
             found_snapshot = true;
             snapshot_tool = tool;
-        }
-        else if (name == "get_page_markdown"sv)
+        } else if (name == "get_page_markdown"sv)
             get_page_markdown_tool = tool;
         else if (name == "add_network_rule"sv)
             add_network_rule_tool = tool;
@@ -3262,17 +3290,23 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
         EXPECT(raw.string_view().starts_with("HTTP/1.1 406 "sv));
     }
 
-    // resources/list advertises ladybird://notifications and ladybird://downloads.
+    // Existing resources remain available alongside native lifecycle push.
     auto list_res = call_mcp_rpc(port, token, 1, "resources/list"sv, JsonObject {});
     auto listed_resources = list_res.get_object("result"sv)->get_array("resources"sv);
     EXPECT(listed_resources.has_value());
-    EXPECT_EQ(listed_resources->size(), 2u);
+    EXPECT_EQ(listed_resources->size(), 3u);
     EXPECT_EQ(listed_resources->at(0).as_object().get_string("uri"sv), "ladybird://notifications"_string);
     EXPECT_EQ(listed_resources->at(1).as_object().get_string("uri"sv), "ladybird://downloads"_string);
+    EXPECT_EQ(listed_resources->at(2).as_object().get_string("uri"sv), "ladybird://tabs"_string);
+    auto template_response = call_mcp_rpc(port, token, 100, "resources/templates/list"sv, JsonObject {});
+    auto templates = template_response.get_object("result"sv)->get_array("resourceTemplates"sv);
+    EXPECT(templates.has_value());
+    EXPECT_EQ(templates->size(), 1u);
+    EXPECT_EQ(templates->at(0).as_object().get_string("uriTemplate"sv), "ladybird://console/tab/{tab_id}"_string);
 
     // Download SSE URI validation (subscribe/reject malformed URIs).
     {
-        for (auto valid_uri : { "ladybird://downloads"sv, "ladybird://downloads/container/agent"sv, "ladybird://downloads/42"sv }) {
+        for (auto valid_uri : { "ladybird://downloads"sv, "ladybird://downloads/container/agent"sv, "ladybird://downloads/42"sv, "ladybird://tabs"sv, "ladybird://console/tab/42"sv }) {
             JsonObject p;
             p.set("uri"sv, valid_uri);
             auto r = call_mcp_rpc(port, token, 101, "resources/subscribe"sv, move(p));
@@ -3282,7 +3316,7 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
             auto ur = call_mcp_rpc(port, token, 102, "resources/unsubscribe"sv, move(up));
             EXPECT(!ur.has("error"sv));
         }
-        for (auto bad_uri : { "ladybird://downloads/bad"sv, "ladybird://downloads/container/../etc"sv, "ladybird://downloads/container/"sv }) {
+        for (auto bad_uri : { "ladybird://downloads/bad"sv, "ladybird://downloads/container/../etc"sv, "ladybird://downloads/container/"sv, "ladybird://console/tab/../42"sv, "ladybird://console/tab/18446744073709551616"sv, "ladybird://console/tab/"sv }) {
             JsonObject p;
             p.set("uri"sv, bad_uri);
             auto r = call_mcp_rpc(port, token, 103, "resources/subscribe"sv, move(p));
@@ -3339,8 +3373,17 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
     auto sub_dl_resp = call_mcp_rpc(port, token, 201, "resources/subscribe"sv, move(sub_dl_params));
     EXPECT(!sub_dl_resp.has("error"sv));
 
+    JsonObject sub_console;
+    sub_console.set("uri"sv, "ladybird://console/tab/42"sv);
+    EXPECT(!call_mcp_rpc(port, token, 202, "resources/subscribe"sv, move(sub_console)).has("error"sv));
+    JsonObject sub_tabs;
+    sub_tabs.set("uri"sv, "ladybird://tabs"sv);
+    EXPECT(!call_mcp_rpc(port, token, 203, "resources/subscribe"sv, move(sub_tabs)).has("error"sv));
+
     server->notify_resource_updated("ladybird://notifications"sv);
     server->notify_resource_updated("ladybird://downloads"sv);
+    server->notify_resource_updated("ladybird://console/tab/42"sv);
+    server->notify_resource_updated("ladybird://tabs"sv);
 
     JsonObject log_data;
     log_data.set("title"sv, "Deploy Finished"sv);
@@ -3357,6 +3400,8 @@ TEST_CASE(mcp_sse_notifications_and_resource_subscriptions)
         auto v = sse_stream_data.string_view();
         return v.contains("notifications/resources/updated"sv)
             && v.contains("\"ladybird://downloads\""sv)
+            && v.contains("\"ladybird://console/tab/42\""sv)
+            && v.contains("\"ladybird://tabs\""sv)
             && v.contains("Deploy Finished"sv);
     });
     push_timeout->stop();
@@ -4765,4 +4810,246 @@ TEST_CASE(mcp_capture_network_response_and_snapshot_diff_and_new_flow_actions)
     save_args.set("flow"sv, move(flow));
     auto save_res = parse_tool_json_payload(call_mcp_tool(*port, "wave1-token"sv, 4, "save_flow"sv, move(save_args)));
     EXPECT_EQ(save_res.get_bool("saved"sv), true);
+}
+
+TEST_CASE(mcp_tab_permission_metadata_is_transmitted_without_inventing_write_grants)
+{
+    Core::EventLoop loop;
+    auto temp_dir = make_temp_mcp_dir();
+    ScopeGuard cleanup = [&] { (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed); };
+    FakeMCPDelegate delegate(temp_dir);
+    MCP::TabInfo tab;
+    tab.id = 7;
+    tab.title = "Permission metadata fixture"_string;
+    tab.url = "https://public.example/"_string;
+    tab.container_id = "qa"_string;
+    tab.mcp_access_mode = "full"_string;
+    tab.agent_permission_mode = "read_only"_string;
+    tab.eval_js_allowed = false;
+    tab.permissions_provisional = false;
+    delegate.mock_tabs.append(move(tab));
+    auto token = "permission-metadata-test"_string;
+    auto server = MUST(MCP::MCPServer::create(delegate, 0, token));
+    auto port = *server->local_port();
+    auto tabs = parse_tool_json_payload(call_mcp_tool(port, token, 1, "list_tabs"sv, JsonObject {}));
+    auto item = tabs.get_array("tabs"sv)->at(0).as_object();
+    EXPECT_EQ(item.get_string("mcp_access_mode"sv), "full"sv);
+    EXPECT_EQ(item.get_string("agent_permission_mode"sv), "read_only"sv);
+    EXPECT_EQ(item.get_bool("eval_js_allowed"sv), false);
+    EXPECT_EQ(item.get_bool("permissions_provisional"sv), false);
+    auto init = call_mcp_rpc(port, token, 2, "initialize"sv, JsonObject {});
+    auto instructions = *init.get_object("result"sv)->get_string("instructions"sv);
+    EXPECT(instructions.contains("agent_permission_mode"sv));
+    EXPECT(instructions.contains("permissions_provisional"sv));
+    auto catalogue = call_mcp_rpc(port, token, 3, "tools/list"sv, JsonObject {});
+    auto tools = *catalogue.get_object("result"sv)->get_array("tools"sv);
+    size_t documented = 0;
+    for (auto const& value : tools.values()) {
+        auto tool = value.as_object();
+        auto name = tool.get_string("name"sv).value_or(String {});
+        if (!name.is_one_of("list_tabs"sv, "get_active_tab"sv, "open_tab"sv, "navigate"sv))
+            continue;
+        ++documented;
+        EXPECT(tool.get_string("description"sv)->contains("agent_permission_mode"sv));
+        EXPECT(tool.get_string("description"sv)->contains("not arbitrary JavaScript"sv));
+    }
+    EXPECT_EQ(documented, 4u);
+}
+
+TEST_CASE(mcp_private_human_role_rejects_both_agent_credentials_and_agent_metadata)
+{
+    Core::EventLoop loop;
+    auto temp_dir = make_temp_mcp_dir();
+    ScopeGuard cleanup = [&] { (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed); };
+    FakeMCPDelegate delegate(temp_dir);
+    auto agent = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"_string;
+    auto service = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"_string;
+    auto human = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"_string;
+    auto server = MUST(MCP::MCPServer::create(delegate, 0, agent));
+    server->set_service_token(service);
+    EXPECT(server->set_human_approval_token(agent).is_error());
+    EXPECT(server->set_human_approval_token(service).is_error());
+    MUST(server->set_human_approval_token(human));
+    auto port = *server->local_port();
+    for (auto path : { "/mcp/human/approvals/arm"sv, "/mcp/human/approvals/click"sv, "/mcp/human/approvals/close"sv }) {
+        EXPECT_EQ(send_mcp_http_path(port, path, agent, "{}"sv).status_code, 401);
+        EXPECT_EQ(send_mcp_http_path(port, path, service, "{}"sv).status_code, 401);
+    }
+    EXPECT_EQ(send_mcp_http_path(port, "/mcp/human/approvals/frame"sv, agent, ""sv, {}, {}, "GET"sv).status_code, 401);
+    EXPECT_EQ(send_mcp_http_path(port, "/mcp/human/approvals/events"sv, service, ""sv, {}, {}, "GET"sv).status_code, 401);
+    EXPECT_EQ(send_mcp_http_path(port, "/mcp"sv, human, "{}"sv).status_code, 401);
+    EXPECT_EQ(send_mcp_http_path(port, "/mcp/service"sv, human, "{}"sv).status_code, 401);
+    EXPECT_EQ(send_mcp_http_path(port, "/mcp/human/approvals/arm"sv, human, "{}"sv, "https://fixture.example"sv).status_code, 403);
+    auto headers = "X-Ladybird-Dispatch-Actor: actor-a\r\nX-Ladybird-Dispatch-Correlation: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\r\n"sv;
+    EXPECT_EQ(send_mcp_http_path(port, "/mcp"sv, agent, "{}"sv, {}, {}, "POST"sv, headers).status_code, 403);
+    EXPECT_EQ(delegate.private_human_calls, 0u);
+}
+
+TEST_CASE(mcp_correlated_private_bridge_dispatch_keeps_agent_authority_and_public_schema)
+{
+    Core::EventLoop loop;
+    auto temp_dir = make_temp_mcp_dir();
+    ScopeGuard cleanup = [&] { (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed); };
+    FakeMCPDelegate delegate(temp_dir);
+    auto server = MUST(MCP::MCPServer::create(delegate, 0, "agent-token"_string));
+    server->set_service_token("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"_string);
+    auto headers = "X-Ladybird-Dispatch-Actor: actor-a\r\nX-Ladybird-Dispatch-Correlation: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\r\n"sv;
+    auto body = R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_tabs","arguments":{}}})"sv;
+    auto response = send_mcp_http_path(*server->local_port(), "/mcp/service"sv, server->service_token(), body, {}, {}, "POST"sv, headers);
+    EXPECT_EQ(response.status_code, 200);
+    EXPECT(!delegate.last_native_context_service);
+    EXPECT_EQ(delegate.last_trusted_dispatch.get_string("dispatch_actor"sv), "actor-a"sv);
+    EXPECT(delegate.last_trusted_dispatch.get_string("dispatch_correlation"sv).has_value());
+    auto catalogue = call_mcp_rpc(*server->local_port(), "agent-token"sv, 2, "tools/list"sv, JsonObject {});
+    auto tools = *catalogue.get_object("result"sv)->get_array("tools"sv);
+    for (auto const& value : tools.values()) {
+        auto name = *value.as_object().get_string("name"sv);
+        EXPECT(!name.contains("human_approval"sv));
+    }
+    EXPECT(call_mcp_tool(*server->local_port(), "agent-token"sv, 3, "human_approval_request"sv, JsonObject {}).get_bool("isError"sv).value_or(false));
+    EXPECT_EQ(delegate.private_human_calls, 0u);
+}
+
+TEST_CASE(mcp_private_policy_notification_has_explicit_ack_and_service_authority)
+{
+    Core::EventLoop loop;
+    auto temp_dir = make_temp_mcp_dir();
+    ScopeGuard cleanup = [&] { (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed); };
+    FakeMCPDelegate delegate(temp_dir);
+    auto server = MUST(MCP::MCPServer::create(delegate, 0, "agent-token"_string));
+    server->set_service_token("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"_string);
+    auto port = *server->local_port();
+    auto with_id = R"({"jsonrpc":"2.0","id":"policy-commit-4","method":"notifications/private/agent-permissions-changed","params":{}})"sv;
+    auto ack = send_mcp_http_path(port, "/mcp/service"sv, server->service_token(), with_id);
+    EXPECT_EQ(ack.status_code, 200);
+    EXPECT(ack.headers.contains("Content-Type: application/json; charset=utf-8"sv));
+    auto json = MUST(JsonValue::from_string(ack.body)).as_object();
+    EXPECT_EQ(json.get_string("jsonrpc"sv), "2.0"sv);
+    EXPECT_EQ(json.get_string("id"sv), "policy-commit-4"sv);
+    EXPECT(json.get_object("result"sv)->get_bool("invalidated"sv).value_or(false));
+    EXPECT_EQ(delegate.private_permission_invalidations, 1u);
+
+    auto no_id = R"({"jsonrpc":"2.0","method":"notifications/private/agent-permissions-changed","params":{}})"sv;
+    auto no_id_ack = send_mcp_http_path(port, "/mcp/service"sv, server->service_token(), no_id);
+    EXPECT_EQ(no_id_ack.status_code, 202);
+    EXPECT(no_id_ack.headers.contains("Content-Type: application/json"sv));
+    EXPECT_EQ(no_id_ack.body, "{}"sv);
+    EXPECT_EQ(delegate.private_permission_invalidations, 2u);
+
+    auto null_id = R"({"jsonrpc":"2.0","id":null,"method":"notifications/private/agent-permissions-changed","params":{}})"sv;
+    EXPECT_EQ(send_mcp_http_path(port, "/mcp/service"sv, server->service_token(), null_id).status_code, 400);
+    auto rejected = send_mcp_http_path(port, "/mcp"sv, "agent-token"sv, with_id);
+    EXPECT_EQ(MUST(JsonValue::from_string(rejected.body)).as_object().get_object("error"sv)->get_i64("code"sv), -32601);
+    auto headers = "X-Ladybird-Dispatch-Actor: actor-a\r\nX-Ladybird-Dispatch-Correlation: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\r\n"sv;
+    auto correlated = send_mcp_http_path(port, "/mcp/service"sv, server->service_token(), with_id, {}, {}, "POST"sv, headers);
+    EXPECT_EQ(MUST(JsonValue::from_string(correlated.body)).as_object().get_object("error"sv)->get_i64("code"sv), -32601);
+    EXPECT_EQ(delegate.private_permission_invalidations, 2u);
+}
+
+TEST_CASE(mcp_owned_resource_streams_preserve_legacy_and_other_consumers)
+{
+    Core::EventLoop loop;
+    auto temp_dir = make_temp_mcp_dir();
+    ScopeGuard cleanup = [&] { (void)FileSystem::remove(temp_dir, FileSystem::RecursionMode::Allowed); };
+    FakeMCPDelegate delegate(temp_dir);
+    delegate.resource_read_allowed = true;
+    auto token = "owned-resource-fixture"_string;
+    auto server = MUST(MCP::MCPServer::create(delegate, 0, token));
+    auto port = *server->local_port();
+    auto consumer_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"sv;
+    auto consumer_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"sv;
+    StringBuilder a_data, b_data, legacy_data;
+    auto wait = [&](auto predicate) {
+        bool expired = false;
+        auto timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(5), [&] { expired = true; });
+        timer->start();
+        Core::EventLoop::current().spin_until([&] { return expired || predicate(); });
+        EXPECT(!expired);
+        timer->stop();
+    };
+    auto connect = [&](StringView consumer, StringBuilder& data) {
+        auto socket = MUST(Core::TCPSocket::connect(Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port }));
+        StringBuilder request;
+        request.appendff("GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nAccept: text/event-stream\r\n", port, token);
+        if (!consumer.is_empty())
+            request.appendff("X-Ladybird-Resource-Consumer: {}\r\n", consumer);
+        request.append("\r\n"sv);
+        MUST(socket->write_until_depleted(request.string_view().bytes()));
+        MUST(socket->set_blocking(false));
+        socket->on_ready_to_read = [ptr = socket.ptr(), &data] {
+            Array<u8, 8192> buffer;
+            for (;;) {
+                auto read = ptr->read_some(buffer);
+                if (read.is_error() || read.value().is_empty())
+                    break;
+                data.append(StringView { read.value() });
+            }
+        };
+        wait([&] { return data.string_view().contains(": connected\n\n"sv); });
+        return socket;
+    };
+    auto legacy = connect({}, legacy_data);
+    auto a = connect(consumer_a, a_data);
+    auto b = connect(consumer_b, b_data);
+    auto call = [&](StringView method, StringView consumer) {
+        JsonObject params;
+        params.set("uri"sv, "ladybird://tabs"sv);
+        JsonObject rpc;
+        rpc.set("jsonrpc"sv, "2.0"sv);
+        rpc.set("id"sv, 1);
+        rpc.set("method"sv, method);
+        rpc.set("params"sv, move(params));
+        auto extra = consumer.is_empty() ? String {} : MUST(String::formatted("X-Ladybird-Resource-Consumer: {}\r\n", consumer));
+        auto response = send_mcp_http_path(port, "/mcp"sv, token, JsonValue { move(rpc) }.serialized(), {}, {}, "POST"sv, extra);
+        EXPECT_EQ(response.status_code, 200);
+        return MUST(JsonValue::from_string(response.body)).as_object();
+    };
+    EXPECT(!call("resources/subscribe"sv, {}).has("error"sv));
+    EXPECT(!call("resources/subscribe"sv, consumer_a).has("error"sv));
+    EXPECT(!call("resources/subscribe"sv, consumer_b).has("error"sv));
+    EXPECT(!call("resources/unsubscribe"sv, consumer_a).has("error"sv));
+    auto a_before = a_data.length();
+    auto legacy_before = legacy_data.length();
+    auto b_before = b_data.length();
+    server->notify_resource_updated("ladybird://tabs"sv);
+    wait([&] { return b_data.length() > b_before && legacy_data.length() > legacy_before; });
+    EXPECT_EQ(a_data.length(), a_before);
+    EXPECT(b_data.string_view().contains("notifications/resources/updated"sv));
+
+    EXPECT(!call("resources/unsubscribe"sv, {}).has("error"sv));
+    legacy_before = legacy_data.length();
+    b_before = b_data.length();
+    server->notify_resource_updated("ladybird://tabs"sv);
+    wait([&] { return b_data.length() > b_before; });
+    EXPECT_EQ(legacy_data.length(), legacy_before);
+
+    // Revocation and pause suppress an owned delivery. An ordinary RPC gives
+    // the event loop a deterministic barrier, not a timed scan of the resource.
+    for (bool paused : { false, true }) {
+        delegate.resource_read_allowed = paused;
+        server->set_paused(paused);
+        b_before = b_data.length();
+        server->notify_resource_updated("ladybird://tabs"sv);
+        (void)call_mcp_rpc(port, token, 2, "tools/list"sv, {});
+        EXPECT_EQ(b_data.length(), b_before);
+    }
+    server->set_paused(false);
+    delegate.resource_read_allowed = true;
+    delegate.mock_webmcp_only = true;
+    b_before = b_data.length();
+    server->notify_resource_updated("ladybird://tabs"sv);
+    (void)call_mcp_rpc(port, token, 3, "tools/list"sv, {});
+    EXPECT_EQ(b_data.length(), b_before);
+    delegate.mock_webmcp_only = false;
+    b->close();
+    wait([&] { return server->sse_client_count() == 2; });
+    EXPECT(call("resources/subscribe"sv, consumer_b).has("error"sv));
+    EXPECT(!call("resources/subscribe"sv, consumer_a).has("error"sv));
+    a_before = a_data.length();
+    server->notify_resource_updated("ladybird://tabs"sv);
+    wait([&] { return a_data.length() > a_before; });
+    EXPECT_EQ(legacy_data.length(), legacy_before);
+    a->close();
+    legacy->close();
+    wait([&] { return server->sse_client_count() == 0; });
 }

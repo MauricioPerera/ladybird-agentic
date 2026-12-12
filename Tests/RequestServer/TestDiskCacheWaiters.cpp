@@ -101,6 +101,8 @@ private:
         ByteBuffer request;
         Optional<ServerResponse> response;
         size_t next_piece_index { 0 };
+        size_t piece_offset { 0 };
+        RefPtr<Core::Notifier> write_notifier;
         RefPtr<Core::Timer> piece_timer;
         Optional<size_t> connection_count_when_finished;
     };
@@ -127,7 +129,6 @@ private:
         if (!response.has_value())
             return;
 
-        MUST(connection.socket->set_blocking(true));
         connection.response = response.release_value();
         write_next_piece(connection_index);
     }
@@ -137,12 +138,41 @@ private:
         auto& connection = m_connections[connection_index];
         auto const& response = *connection.response;
 
-        MUST(connection.socket->write_until_depleted(response.pieces[connection.next_piece_index++].bytes()));
+        if (connection.write_notifier)
+            connection.write_notifier->set_enabled(false);
+        auto piece = response.pieces[connection.next_piece_index].bytes();
+        auto written = connection.socket->write_some(piece.slice(connection.piece_offset));
+        bool would_block = false;
+        if (written.is_error()) {
+            auto const& error = written.error();
+            would_block = error.is_errno() && (error.code() == EAGAIN || error.code() == EWOULDBLOCK || error.code() == EINTR);
+#ifdef AK_OS_WINDOWS
+            would_block |= error.is_windows_error() && error.code() == WSAEWOULDBLOCK;
+#endif
+        }
+        if (!would_block)
+            connection.piece_offset += MUST(move(written));
+
+        // The client and producer run on this same loop. Backpressure must
+        // yield to curl and the response reader instead of blocking them.
+        if (connection.piece_offset < piece.size()) {
+            if (!connection.write_notifier) {
+                connection.write_notifier = Core::Notifier::construct(
+                    connection.socket->fd(), Core::Notifier::Type::Write);
+                connection.write_notifier->on_activation = [this, connection_index] {
+                    write_next_piece(connection_index);
+                };
+            }
+            connection.write_notifier->set_enabled(true);
+            return;
+        }
+        connection.piece_offset = 0;
+        ++connection.next_piece_index;
 
         if (connection.next_piece_index < response.pieces.size()) {
-            connection.piece_timer = Core::Timer::create_single_shot(response.interval, [this, connection_index] {
-                write_next_piece(connection_index);
-            });
+            connection.piece_timer = Core::Timer::create_single_shot(
+                response.interval,
+                [this, connection_index] { write_next_piece(connection_index); });
             connection.piece_timer->start();
             return;
         }
@@ -280,6 +310,7 @@ public:
     }
 
     void never_read_response_of(u64 request_id) { m_unread_requests.set(request_id); }
+    void resume_reading_response_of(u64 request_id) { m_unread_requests.remove(request_id); }
 
 private:
     void read_from_response_sockets()
@@ -305,6 +336,9 @@ private:
                 // transfer, and one that never reads it wedges a response too big for the pipe to hold. The tests read
                 // it at a pace of their own — so, its notifier stays off.
                 auto response_socket = MUST(Core::LocalSocket::adopt_fd(started.fd().take_fd()));
+                // The fixture pumps the producer on this thread. Reading an
+                // empty response must not block that same event loop.
+                MUST(response_socket->set_blocking(false));
                 response_socket->set_notifications_enabled(false);
                 m_response_sockets.set(started.request_id(), move(response_socket));
             }
@@ -483,9 +517,9 @@ TEST_CASE(request_waiting_on_a_cache_entry_is_not_held_up_by_a_client_that_never
     auto disk_cache = create_test_disk_cache();
     TestConnection connection { server, disk_cache };
 
-    // 8 MiB goes out in 32 KiB pieces, so the transfer is over on the wire in well under a second. The client pipe
-    // holds only a small part of that: The rest waits in RequestServer until the client reads what it has.
-    auto body = ByteString::repeated('x', 8 * MiB);
+    // Stay within RequestServer's bounded response window so the wire transfer can finish even when the client
+    // never reads. The separate large-response cases below verify backpressure beyond that window.
+    auto body = ByteString::repeated('x', 512 * KiB);
     StallingServer http_server { [&](size_t) -> Optional<ServerResponse> {
         return chunked_http_response("max-age=60"sv, body, 32 * KiB, AK::Duration::from_milliseconds(2));
     } };
@@ -509,12 +543,12 @@ TEST_CASE(request_waiting_on_a_cache_entry_is_not_held_up_by_a_failed_transfer_n
     auto disk_cache = create_test_disk_cache();
     TestConnection connection { server, disk_cache };
 
-    // The first connection closes halfway through a body too large for the client pipe to hold.
-    auto partial_body = ByteString::repeated('x', 8 * MiB);
+    // The incomplete response fits the bounded response window, independently of an unread client.
+    auto partial_body = ByteString::repeated('x', 512 * KiB);
     StallingServer http_server { [&](size_t connection_index) -> Optional<ServerResponse> {
         if (connection_index == 0) {
             auto response = chunked_http_response("max-age=60"sv, partial_body, 32 * KiB, AK::Duration::from_milliseconds(2));
-            response.pieces[0] = http_response_head("max-age=60"sv, 16 * MiB);
+            response.pieces[0] = http_response_head("max-age=60"sv, 1 * MiB);
             return response;
         }
         return ServerResponse::at_once(http_response("max-age=60"sv, "hello"sv));
@@ -795,4 +829,43 @@ TEST_CASE(request_waiting_on_a_trickling_cache_entry_writer_gives_up_after_the_m
     EXPECT_EQ(http_server.connection_count(), 2u);
 
     RequestServer::Request::set_maximum_wait_for_cache(AK::Duration::from_seconds(30));
+}
+
+// Responses beyond the bounded window must pause their producer, rather than buffer without limit. Once the
+// client resumes, a complete entry unblocks its waiter and an incomplete entry lets the waiter fetch a fresh copy.
+static void expect_large_response_backpressure(bool incomplete)
+{
+    RequestServer::Request::set_wait_for_cache_timeout(AK::Duration::from_seconds(60));
+    RequestServer::Request::set_revalidation_stall_timeout(AK::Duration::from_seconds(60));
+    TestServer server;
+    auto disk_cache = create_test_disk_cache();
+    TestConnection connection { server, disk_cache };
+    auto body = ByteString::repeated('x', 8 * MiB);
+    StallingServer http_server { [&](size_t index) -> Optional<ServerResponse> {
+        if (index != 0)
+            return ServerResponse::at_once(http_response("max-age=60"sv, "hello"sv));
+        auto response = chunked_http_response("max-age=60"sv, body, 32 * KiB, AK::Duration::from_milliseconds(2));
+        if (incomplete)
+            response.pieces[0] = http_response_head("max-age=60"sv, 16 * MiB);
+        return response;
+    } };
+    auto url = http_server.url_for_path("/resource"sv);
+    connection.never_read_response_of(1);
+    connection.start_request(1, url);
+    connection.start_request(2, url);
+    EXPECT(!connection.wait_for_request_to_finish(2, AK::Duration::from_seconds(1)).has_value());
+    EXPECT_EQ(http_server.connection_count(), 1u);
+    connection.resume_reading_response_of(1);
+    expect_finished_without_error(connection.wait_for_request_to_finish(2, AK::Duration::from_seconds(10)), incomplete ? "written-to-cache"sv : "read-from-cache"sv);
+    EXPECT_EQ(http_server.connection_count(), incomplete ? 2u : 1u);
+}
+
+TEST_CASE(large_unread_response_backpressures_and_then_releases_its_cache_waiter)
+{
+    expect_large_response_backpressure(false);
+}
+
+TEST_CASE(large_failed_unread_response_backpressures_and_then_releases_its_cache_waiter)
+{
+    expect_large_response_backpressure(true);
 }

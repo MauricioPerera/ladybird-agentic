@@ -124,6 +124,7 @@ public:
     void select_dropdown_closed(Optional<u32> const& selected_item_id);
 
     void set_has_devtools_client(bool);
+    void set_has_mcp_client(bool);
     static void update_keeps_long_stack_traces();
     bool has_devtools_client() const { return m_has_devtools_client; }
     virtual bool has_active_devtools_client() const override { return has_devtools_client(); }
@@ -514,6 +515,9 @@ private:
     Web::HTML::EventLoop::RenderingOpportunitySource m_granted_rendering_opportunity_source { Web::HTML::EventLoop::RenderingOpportunitySource::LocalTimer };
     Queue<PendingDOMMutation> m_pending_dom_mutations;
     Optional<Web::HTML::CrossProcessId> m_pending_root_navigable_id;
+    Optional<Web::HTML::CrossProcessId> m_client_script_document_id;
+    u64 m_client_script_generation { 0 };
+    size_t m_pending_client_script_count { 0 };
 
     RefPtr<Core::Timer> m_accessibility_update_timer;
     // What the UI process was last sent of the accessibility tree, and the number of the last tree sent: Each change
@@ -524,6 +528,7 @@ private:
     Optional<i64> m_pending_accessibility_focus;
 
     bool m_has_devtools_client { false };
+    bool m_has_mcp_client { false };
     NonnullRefPtr<Web::Fetch::Engine::NetworkActivityObservers> m_network_activity_observers;
     bool m_devtools_takes_console_messages { false };
     bool m_devtools_takes_console_errors { false };

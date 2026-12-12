@@ -13,9 +13,7 @@ use core::ffi::c_void;
 use core::mem::ManuallyDrop;
 
 use crate::mach::{self, BootstrapError, BootstrapRequest, MACH_PORT_NULL, MachPort, PortRight};
-use crate::mach_bootstrap::{
-    self as bootstrap, ChildTransportLookup, MachBootstrapListener, TransportBootstrapServer,
-};
+use crate::mach_bootstrap::{self as bootstrap, ChildTransportLookup, MachBootstrapListener, TransportBootstrapServer};
 use crate::transport::MachPortPair;
 
 /// What became of a request for the ports of this process's transport.

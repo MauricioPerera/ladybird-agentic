@@ -6,12 +6,14 @@ import { startServer } from "../server.mjs";
 import { eventually, startBrowser } from "./browser.mjs";
 
 const binary = process.argv[2];
-if (!binary)
-    throw new Error("Uso: node tests/e2e.mjs <Ladybird> [directorio de resultados]");
+if (!binary) throw new Error("Uso: node tests/e2e.mjs <Ladybird> [directorio de resultados]");
 const sha = data => createHash("sha256").update(data).digest("hex");
-const fixtures = await Promise.all(["pedidos.csv", "pagos.csv"].map(async name => ({
-    name, text: await readFile(new URL("fixtures/" + name, import.meta.url), "utf8"),
-})));
+const fixtures = await Promise.all(
+    ["pedidos.csv", "pagos.csv"].map(async name => ({
+        name,
+        text: await readFile(new URL("fixtures/" + name, import.meta.url), "utf8"),
+    }))
+);
 const counts = { matched: 1, mismatch: 1, missing_payment: 1, unmatched_payment: 1, duplicate: 1 };
 
 const { server, url } = await startServer();
@@ -21,7 +23,9 @@ try {
     assert.equal(server.address().address, "127.0.0.1");
     assert.equal((await fetch(new URL("/", url))).status, 404);
     const foreign = await fetch(new URL("api/runs", url), {
-        method: "POST", headers: { Origin: "https://example.invalid", "Content-Type": "application/json" }, body: "{}",
+        method: "POST",
+        headers: { Origin: "https://example.invalid", "Content-Type": "application/json" },
+        body: "{}",
     });
     assert.equal(foreign.status, 403);
     browser = await startBrowser(binary, url, { app: true });
@@ -35,7 +39,8 @@ try {
     const missing = await page("start_reconciliation");
     assert.equal(missing.result?.code ?? missing.code, "MISSING_INPUTS");
     await evaluation(`for (const [id, item] of Object.entries(${JSON.stringify({
-        orders: fixtures[0], payments: fixtures[1],
+        orders: fixtures[0],
+        payments: fixtures[1],
     })})) {
         const transfer = new DataTransfer();
         transfer.items.add(new File([item.text], item.name, { type: "text/csv" }));
@@ -44,7 +49,8 @@ try {
     document.getElementById("start").click();
     return true;`);
 
-    const inspect = () => evaluation(`
+    const inspect = () =>
+        evaluation(`
         const section = document.getElementById("result");
         const error = document.getElementById("error");
         if (!error.hidden) return {error: error.textContent};
@@ -62,19 +68,29 @@ try {
     const first = await downloaded.json();
     assert.equal(first.runtime, "unkernel");
     assert.deepEqual(first.counts, counts);
-    assert.deepEqual(first.inputs.map(({ name, sha256 }) => [name, sha256]),
-        fixtures.map(({ name, text }) => [name, sha(text)]));
+    assert.deepEqual(
+        first.inputs.map(({ name, sha256 }) => [name, sha256]),
+        fixtures.map(({ name, text }) => [name, sha(text)])
+    );
     assert.ok(firstView.lineage.includes(first.run_id));
     for (const input of first.inputs)
         assert.ok(firstView.lineage.includes(input.name) && firstView.lineage.includes(input.sha256));
-    assert.deepEqual(await evaluation(`
+    assert.deepEqual(
+        await evaluation(`
         return Array.from(document.querySelectorAll('#rows tr[data-status="mismatch"] td'), cell => cell.textContent);
-    `), ["P-002", "80.20", "78.00", "Importe distinto"]);
-    assert.equal(await evaluation(`
+    `),
+        ["P-002", "80.20", "78.00", "Importe distinto"]
+    );
+    assert.equal(
+        await evaluation(`
         document.getElementById("differences").click();
-        return document.querySelectorAll("#rows tr").length;`), 4);
-    assert.deepEqual(first.rows.find(row => row.folio === "P-002"),
-        { folio: "P-002", order_cents: 8020, payment_cents: 7800, order_count: 1, payment_count: 1, status: "mismatch" });
+        return document.querySelectorAll("#rows tr").length;`),
+        4
+    );
+    assert.deepEqual(
+        first.rows.find(row => row.folio === "P-002"),
+        { folio: "P-002", order_cents: 8020, payment_cents: 7800, order_count: 1, payment_count: 1, status: "mismatch" }
+    );
 
     const reply = await page("start_reconciliation");
     const started = reply.result ?? reply;
@@ -93,14 +109,27 @@ try {
     assert.deepEqual(secondReport.inputs, first.inputs);
     assert.equal(secondReport.result_sha256, first.result_sha256);
     const results = {
-        pass: true, app_mode: true, loopback: true, refused_foreign_origin: true, form_submission: true, webmcp_start_and_status: true,
-        missing_input_handled: true, repeatable_report: true, displayed_rows: 5, displayed_differences: 4,
-        run_ids: [first.run_id, second.run_id], inputs: first.inputs, counts,
+        pass: true,
+        app_mode: true,
+        loopback: true,
+        refused_foreign_origin: true,
+        form_submission: true,
+        webmcp_start_and_status: true,
+        missing_input_handled: true,
+        repeatable_report: true,
+        displayed_rows: 5,
+        displayed_differences: 4,
+        run_ids: [first.run_id, second.run_id],
+        inputs: first.inputs,
+        counts,
         guest_result_sha256: first.result_sha256,
     };
     if (process.argv[3]) {
         await mkdir(process.argv[3], { recursive: true });
-        for (const [name, data] of [["resultados.json", results], ["informe.json", first]]) {
+        for (const [name, data] of [
+            ["resultados.json", results],
+            ["informe.json", first],
+        ]) {
             await writeFile(join(process.argv[3], name), JSON.stringify(data, null, 2) + "\n");
         }
     }

@@ -243,23 +243,44 @@ void HubConnection::view_request_external_url_confirmation(u64 view_id, u64 answ
     });
 }
 
-void HubConnection::view_request_mcp_action_approval(u64 view_id, u64 answer_id, String action_kind, String summary, String details)
+void HubConnection::view_human_approval_command(u64 view_id, u64 command_id, String command_nonce, JsonObject command)
 {
+    auto reply = [view_id, command_id, command_nonce = move(command_nonce)](JsonObject result) {
+        if (auto* hub = HubConnection::the_if_connected())
+            hub->async_view_human_approval_result(view_id, command_id, command_nonce, move(result));
+    };
     auto* view = RemoteView::find(view_id);
-    if (!view || !view->on_request_mcp_action_approval) {
-        async_view_answer(view_id, answer_id, false);
+    if (!view || !view->on_human_mcp_approval_command) {
+        reply({});
         return;
     }
-    view->on_request_mcp_action_approval(answer_id, action_kind, summary, details, [view_id, answer_id](bool answer) {
-        if (auto* hub = HubConnection::the_if_connected())
-            hub->async_view_answer(view_id, answer_id, answer);
-    });
+    view->on_human_mcp_approval_command(move(command), move(reply));
 }
 
-void HubConnection::view_cancel_mcp_action_approval(u64 view_id, u64 answer_id)
+void HubConnection::view_request_mcp_action_approval(u64 view_id, u64 answer_id, JsonObject native_binding, String action_kind, String summary, String details)
+{
+    auto answer = [view_id, answer_id, native_binding](bool approved) {
+        if (auto* hub = HubConnection::the_if_connected()) {
+            auto nonce = native_binding.get_string("request_id"sv);
+            auto generation = native_binding.get_string("browser_generation"sv);
+            if (nonce.has_value() && generation.has_value())
+                hub->async_view_answer_mcp_approval(view_id, answer_id, *nonce, *generation, approved);
+            else
+                hub->async_view_answer(view_id, answer_id, approved); // Local legacy app-service prompt only.
+        }
+    };
+    auto* view = RemoteView::find(view_id);
+    if (!view || !view->on_request_mcp_action_approval) {
+        answer(false);
+        return;
+    }
+    view->on_request_mcp_action_approval(answer_id, native_binding, action_kind, summary, details, move(answer));
+}
+
+void HubConnection::view_cancel_mcp_action_approval(u64 view_id, u64 answer_id, JsonObject native_binding)
 {
     if (auto* view = RemoteView::find(view_id); view && view->on_cancel_mcp_action_approval)
-        view->on_cancel_mcp_action_approval(answer_id);
+        view->on_cancel_mcp_action_approval(answer_id, native_binding);
 }
 
 void HubConnection::view_request_permission(u64 view_id, u64 answer_id, WebView::PermissionPromptRequest request)

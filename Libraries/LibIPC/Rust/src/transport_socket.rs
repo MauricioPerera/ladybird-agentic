@@ -344,8 +344,7 @@ fn read_frames_with_limits(
         unprocessed_size += read;
         unprocessed_fds.extend(fds.drain(..));
         // Complete messages already waiting for their consumer and this batch share one materialized-payload budget.
-        let incoming_payload_budget = MAX_MESSAGE_PAYLOAD_SIZE
-            .saturating_sub(shared.incoming.queued_payload_bytes());
+        let incoming_payload_budget = MAX_MESSAGE_PAYLOAD_SIZE.saturating_sub(shared.incoming.queued_payload_bytes());
         let result = parse_frames_with_payload_budget(
             &buffer[..unprocessed_size],
             &mut unprocessed_fds,
@@ -499,17 +498,9 @@ mod tests {
     fn shared_memory_frames_refuse_payloads_above_the_message_limit_before_reading_the_file() {
         let (_reader, writer) = std::io::pipe().unwrap();
         let mut fds = VecDeque::from([OwnedFd::from(writer)]);
-        let frames = frame_header(
-            SHARED_MEMORY_PAYLOAD_FRAME,
-            MAX_MESSAGE_PAYLOAD_SIZE + 1,
-            1,
-        )
-        .to_vec();
+        let frames = frame_header(SHARED_MEMORY_PAYLOAD_FRAME, MAX_MESSAGE_PAYLOAD_SIZE + 1, 1).to_vec();
         let mut messages = Vec::new();
-        assert_eq!(
-            parse_frames(&frames, &mut fds, &mut messages),
-            Err("message size")
-        );
+        assert_eq!(parse_frames(&frames, &mut fds, &mut messages), Err("message size"));
         assert_eq!(fds.len(), 1);
         assert!(messages.is_empty());
     }

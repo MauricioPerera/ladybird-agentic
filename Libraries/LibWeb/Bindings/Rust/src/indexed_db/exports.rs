@@ -18,8 +18,8 @@ use libwebcommon_rust::indexed_db::backend::inspection::{
 
 use crate::bindings::CallContext;
 use crate::bindings::cpp_cell::CppCell;
-use crate::bindings::interface::{cell_into_abi, realm_arguments};
 use crate::bindings::interface::with_temporary_execution_context_and_callbacks;
+use crate::bindings::interface::{cell_into_abi, realm_arguments};
 use crate::html::structured_serialize::structured_serialize_for_storage;
 use crate::indexed_db::client;
 use crate::indexed_db::cpp::DomException;
@@ -283,10 +283,7 @@ pub unsafe extern "C" fn web_rust_indexed_db_inspect_records(
     let (vm, realm) = unsafe { realm_arguments(vm, realm) };
     let database_name = unsafe { utf16_string_from_abi(database_name) };
     let object_store_name = unsafe { utf16_string_from_abi(object_store_name) };
-    let (database, store) = (
-        name_from(&database_name),
-        name_from(&object_store_name),
-    );
+    let (database, store) = (name_from(&database_name), name_from(&object_store_name));
     // NB: The backend keeps a record's value as the agent stored it, without the key it generated for it, which the
     //     value shows here as it does to script.
     let generated_key_path = databases(vm, realm)
@@ -352,10 +349,7 @@ pub unsafe extern "C" fn web_rust_indexed_db_clear_object_store_for_inspection(
     let (vm, realm) = unsafe { realm_arguments(vm, realm) };
     let database_name = unsafe { utf16_string_from_abi(database_name) };
     let object_store_name = unsafe { utf16_string_from_abi(object_store_name) };
-    let (database, store) = (
-        name_from(&database_name),
-        name_from(&object_store_name),
-    );
+    let (database, store) = (name_from(&database_name), name_from(&object_store_name));
     status_of(inspect(vm, realm, Inspection::ClearObjectStore { database, store }))
 }
 
@@ -377,10 +371,7 @@ pub unsafe extern "C" fn web_rust_indexed_db_delete_record_for_inspection(
     let (vm, realm) = unsafe { realm_arguments(vm, realm) };
     let database_name = unsafe { utf16_string_from_abi(database_name) };
     let object_store_name = unsafe { utf16_string_from_abi(object_store_name) };
-    let (database, store) = (
-        name_from(&database_name),
-        name_from(&object_store_name),
-    );
+    let (database, store) = (name_from(&database_name), name_from(&object_store_name));
     let Some(metadata) = databases(vm, realm)
         .into_iter()
         .find(|metadata| metadata.name == database)

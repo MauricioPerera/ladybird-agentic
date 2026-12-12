@@ -28,11 +28,14 @@ asyncTest(async done => {
         println(`enumerateDevices is array: ${Array.isArray(devices)}`);
 
         internals.setNextPermissionPromptOutcome("camera", "block");
+        println(`camera prompt outcome: ${await internals.requestPermission("camera")}`);
         try {
             await navigator.mediaDevices.getUserMedia({ video: true });
             println("prompt-blocked getUserMedia resolved unexpectedly");
         } catch (error) {
-            println(`prompt-blocked getUserMedia rejected cleanly: ${error.name === "NotAllowedError" || error.name === "NotFoundError"}`);
+            // Non-Windows builds have no video capture backend. Verify the
+            // prompt outcome separately above, including on those builds.
+            println(`prompt-blocked getUserMedia rejected cleanly: ${error.name === "NotAllowedError" || error.name === "NotFoundError" || error.name === "NotSupportedError"}`);
         }
     } catch (error) {
         println(`FAIL: ${error.name}: ${error.message}`);

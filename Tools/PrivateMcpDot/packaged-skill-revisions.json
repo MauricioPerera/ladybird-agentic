@@ -1,0 +1,139 @@
+{
+    "version": 1,
+    "assets": {
+        "ladybird-connector-guide/references/native-tools.md": [
+            {
+                "revision": "80acbb7c3c18b2e602c45694929d4bb733baf340",
+                "sha256": "2c82ac8550af72bc4a64c2ff816c7b1305d44bd2695be4a73665da8834fadc11"
+            }
+        ],
+        "ladybird-connector-guide/SKILL.md": [
+            {
+                "revision": "46f14695ead2c4f100e7422f2cae399d62f0ed9d",
+                "sha256": "178424ecd52c018ac86ac250744ed424b963e75a1bf5db3a6101409b671cd3b8"
+            },
+            {
+                "revision": "83933f889197e2f3c35ecc18c949814e43a925cb",
+                "sha256": "8c08210b32162736d8d292537ff8284ab5526684cabb0912f63b17551d65019a"
+            },
+            {
+                "revision": "8a8890f2661ec2ee33abc600caa74875d0424bdc",
+                "sha256": "fae621a64c829be924f702589f9b4be460dec6daacc1f2a68c3362a4ca153daf"
+            },
+            {
+                "revision": "79b6e93b6f891790408cefa3bece2ebe0f93eba7",
+                "sha256": "a2cbd82b436b9b6e89adbaead6b51701a3a8a034651bd2d5c63b206cc8617e77"
+            },
+            {
+                "revision": "653ee41c341e66ea9dba442828c48d785f3509fa",
+                "sha256": "dfd32aa3efdea154d1d52722c6f5dc305bf7486e2aa388f3ef3ef5596bc878e5"
+            },
+            {
+                "revision": "1489623c6fd659e8de395dd0f139511bb468d8a1",
+                "sha256": "8d459602cddbd817228fe5dec2853b7cf3770d13e052d1e6800095dfa52f0091"
+            },
+            {
+                "revision": "80acbb7c3c18b2e602c45694929d4bb733baf340",
+                "sha256": "a58af0c9cd202f0600bf712f4f15193bd9142958079528c3d39d58e50cea0c72"
+            }
+        ],
+        "linkedin-draft-native/SKILL.md": [
+            {
+                "revision": "80acbb7c3c18b2e602c45694929d4bb733baf340",
+                "sha256": "3bfdbf43cad7e4408f68084912ee38dcb6871019311abc0618919ab95a859251"
+            },
+            {
+                "revision": "be547e3191f3503676730a256e91caa26e3d1955",
+                "sha256": "3fbcf3043ff34dd98226c8d205dfd5d30efd27ca69ed122eb10f3ac76e371bf7"
+            },
+            {
+                "revision": "65f54a69a29a32da1aba8e5d416f1010bc87b261",
+                "sha256": "18b8c16a36709a58fcb6eca2d1921785f685cc6f6ecfaa119825a8c8a7de8ffd"
+            }
+        ],
+        "linkedin-feed-native/SKILL.md": [
+            {
+                "revision": "80acbb7c3c18b2e602c45694929d4bb733baf340",
+                "sha256": "e44b2d4fad14ab3b8655ec054458ca584cfb82f3b8f22c5aae2853371ba8b020"
+            },
+            {
+                "revision": "65f54a69a29a32da1aba8e5d416f1010bc87b261",
+                "sha256": "628586e7cc935ebbbb93b90a3560bd175c3bb7433f738e30274759cd8c9466e2"
+            }
+        ],
+        "linkedin-newsletter-metrics-native/SKILL.md": [
+            {
+                "revision": "80acbb7c3c18b2e602c45694929d4bb733baf340",
+                "sha256": "9bccfa78ce913046c5201a33eb6911ba41e64f5f4c23167a1ba45bb0164699ce"
+            },
+            {
+                "revision": "65f54a69a29a32da1aba8e5d416f1010bc87b261",
+                "sha256": "dd9c87107ddfe931ed6cab1363250562bf8a86cb5d0dd6a6e4dd8cf08083be84"
+            }
+        ],
+        "linkedin-newsletter-ranking-native/SKILL.md": [
+            {
+                "revision": "80acbb7c3c18b2e602c45694929d4bb733baf340",
+                "sha256": "d12ff08342c0f4787ba2bbbd38c811f6514882e071acb45c38691db92e6a2800"
+            },
+            {
+                "revision": "65f54a69a29a32da1aba8e5d416f1010bc87b261",
+                "sha256": "4388ae1ae619bff3cfebdac0e6dc643719e3f6fbda9c9c7e46d35cf125d90226"
+            }
+        ],
+        "linkedin-profile-native/SKILL.md": [
+            {
+                "revision": "80acbb7c3c18b2e602c45694929d4bb733baf340",
+                "sha256": "c5251002858c68466bb0eb89478bb81529898d0df99155cb15c612d804d082d5"
+            },
+            {
+                "revision": "65f54a69a29a32da1aba8e5d416f1010bc87b261",
+                "sha256": "6761faa8b1f2514e4ed3bdc5b823b16a9d51b4d537ebd57fa0b508fa4bcad11d"
+            }
+        ],
+        "linkedin-publish-native/SKILL.md": [
+            {
+                "revision": "80acbb7c3c18b2e602c45694929d4bb733baf340",
+                "sha256": "0c61dbbd9a4b3ada34a7a9e7960cec34ac7a2c147cbf5e9e87108b8ce8c53f0b"
+            },
+            {
+                "revision": "65f54a69a29a32da1aba8e5d416f1010bc87b261",
+                "sha256": "be3195d6f9fa2f412365260e6bff55a62cfa0a231d25813ab9327fde77bb0942"
+            }
+        ],
+        "whatsapp-chats-native/SKILL.md": [
+            {
+                "revision": "653ee41c341e66ea9dba442828c48d785f3509fa",
+                "sha256": "6c159ff724e7eee45f0997192ef7d9414c84e6ef3e7ba238e328a4b7f303d416"
+            },
+            {
+                "revision": "1489623c6fd659e8de395dd0f139511bb468d8a1",
+                "sha256": "24ac0b3e2711b226553eb64865df920176caab7feecea3aa5e2c8361aefd1626"
+            },
+            {
+                "revision": "80acbb7c3c18b2e602c45694929d4bb733baf340",
+                "sha256": "b4cacecbb2769f9d0fbe46237fed74e7948f3f228d1029dce4f0c4600e09ea7f"
+            },
+            {
+                "revision": "65f54a69a29a32da1aba8e5d416f1010bc87b261",
+                "sha256": "432bce5f94aa09571da8ae9b2c9bb8e23ccdae8843b636556422e42291443853"
+            }
+        ],
+        "whatsapp-compose-native/SKILL.md": [
+            {
+                "revision": "be547e3191f3503676730a256e91caa26e3d1955",
+                "sha256": "bdd8b8f2a85ffe347b39d44fa37be502bd6fc2fbed893012277e1c9d2044e36f"
+            },
+            {
+                "revision": "65f54a69a29a32da1aba8e5d416f1010bc87b261",
+                "sha256": "23d80db9c024cf12e4ddb05d4b77193f4c5d916358793a0df6910919dd8496b1"
+            }
+        ],
+        "whatsapp-files-native/SKILL.md": [
+            {
+                "revision": "65f54a69a29a32da1aba8e5d416f1010bc87b261",
+                "sha256": "93a437bbdb0af7f5605ba5a1aa96ef9f84b3d0a5d29566cff84b16e272f56ae5"
+            }
+        ]
+    }
+}

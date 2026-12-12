@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, the Ladybird developers.
+ * Copyright (c) 2026-present, the Ladybird developers.
  *
  * SPDX-License-Identifier: BSD-2-Clause
  */
@@ -16,25 +16,17 @@
 
 TEST_CASE(platform_audio_devices_can_be_enumerated)
 {
-    Core::EventLoop event_loop;
-
-    bool completed = false;
+    // Enumeration without an event loop is synchronous and does not install
+    // the process-lifetime platform device watcher.
     Optional<ErrorOr<Audio::AudioDeviceEnumeration>> enumeration_result;
 
     Audio::watch_platform_audio_devices([&](ErrorOr<Audio::AudioDeviceEnumeration> devices) {
         enumeration_result = move(devices);
-        completed = true;
     });
 
-    if (!completed) {
-        auto timeout_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(2000), [&] {
-            completed = true;
-        });
-        timeout_timer->start();
-        event_loop.spin_until([&] { return completed; });
-    }
-
     EXPECT(enumeration_result.has_value());
+    if (!enumeration_result.has_value())
+        return;
     if (enumeration_result->is_error()) {
         warnln("Skipping WASAPI audio device enumeration check: {}", enumeration_result->error());
         return;
@@ -59,8 +51,6 @@ TEST_CASE(platform_audio_devices_can_be_enumerated)
 
 TEST_CASE(platform_record_stream_can_be_created_and_stopped)
 {
-    Core::EventLoop event_loop;
-
     Optional<ErrorOr<Audio::AudioDeviceEnumeration>> enumeration_result;
     Audio::watch_platform_audio_devices([&](ErrorOr<Audio::AudioDeviceEnumeration> devices) {
         enumeration_result = move(devices);
@@ -70,6 +60,7 @@ TEST_CASE(platform_record_stream_can_be_created_and_stopped)
         return;
     }
 
+    Core::EventLoop event_loop;
     auto const& input = enumeration_result->value().inputs.first();
     Atomic<size_t> callback_bytes { 0 };
     Atomic<bool> stream_stopped { false };

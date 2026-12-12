@@ -1744,7 +1744,6 @@ pub(crate) fn convert_a_value_to_a_key_range(
 }
 
 #[derive(Clone, Copy, PartialEq, Trace)]
-
 #[gc(crate = libjs_rust)]
 pub(crate) enum RecordSource {
     ObjectStore(ObjectStoreRef),

@@ -11,6 +11,12 @@
                 padding: 36px 24px 64px 24px;
             }
 
+            /* The native state supplies the credential scope and form layout.
+               Do not offer an editable, uninitialized draft before it arrives. */
+            body:not(.state-ready) {
+                visibility: hidden;
+            }
+
             header {
                 flex-wrap: wrap;
                 gap: 10px;
@@ -434,7 +440,10 @@
                     <input id="search-input" type="text" placeholder="Filter credentials by id, label, or origin..." />
                 </div>
                 <div id="cred-list" class="cred-list"></div>
-                <div id="empty-creds" class="muted hidden">No credentials stored yet. Agents never see stored passwords or TOTP seeds — they invoke login_with_credential blindly.</div>
+                <div id="empty-creds" class="muted hidden">
+                    No credentials stored yet. Agents never see stored passwords or TOTP seeds — they invoke
+                    login_with_credential blindly.
+                </div>
                 <div id="storage-dir" class="storage-footer"></div>
             </aside>
 
@@ -465,7 +474,9 @@
 
                     <div class="grid-2">
                         <div class="field">
-                            <label for="v-container">Pinned Tab Container (recommended for VPS/autonomous isolation)</label>
+                            <label for="v-container"
+                                >Pinned Tab Container (recommended for VPS/autonomous isolation)</label
+                            >
                             <select id="v-container">
                                 <option value="">Any MCP-allowed container</option>
                             </select>
@@ -480,8 +491,15 @@
                     </div>
 
                     <div class="field">
-                        <label for="v-origins">Pinned Allowed Origins (one exact https:// origin per line; wildcards * forbidden)</label>
-                        <textarea id="v-origins" class="origins" spellcheck="false" placeholder="https://github.com"></textarea>
+                        <label for="v-origins"
+                            >Pinned Allowed Origins (one exact https:// origin per line; wildcards * forbidden)</label
+                        >
+                        <textarea
+                            id="v-origins"
+                            class="origins"
+                            spellcheck="false"
+                            placeholder="https://github.com"
+                        ></textarea>
                     </div>
 
                     <div class="field">
@@ -492,10 +510,17 @@
                     <div class="grid-2">
                         <div class="field">
                             <label for="v-password">Password <span id="pw-status" class="muted"></span></label>
-                            <input id="v-password" type="password" autocomplete="new-password" placeholder="Enter password..." />
+                            <input
+                                id="v-password"
+                                type="password"
+                                autocomplete="new-password"
+                                placeholder="Enter password..."
+                            />
                         </div>
                         <div class="field">
-                            <label for="v-totp">TOTP 2FA Secret (Base32 optional) <span id="totp-status" class="muted"></span></label>
+                            <label for="v-totp"
+                                >TOTP 2FA Secret (Base32 optional) <span id="totp-status" class="muted"></span
+                            ></label>
                             <div class="inline-row">
                                 <input id="v-totp" type="password" autocomplete="off" placeholder="JBSWY3DPEHPK3PXP" />
                                 <button id="btn-test-totp" type="button">Test 2FA</button>
@@ -509,7 +534,7 @@
                         <textarea id="v-notes" class="notes" placeholder="Internal notes..."></textarea>
                     </div>
 
-                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap">
                         <button id="btn-save" class="primary" type="button">Save Encrypted</button>
                         <button id="btn-revert" type="button">Revert</button>
                         <button id="btn-delete-current" class="danger" type="button">Delete</button>
@@ -518,7 +543,7 @@
 
                 <section id="view-audit" class="hidden">
                     <div id="policy-box" class="policy-box"></div>
-                    <h3 style="margin: 0 0 8px 0; font-size: 14px;">Recent Vault Audit Log</h3>
+                    <h3 style="margin: 0 0 8px 0; font-size: 14px">Recent Vault Audit Log</h3>
                     <table class="audit">
                         <thead>
                             <tr>
@@ -532,7 +557,9 @@
                         </thead>
                         <tbody id="audit-body"></tbody>
                     </table>
-                    <div id="empty-audit" class="muted hidden" style="margin-top: 8px;">No vault activity recorded yet.</div>
+                    <div id="empty-audit" class="muted hidden" style="margin-top: 8px">
+                        No vault activity recorded yet.
+                    </div>
                 </section>
             </main>
         </div>
@@ -546,9 +573,15 @@
                 containers: [],
                 tabs: [],
                 audit: [],
-                policy: { allowedContainers: [], allowedDomains: [], blockedDomains: [], disableEvalJs: false, maxTabs: 16 },
+                policy: {
+                    allowedContainers: [],
+                    allowedDomains: [],
+                    blockedDomains: [],
+                    disableEvalJs: false,
+                    maxTabs: 16,
+                },
                 mcpEnabled: false,
-                storageDirectory: ""
+                storageDirectory: "",
             };
             let selectedId = null;
             let activeTab = "editor";
@@ -577,7 +610,7 @@
                     hasPassword: false,
                     hasTotp: false,
                     notes: "",
-                    enabled: true
+                    enabled: true,
                 };
             }
 
@@ -605,7 +638,11 @@
 
             function slugifyOrigin(rawUrl) {
                 try {
-                    const host = new URL(rawUrl).hostname.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
+                    const host = new URL(rawUrl).hostname
+                        .toLowerCase()
+                        .replace(/[^a-z0-9]+/g, "-")
+                        .replace(/^-+|-+$/g, "")
+                        .slice(0, 48);
                     return `${host || "site"}-login`;
                 } catch {
                     return "site-login";
@@ -620,7 +657,8 @@
                 }
                 const params = new URLSearchParams(hash);
                 const rawSite = params.get("site");
-                siteContextUrl = (rawSite && (rawSite.startsWith("http://") || rawSite.startsWith("https://"))) ? rawSite : null;
+                siteContextUrl =
+                    rawSite && (rawSite.startsWith("http://") || rawSite.startsWith("https://")) ? rawSite : null;
             }
 
             function prepareNewForSite(rawUrl) {
@@ -646,14 +684,26 @@
                     lockBadge.classList.remove("on");
                     lockBadge.classList.add("err");
                 }
-                document.getElementById("vault-count-badge").textContent = `${state.credentials.length} credential${state.credentials.length === 1 ? "" : "s"}`;
-                document.getElementById("storage-dir").textContent = state.storageDirectory ? `Encrypted Vault: ${state.storageDirectory}` : "";
+                document.getElementById("vault-count-badge").textContent =
+                    `${state.credentials.length} credential${state.credentials.length === 1 ? "" : "s"}`;
+                document.getElementById("storage-dir").textContent = state.storageDirectory
+                    ? `Encrypted Vault: ${state.storageDirectory}`
+                    : "";
 
                 const p = state.policy || {};
                 const policyEl = document.getElementById("policy-box");
-                const containers = (p.allowedContainers && p.allowedContainers.length) ? p.allowedContainers.join(", ") : "Any (set --mcp-allowed-containers to enforce isolation)";
-                const allowedDom = (p.allowedDomains && p.allowedDomains.length) ? p.allowedDomains.join(", ") : "All (set --mcp-allowed-domains to restrict)";
-                const blockedDom = (p.blockedDomains && p.blockedDomains.length) ? p.blockedDomains.join(", ") : "None (set --mcp-blocked-domains to block)";
+                const containers =
+                    p.allowedContainers && p.allowedContainers.length
+                        ? p.allowedContainers.join(", ")
+                        : "Any (set --mcp-allowed-containers to enforce isolation)";
+                const allowedDom =
+                    p.allowedDomains && p.allowedDomains.length
+                        ? p.allowedDomains.join(", ")
+                        : "All (set --mcp-allowed-domains to restrict)";
+                const blockedDom =
+                    p.blockedDomains && p.blockedDomains.length
+                        ? p.blockedDomains.join(", ")
+                        : "None (set --mcp-blocked-domains to block)";
                 policyEl.innerHTML = "";
                 const lines = [
                     `Active MCP Security Policy (configure via CLI flags when launching Ladybird --mcp):`,
@@ -661,7 +711,7 @@
                     `• Allowed Domains: ${allowedDom}`,
                     `• Blocked Domains: ${blockedDom}`,
                     `• Global eval_js: ${p.disableEvalJs ? "DISABLED (--mcp-disable-eval-js)" : "Allowed (automatically quarantined after blind password/TOTP fill until navigation)"}`,
-                    `• Max Concurrent MCP Tabs: ${p.maxTabs || 16}`
+                    `• Max Concurrent MCP Tabs: ${p.maxTabs || 16}`,
                 ];
                 lines.forEach(line => {
                     const d = document.createElement("div");
@@ -690,7 +740,8 @@
                 tabSel.innerHTML = "";
                 const placeholder = document.createElement("option");
                 placeholder.value = "";
-                placeholder.textContent = state.tabs.length > 0 ? "Pin exact origin from an open tab..." : "No open http/https tabs";
+                placeholder.textContent =
+                    state.tabs.length > 0 ? "Pin exact origin from an open tab..." : "No open http/https tabs";
                 tabSel.appendChild(placeholder);
                 state.tabs.forEach(t => {
                     const opt = document.createElement("option");
@@ -702,20 +753,32 @@
             }
 
             function renderEditor() {
+                if (state.humanScope) {
+                    draft.containerId = state.humanScope.containerId;
+                    draft.allowedOrigins = [state.humanScope.origin];
+                }
                 document.getElementById("v-id").value = draft.id || "";
                 document.getElementById("v-label").value = draft.label || "";
                 document.getElementById("v-container").value = draft.containerId || "";
                 document.getElementById("v-enabled").checked = draft.enabled !== false;
                 document.getElementById("v-origins").value = (draft.allowedOrigins || []).join("\n");
+                document.getElementById("v-container").disabled = !!state.humanScope;
+                document.getElementById("v-origins").readOnly = !!state.humanScope;
                 document.getElementById("v-username").value = draft.username || "";
                 document.getElementById("v-password").value = "";
-                document.getElementById("v-password").placeholder = draft.hasPassword ? "(encrypted password stored — leave blank to keep)" : "Enter password...";
+                document.getElementById("v-password").placeholder = draft.hasPassword
+                    ? "(encrypted password stored — leave blank to keep)"
+                    : "Enter password...";
                 document.getElementById("pw-status").textContent = draft.hasPassword ? "(saved)" : "";
                 document.getElementById("v-totp").value = "";
-                document.getElementById("v-totp").placeholder = draft.hasTotp ? "(encrypted TOTP seed stored — leave blank to keep)" : "JBSWY3DPEHPK3PXP";
+                document.getElementById("v-totp").placeholder = draft.hasTotp
+                    ? "(encrypted TOTP seed stored — leave blank to keep)"
+                    : "JBSWY3DPEHPK3PXP";
                 document.getElementById("totp-status").textContent = draft.hasTotp ? "(saved)" : "";
                 document.getElementById("v-notes").value = draft.notes || "";
-                document.getElementById("btn-delete-current").disabled = !state.credentials.some(c => c.id === selectedId);
+                document.getElementById("btn-delete-current").disabled = !state.credentials.some(
+                    c => c.id === selectedId
+                );
                 totpPreview.classList.add("hidden");
             }
 
@@ -733,9 +796,11 @@
                 const q = searchInput.value.trim().toLowerCase();
                 const filtered = state.credentials.filter(c => {
                     if (!q) return true;
-                    return c.id.toLowerCase().includes(q)
-                        || (c.label || "").toLowerCase().includes(q)
-                        || (c.allowedOrigins || []).join(" ").toLowerCase().includes(q);
+                    return (
+                        c.id.toLowerCase().includes(q) ||
+                        (c.label || "").toLowerCase().includes(q) ||
+                        (c.allowedOrigins || []).join(" ").toLowerCase().includes(q)
+                    );
                 });
 
                 credListEl.innerHTML = "";
@@ -828,7 +893,7 @@
                         r.credentialId || "",
                         r.origin || "",
                         r.field || "-",
-                        r.ok ? `OK (${r.detail || ""})` : `DENIED (${r.detail || ""})`
+                        r.ok ? `OK (${r.detail || ""})` : `DENIED (${r.detail || ""})`,
                     ];
                     cells.forEach((txt, idx) => {
                         const td = document.createElement("td");
@@ -852,12 +917,28 @@
             document.getElementById("tab-audit").addEventListener("click", () => setTab("audit"));
             searchInput.addEventListener("input", renderCredList);
 
-            ["v-id", "v-label", "v-container", "v-enabled", "v-origins", "v-username", "v-password", "v-totp", "v-notes"].forEach(id => {
-                document.getElementById(id).addEventListener("input", () => { isDirty = true; });
+            [
+                "v-id",
+                "v-label",
+                "v-container",
+                "v-enabled",
+                "v-origins",
+                "v-username",
+                "v-password",
+                "v-totp",
+                "v-notes",
+            ].forEach(id => {
+                document.getElementById(id).addEventListener("input", () => {
+                    isDirty = true;
+                });
             });
 
-            document.getElementById("btn-open-skills").addEventListener("click", () => { window.location.href = "about:skills"; });
-            document.getElementById("btn-open-flows").addEventListener("click", () => { window.location.href = "about:flows"; });
+            document.getElementById("btn-open-skills").addEventListener("click", () => {
+                window.location.href = "about:skills";
+            });
+            document.getElementById("btn-open-flows").addEventListener("click", () => {
+                window.location.href = "about:flows";
+            });
 
             document.getElementById("btn-new").addEventListener("click", () => {
                 selectedId = null;
@@ -883,7 +964,11 @@
             document.getElementById("btn-add-tab-origin").addEventListener("click", () => {
                 const origin = document.getElementById("tab-origin-select").value;
                 if (!origin) return;
-                const current = document.getElementById("v-origins").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                const current = document
+                    .getElementById("v-origins")
+                    .value.split(/\r?\n/)
+                    .map(s => s.trim())
+                    .filter(Boolean);
                 if (!current.includes(origin)) {
                     current.push(origin);
                     document.getElementById("v-origins").value = current.join("\n");
@@ -894,12 +979,16 @@
             document.getElementById("btn-test-totp").addEventListener("click", () => {
                 ladybird.sendMessage("testTotp", {
                     id: selectedId || "",
-                    totpSecret: document.getElementById("v-totp").value.trim()
+                    totpSecret: document.getElementById("v-totp").value.trim(),
                 });
             });
 
             document.getElementById("btn-save").addEventListener("click", () => {
-                const origins = document.getElementById("v-origins").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                const origins = document
+                    .getElementById("v-origins")
+                    .value.split(/\r?\n/)
+                    .map(s => s.trim())
+                    .filter(Boolean);
                 const payload = {
                     id: document.getElementById("v-id").value.trim(),
                     label: document.getElementById("v-label").value.trim(),
@@ -909,7 +998,7 @@
                     username: document.getElementById("v-username").value,
                     password: document.getElementById("v-password").value,
                     totpSecret: document.getElementById("v-totp").value.trim(),
-                    notes: document.getElementById("v-notes").value
+                    notes: document.getElementById("v-notes").value,
                 };
                 selectedId = payload.id;
                 ladybird.sendMessage("saveCredential", payload);
@@ -967,12 +1056,16 @@
             document.addEventListener("WebUIMessage", event => {
                 if (event.detail.name === "stateUpdated") {
                     state = event.detail.data;
+                    if (state.humanScope) siteContextUrl = state.humanScope.origin;
+                    document.getElementById("btn-open-skills").hidden = !!state.humanScope;
+                    document.getElementById("btn-open-flows").hidden = !!state.humanScope;
                     applyInitialSelection();
                     renderMetaAndPolicy();
                     renderContainersAndTabs();
                     renderSiteContextBanner();
                     renderCredList();
                     renderAudit();
+                    document.body.classList.add("state-ready");
                 } else if (event.detail.name === "actionResult") {
                     const res = event.detail.data;
                     showBanner(res.message || (res.ok ? "Done" : "Failed"), !res.ok);

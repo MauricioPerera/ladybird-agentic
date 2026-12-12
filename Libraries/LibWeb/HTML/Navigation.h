@@ -10,6 +10,7 @@
 #include <LibJS/Runtime/Promise.h>
 #include <LibWeb/Bindings/NavigationType.h>
 #include <LibWeb/DOM/EventTarget.h>
+#include <LibWeb/Export.h>
 #include <LibWeb/HTML/StructuredSerializeTypes.h>
 #include <LibWeb/HTML/UserNavigationInvolvement.h>
 #include <LibWebCommon/HTML/HistoryHandlingBehavior.h>
@@ -87,8 +88,8 @@ public:
     [[nodiscard]] static GC::Ref<Navigation> create(Window&);
 
     // IDL properties and methods
-    ReadonlySpan<GC::Ref<NavigationHistoryEntry>> entries() const;
-    GC::Ptr<NavigationHistoryEntry> current_entry() const;
+    WEB_API ReadonlySpan<GC::Ref<NavigationHistoryEntry>> entries() const;
+    WEB_API GC::Ptr<NavigationHistoryEntry> current_entry() const;
     WebIDL::ExceptionOr<void> update_current_entry(NavigationUpdateCurrentEntryOptions);
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigation-transition

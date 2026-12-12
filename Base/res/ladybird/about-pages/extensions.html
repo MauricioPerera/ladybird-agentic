@@ -241,26 +241,33 @@
         <section class="card">
             <h2>Load Unpacked Extension</h2>
             <div class="row">
-                <input id="unpacked-path" type="text" placeholder="Absolute path to folder containing manifest.json (MV3 + optional ladybird.flows)" />
+                <input
+                    id="unpacked-path"
+                    type="text"
+                    placeholder="Absolute path to folder containing manifest.json (MV3 + optional ladybird.flows)"
+                />
                 <button id="load-btn" class="primary" type="button">Load Unpacked</button>
             </div>
-            <p class="muted" id="storage-dir-label" style="margin: 8px 0 0 0;"></p>
+            <p class="muted" id="storage-dir-label" style="margin: 8px 0 0 0"></p>
         </section>
 
         <section class="card" id="storage-panel">
-            <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
-                <h2 style="margin: 0;" id="storage-title">Extension Storage</h2>
+            <div class="row" style="justify-content: space-between; margin-bottom: 8px">
+                <h2 style="margin: 0" id="storage-title">Extension Storage</h2>
                 <button id="storage-close-btn" class="small" type="button">Close</button>
             </div>
             <textarea id="storage-editor" spellcheck="false"></textarea>
-            <div class="row" style="margin-top: 8px; justify-content: flex-end;">
+            <div class="row" style="margin-top: 8px; justify-content: flex-end">
                 <button id="storage-save-btn" class="primary small" type="button">Save Storage</button>
             </div>
         </section>
 
         <section>
             <div id="ext-list" class="ext-grid"></div>
-            <p id="empty-state" class="muted" style="display: none;">No extensions installed yet. Click "Create Example Extension" or load an unpacked MV3 extension directory above.</p>
+            <p id="empty-state" class="muted" style="display: none">
+                No extensions installed yet. Click "Create Example Extension" or load an unpacked MV3 extension
+                directory above.
+            </p>
         </section>
 
         <script>

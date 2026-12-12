@@ -18,9 +18,9 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+
 from pathlib import Path
 from urllib.parse import urlparse
-
 
 APP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 SUBDIR_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -64,7 +64,9 @@ def canonical_remote_origin(parsed_url) -> str:
         raise ValueError("Remote app URL contains an invalid host") from error
     serialized_host = f"[{host}]" if ":" in host else host
     port = parsed_url.port
-    if port is not None and not ((parsed_url.scheme == "http" and port == 80) or (parsed_url.scheme == "https" and port == 443)):
+    if port is not None and not (
+        (parsed_url.scheme == "http" and port == 80) or (parsed_url.scheme == "https" and port == 443)
+    ):
         serialized_host += f":{port}"
     return f"{parsed_url.scheme.lower()}://{serialized_host.lower()}"
 
@@ -128,7 +130,11 @@ def validate_manifest_path(target: Path) -> tuple[Path, dict]:
             for sub in subdirs:
                 if not isinstance(sub, str) or not SUBDIR_RE.match(sub):
                     raise ValueError(f"Invalid permissions.{key} entry {sub!r}")
-        if "dynamicServices" in permissions and permissions["dynamicServices"] is not None and not isinstance(permissions["dynamicServices"], bool):
+        if (
+            "dynamicServices" in permissions
+            and permissions["dynamicServices"] is not None
+            and not isinstance(permissions["dynamicServices"], bool)
+        ):
             raise ValueError("permissions.dynamicServices must be a boolean")
 
     mcp = data.get("mcp", {})
@@ -180,8 +186,12 @@ def validate_manifest_path(target: Path) -> tuple[Path, dict]:
                 raise ValueError(f"Service '{svc_id}' defaultUrl origin {def_origin!r} must be listed in 'origins'")
             perms = cfg.get("permissions")
             if perms is not None:
-                if not isinstance(perms, list) or any(p not in ("open", "navigate", "notifications", "eval", "flows", "network") for p in perms):
-                    raise ValueError(f"Service '{svc_id}' permissions must be a subset of open, navigate, notifications, eval, flows, network")
+                if not isinstance(perms, list) or any(
+                    p not in ("open", "navigate", "notifications", "eval", "flows", "network") for p in perms
+                ):
+                    raise ValueError(
+                        f"Service '{svc_id}' permissions must be a subset of open, navigate, notifications, eval, flows, network"
+                    )
             container = cfg.get("container")
             if container is not None:
                 if not isinstance(container, str) or (container and not APP_ID_RE.match(container)):
@@ -520,12 +530,16 @@ def cmd_status(args: argparse.Namespace) -> int:
 
     if args.json:
         if args.account:
-            payload = records[0] if records else {
-                "appId": app_id,
-                "accountId": args.account,
-                "running": False,
-                "descriptorPath": str(runtime_descriptor_path(storage_id, args.account)),
-            }
+            payload = (
+                records[0]
+                if records
+                else {
+                    "appId": app_id,
+                    "accountId": args.account,
+                    "running": False,
+                    "descriptorPath": str(runtime_descriptor_path(storage_id, args.account)),
+                }
+            )
             print(json.dumps(payload, indent=2))
         else:
             print(json.dumps({"appId": app_id, "name": app_name, "instances": records}, indent=2))
@@ -559,7 +573,13 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
     was_running = bool(rec["pidAlive"])
     stopped = terminate_runtime_instance(rec)
-    payload = {"appId": app_id, "accountId": account, "stopped": stopped, "wasRunning": was_running, "pid": rec.get("pid")}
+    payload = {
+        "appId": app_id,
+        "accountId": account,
+        "stopped": stopped,
+        "wasRunning": was_running,
+        "pid": rec.get("pid"),
+    }
     print(json.dumps(payload, indent=2) if args.json else f"Stopped {app_id} ({account}): {stopped}")
     return 0 if stopped else 1
 
@@ -604,7 +624,11 @@ def cmd_connect(args: argparse.Namespace) -> int:
                 raise RuntimeError(f"Failed stopping existing {app_id} ({account}) instance")
         elif desired_mode is None or desired_mode == current_mode:
             payload = {**existing, "reused": True}
-            print(json.dumps(payload, indent=2) if args.json else f"Reusing {app_id} ({account}) [{current_mode}] MCP={existing.get('mcpUrl')}")
+            print(
+                json.dumps(payload, indent=2)
+                if args.json
+                else f"Reusing {app_id} ({account}) [{current_mode}] MCP={existing.get('mcpUrl')}"
+            )
             return 0
         elif current_mode == "headless" and desired_mode == "gui":
             if not terminate_runtime_instance(existing):
@@ -660,7 +684,11 @@ def cmd_connect(args: argparse.Namespace) -> int:
         raise TimeoutError(f"Timed out after {args.timeout}s waiting for {app_id} ({account}) runtime descriptor")
 
     payload = {**live_record, "reused": False}
-    print(json.dumps(payload, indent=2) if args.json else f"Connected {app_id} ({account}) [{payload.get('mode')}] MCP={payload.get('mcpUrl')}")
+    print(
+        json.dumps(payload, indent=2)
+        if args.json
+        else f"Connected {app_id} ({account}) [{payload.get('mode')}] MCP={payload.get('mcpUrl')}"
+    )
     return 0
 
 
@@ -693,7 +721,9 @@ def _ignore_runtime_entries(_directory: str, names: list[str]) -> set[str]:
             ignored.add(name)
         elif low in cli_tools:
             ignored.add(name)
-        elif (low.startswith(("test-", "test_")) or name.startswith("Test")) and not low.endswith((".dll", ".so", ".dylib")):
+        elif (low.startswith(("test-", "test_")) or name.startswith("Test")) and not low.endswith(
+            (".dll", ".so", ".dylib")
+        ):
             ignored.add(name)
     return ignored
 
@@ -731,9 +761,7 @@ def _validate_packaging_tree(root: Path, label: str, ignore=None, source_root: P
         current /= part
         if _is_link_like(current):
             relative_component = current.relative_to(source_root)
-            raise ValueError(
-                f"{label} path contains a symbolic link, junction, or reparse point: {relative_component}"
-            )
+            raise ValueError(f"{label} path contains a symbolic link, junction, or reparse point: {relative_component}")
 
     resolved_root = root.resolve(strict=True)
     if not resolved_root.is_relative_to(resolved_source_root):
@@ -801,6 +829,8 @@ def cmd_package(args: argparse.Namespace) -> int:
         with zipfile.ZipFile(runtime_src, "r") as zf:
             zf.extractall(runtime_dest)
     else:
+        if bin_src is None:
+            raise ValueError("The runtime directory has no binary source")
         shutil.copytree(bin_src, runtime_dest / "bin", ignore=_ignore_runtime_entries, symlinks=True)
         if share_src is not None:
             shutil.copytree(share_src, runtime_dest / "share" / "Lagom", symlinks=True)
@@ -872,7 +902,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--account", help="Isolated account profile id (e.g. default, personal, work)")
     p_run.add_argument("--profile", help="Reuse an existing browser profile directory name (e.g. personal)")
     p_run.add_argument("--mcp", type=int)
-    p_run.add_argument("--webmcp-only", action="store_true", help="Restrict MCP server to WebMCP tools only (blocks DOM/screenshots/logs/eval_js)")
+    p_run.add_argument(
+        "--webmcp-only",
+        action="store_true",
+        help="Restrict MCP server to WebMCP tools only (blocks DOM/screenshots/logs/eval_js)",
+    )
     p_run.add_argument("--headless", action="store_true")
     p_run.add_argument("--temporary-profile", action="store_true")
     p_run.set_defaults(func=cmd_run)
@@ -887,10 +921,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_connect.add_argument("--account", default="default", help="Account profile id (default: default)")
     p_connect.add_argument("--profile", help="Reuse an existing browser profile directory name (e.g. personal)")
     p_connect.add_argument("--mcp", type=int)
-    p_connect.add_argument("--headless", action="store_true", help="Require headless mode (or launch headless when stopped)")
+    p_connect.add_argument(
+        "--headless", action="store_true", help="Require headless mode (or launch headless when stopped)"
+    )
     p_connect.add_argument("--gui", action="store_true", help="Require GUI window (promotes headless instance to GUI)")
     p_connect.add_argument("--webmcp-only", action="store_true", help="Enforce WebMCP-only privacy mode when launching")
-    p_connect.add_argument("--switch-mode", action="store_true", help="Allow restarting an incompatible running instance")
+    p_connect.add_argument(
+        "--switch-mode", action="store_true", help="Allow restarting an incompatible running instance"
+    )
     p_connect.add_argument("--timeout", type=float, default=25.0)
     p_connect.add_argument("--json", action="store_true")
     p_connect.set_defaults(func=cmd_connect)

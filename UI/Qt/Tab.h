@@ -9,6 +9,7 @@
 
 #include <AK/Function.h>
 #include <AK/HashMap.h>
+#include <AK/JsonObject.h>
 #include <AK/Optional.h>
 #include <AK/String.h>
 #include <AK/Time.h>
@@ -50,6 +51,7 @@ class BookmarkPopover;
 class BrowserWindow;
 enum class ChromeIcon;
 class JavaScriptDialog;
+class MCPApprovalSurface;
 class MessagePopover;
 
 class HyperlinkLabel final : public QLabel {
@@ -102,6 +104,8 @@ public:
         VERIFY(m_view);
         return *m_view;
     }
+
+    MCPApprovalSurface* native_mcp_approval_surface() const;
 
     bool is_loaded() const { return m_view != nullptr; }
     // Builds the tab's view and toolbar, and restores its history, if it hasn't loaded yet.
@@ -287,7 +291,13 @@ private:
     QPointer<QFileDialog> m_file_picker_dialog;
     QPointer<QMessageBox> m_external_url_confirmation_dialog;
     QPointer<QMessageBox> m_mcp_approval_dialog;
+    QPointer<QWidget> m_human_approval_widget;
+    QPointer<QDialog> m_human_vault_dialog;
+    QPointer<WebContentView> m_human_vault_view;
     Optional<u64> m_mcp_approval_answer_id;
+    JsonObject m_mcp_approval_native_binding;
+    QPointer<MCPApprovalSurface> m_mcp_approval_surface;
+    String m_human_approval_lease_id;
     PermissionPromptQueue m_permission_prompts;
 
     bool m_suppress_javascript_dialogs_until_navigation { false };

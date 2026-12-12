@@ -47,8 +47,7 @@ TEST_CASE(queued_bootstrap_callbacks_are_discarded_when_browser_launch_fails)
 
         // NB: The successful reply is a barrier for the earlier requests. No event-loop work has run yet.
         auto ports = TRY(IPC::bootstrap_transport_from_mach_server(endpoint));
-        return Error::from_string_literal("Browser launch failed after queuing bootstrap callbacks");
-    }, move(browser_executable_paths)));
+        return Error::from_string_literal("Browser launch failed after queuing bootstrap callbacks"); }, move(browser_executable_paths)));
 
     auto result = WebDriver::Session::create(client, JsonObject {}, Web::WebDriver::SessionFlags::Http);
     EXPECT(result.is_error());

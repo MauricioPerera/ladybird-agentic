@@ -2,8 +2,9 @@ name: Run test262 and test-wasm
 
 on:
   push:
-    branches: [master]
+    branches: [main, master]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || format('{0}-{1}', github.ref, github.run_number) }}
@@ -15,8 +16,8 @@ env:
 
 jobs:
   run_and_update_results:
-    runs-on: 'blacksmith-16vcpu-ubuntu-2404'
-    if: github.repository == 'LadybirdBrowser/ladybird'
+    runs-on: ${{ github.repository == 'LadybirdBrowser/ladybird' && 'blacksmith-16vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    timeout-minutes: 355
     # Master runs check out libjs-data when they start and force-push it with their results appended, so they must not
     # overlap, or the run that pushes second drops the other's entry. Pull request runs never push, so they don't wait.
     concurrency:
@@ -26,6 +27,11 @@ jobs:
       image: ghcr.io/ladybirdbrowser/ladybird-ci:2026.11.21
 
     steps:
+      - name: Limit resource usage on fork runners
+        if: github.repository != 'LadybirdBrowser/ladybird'
+        run: |
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=2" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=2G" >> "$GITHUB_ENV"
       - name: Checkout LadybirdBrowser/ladybird
         uses: actions/checkout@v7.0.1
         with:
@@ -155,7 +161,7 @@ jobs:
 
       - name: Create libjs-data token
         id: libjs-data-token
-        if: ${{ github.ref == 'refs/heads/master' }}
+        if: ${{ github.repository == 'LadybirdBrowser/ladybird' && github.ref == 'refs/heads/master' }}
         uses: actions/create-github-app-token@v3.4.0
         with:
           client-id: ${{ vars.LIBJS_DATA_APP_CLIENT_ID }}
@@ -165,7 +171,7 @@ jobs:
           permission-contents: write
 
       - name: Deploy to GitHub
-        if: ${{ github.ref == 'refs/heads/master' }}
+        if: ${{ github.repository == 'LadybirdBrowser/ladybird' && github.ref == 'refs/heads/master' }}
         uses: JamesIves/github-pages-deploy-action@v4.9.0
         with:
           git-config-name: LadybirdBot
