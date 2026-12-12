@@ -78,6 +78,10 @@ public:
     void ui_mcp_toggle_enabled();
     void ui_zoom(u64 view_id, i8 delta);
     void ui_find_in_page(u64 view_id, ByteString query, i8 direction);
+    void ui_edit_action(u64 view_id, u8 action);
+    void ui_set_tab_mcp_mode(u64 view_id, u8 mode);
+    void ui_permission_answer(u64 view_id, u64 answer_id, u8 outcome);
+    void ui_js_dialog_answer(u64 view_id, u8 kind, bool accepted, ByteString response_text);
     void ui_request_quit();
 
 private:
@@ -111,6 +115,7 @@ private:
     bool m_mcp_enabled { false };
     u16 m_mcp_port { 0 };
     bool m_mcp_paused { false };
+    u64 m_next_selected_text_request_id { 1 };
 
     virtual void die() override;
 
@@ -119,7 +124,7 @@ private:
     virtual void request_finished(u64, bool, Optional<u32>, Vector<HTTP::Header>, ByteString) override { }
     virtual void app_open_new_tab(Vector<URL::URL>) override;
     virtual void app_open_new_window(Vector<URL::URL>) override;
-    virtual void view_selected_text(u64, u64, Optional<ByteString>) override { }
+    virtual void view_selected_text(u64, u64, Optional<ByteString>) override;
     virtual void view_close_preflight_finished(u64, u64, bool) override { }
     virtual void view_page_dumps(u64, u64, Optional<String>) override { }
     virtual void platform_features_description(u64, ByteString) override { }
@@ -167,7 +172,7 @@ private:
     virtual void app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor, Web::HTML::ActivateTab, Optional<u64>, WebView::IsPrivate, String) override;
     virtual void app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor, WebView::IsPrivate) override;
     virtual void app_set_clipboard_text(String, WebView::Application::ClipboardType) override;
-    virtual void app_insert_clipboard_item(Web::Clipboard::SystemClipboardItem) override { }
+    virtual void app_insert_clipboard_item(Web::Clipboard::SystemClipboardItem) override;
     virtual void app_update_tabs_display() override { }
     virtual void app_did_clear_history_since(UnixDateTime) override { }
     virtual void app_quit_for_signal() override;

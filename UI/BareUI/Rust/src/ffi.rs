@@ -30,6 +30,10 @@ pub struct BareUICallbacks {
     pub on_mcp_toggle_enabled: Option<unsafe extern "C" fn(*mut c_void)>,
     pub on_zoom: Option<unsafe extern "C" fn(*mut c_void, u64, i8)>,
     pub on_find_in_page: Option<unsafe extern "C" fn(*mut c_void, u64, *const c_char, i8)>,
+    pub on_edit_action: Option<unsafe extern "C" fn(*mut c_void, u64, u8)>,
+    pub on_set_tab_mcp_mode: Option<unsafe extern "C" fn(*mut c_void, u64, u8)>,
+    pub on_permission_answer: Option<unsafe extern "C" fn(*mut c_void, u64, u64, u8)>,
+    pub on_js_dialog_answer: Option<unsafe extern "C" fn(*mut c_void, u64, u8, bool, *const c_char)>,
     pub on_quit: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
@@ -171,6 +175,35 @@ impl HostBridge for FfiBridge {
             let c_query = to_cstring_lossy(query);
             // SAFETY: Valid host callback and `user_data`; `c_query` is NUL-terminated for call duration.
             unsafe { f(self.cb.user_data, view_id, c_query.as_ptr(), direction) };
+        }
+    }
+
+    fn edit_action(&self, view_id: u64, action: u8) {
+        if let Some(f) = self.cb.on_edit_action {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, action) };
+        }
+    }
+
+    fn set_tab_mcp_mode(&self, view_id: u64, mode: u8) {
+        if let Some(f) = self.cb.on_set_tab_mcp_mode {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, mode) };
+        }
+    }
+
+    fn permission_answer(&self, view_id: u64, answer_id: u64, outcome: u8) {
+        if let Some(f) = self.cb.on_permission_answer {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, answer_id, outcome) };
+        }
+    }
+
+    fn js_dialog_answer(&self, view_id: u64, kind: u8, accepted: bool, response_text: &str) {
+        if let Some(f) = self.cb.on_js_dialog_answer {
+            let c_resp = to_cstring_lossy(response_text);
+            // SAFETY: Valid host callback and `user_data`; `c_resp` is NUL-terminated for call duration.
+            unsafe { f(self.cb.user_data, view_id, kind, accepted, c_resp.as_ptr()) };
         }
     }
 
@@ -496,4 +529,75 @@ pub unsafe extern "C" fn bareui_ladybird_push_mcp_audit(
         cstr_to_string(origin),
         cstr_to_string(detail),
     );
+}
+
+/// Updates zoom percentage, per-tab MCP access policy, and container ID for `view_id`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; `container_id` must be null or a
+/// valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_details(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    zoom_percent: u16,
+    mcp_access_mode: u8,
+    container_id: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_tab_details(view_id, zoom_percent, mcp_access_mode, cstr_to_string(container_id));
+}
+
+/// Enqueues an inline site permission prompt (`Allow once` / `Always` / `Block`) inside `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; string pointers must be null or
+/// valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_permission_prompt(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    answer_id: u64,
+    permission_name: *const c_char,
+    origin: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_permission_prompt(
+        view_id,
+        answer_id,
+        cstr_to_string(permission_name),
+        cstr_to_string(origin),
+    );
+}
+
+/// Enqueues a JavaScript `alert` / `confirm` / `prompt` inline banner inside `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; string pointers must be null or
+/// valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_js_dialog(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    kind: u8,
+    message: *const c_char,
+    default_value: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_js_dialog(view_id, kind, cstr_to_string(message), cstr_to_string(default_value));
 }

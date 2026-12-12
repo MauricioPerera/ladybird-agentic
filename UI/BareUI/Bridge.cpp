@@ -10,7 +10,9 @@
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibIPC/TransportHandle.h>
+#include <LibWebCommon/Clipboard/SystemClipboard.h>
 #include <LibWebCommon/HTML/VisibilityState.h>
+#include <LibWebCommon/Permissions/Permissions.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
@@ -50,8 +52,9 @@ static u8 cursor_to_code(Gfx::Cursor const& cursor)
         [](Gfx::ImageCursor const&) -> u8 { return BAREUI_CURSOR_DEFAULT; });
 }
 
-static Web::UIEvents::KeyCode map_bridge_key_code(u32 key_code)
+static Web::UIEvents::KeyCode map_bridge_key_code(u32 key_code, Web::UIEvents::KeyModifier& out_modifiers)
 {
+    out_modifiers = Web::UIEvents::KeyModifier::Mod_None;
     switch (key_code) {
     case BAREUI_KEY_ENTER:
         return Web::UIEvents::KeyCode::Key_Return;
@@ -81,6 +84,12 @@ static Web::UIEvents::KeyCode map_bridge_key_code(u32 key_code)
         return Web::UIEvents::KeyCode::Key_Down;
     case BAREUI_KEY_SPACE:
         return Web::UIEvents::KeyCode::Key_Space;
+    case BAREUI_KEY_WORD_LEFT:
+        out_modifiers = Web::UIEvents::KeyModifier::Mod_Ctrl;
+        return Web::UIEvents::KeyCode::Key_Left;
+    case BAREUI_KEY_WORD_RIGHT:
+        out_modifiers = Web::UIEvents::KeyModifier::Mod_Ctrl;
+        return Web::UIEvents::KeyCode::Key_Right;
     default:
         return Web::UIEvents::KeyCode::Key_Invalid;
     }
@@ -424,7 +433,8 @@ void BareUIHubConnection::ui_key_event(u64 view_id, u32 key_code, bool is_down)
     m_hub_event_loop->deferred_invoke([this, view_id, key_code, is_down] {
         auto it = m_views.find(view_id);
         u64 input_id = it != m_views.end() ? it->value->next_input_id++ : 1;
-        auto mapped = map_bridge_key_code(key_code);
+        auto modifiers = Web::UIEvents::KeyModifier::Mod_None;
+        auto mapped = map_bridge_key_code(key_code, modifiers);
         u32 cp = 0;
         if (mapped == Web::UIEvents::KeyCode::Key_Return)
             cp = '\n';
@@ -433,7 +443,7 @@ void BareUIHubConnection::ui_key_event(u64 view_id, u32 key_code, bool is_down)
         Web::KeyEvent ev {
             .type = is_down ? Web::KeyEvent::Type::KeyDown : Web::KeyEvent::Type::KeyUp,
             .key = mapped,
-            .modifiers = Web::UIEvents::KeyModifier::Mod_None,
+            .modifiers = modifiers,
             .code_point = cp,
             .repeat = false,
             .should_insert_text = is_down && cp != 0,
@@ -517,6 +527,92 @@ void BareUIHubConnection::ui_find_in_page(u64 view_id, ByteString query, i8 dire
     });
 }
 
+void BareUIHubConnection::ui_edit_action(u64 view_id, u8 action)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, action] {
+        switch (action) {
+        case BAREUI_EDIT_COPY:
+            async_view_request_selected_text(view_id, m_next_selected_text_request_id++);
+            break;
+        case BAREUI_EDIT_CUT:
+            async_view_cut_selection(view_id);
+            break;
+        case BAREUI_EDIT_PASTE:
+            async_view_paste(view_id, Web::Clipboard::PasteMode::AllMimeTypes);
+            break;
+        case BAREUI_EDIT_SELECT_ALL:
+            async_view_select_all(view_id);
+            break;
+        case BAREUI_EDIT_UNDO:
+            async_view_undo(view_id);
+            break;
+        case BAREUI_EDIT_REDO:
+            async_view_redo(view_id);
+            break;
+        default:
+            break;
+        }
+    });
+}
+
+void BareUIHubConnection::ui_set_tab_mcp_mode(u64 view_id, u8 mode)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, mode] {
+        async_view_set_mcp_access_mode(view_id, mode);
+    });
+}
+
+void BareUIHubConnection::ui_permission_answer(u64 view_id, u64 answer_id, u8 outcome)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, answer_id, outcome] {
+        auto mapped = Web::Permissions::PromptOutcome::Dismissed;
+        switch (outcome) {
+        case BAREUI_PERM_BLOCK:
+            mapped = Web::Permissions::PromptOutcome::Block;
+            break;
+        case BAREUI_PERM_ALLOW_ONCE:
+            mapped = Web::Permissions::PromptOutcome::AllowOnce;
+            break;
+        case BAREUI_PERM_ALLOW_ALWAYS:
+            mapped = Web::Permissions::PromptOutcome::AllowAlways;
+            break;
+        default:
+            break;
+        }
+        async_view_answer_permission_request(view_id, answer_id, mapped);
+    });
+}
+
+void BareUIHubConnection::ui_js_dialog_answer(u64 view_id, u8 kind, bool accepted, ByteString response_text)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, kind, accepted, response_text = move(response_text)] {
+        switch (kind) {
+        case BAREUI_JS_ALERT:
+            async_view_alert_closed(view_id);
+            break;
+        case BAREUI_JS_CONFIRM:
+            async_view_confirm_closed(view_id, accepted);
+            break;
+        case BAREUI_JS_PROMPT:
+            if (accepted)
+                async_view_prompt_closed(view_id, Utf16String::from_utf8_with_replacement_character(response_text.view()));
+            else
+                async_view_prompt_closed(view_id, {});
+            break;
+        default:
+            break;
+        }
+    });
+}
+
 void BareUIHubConnection::ui_request_quit()
 {
     if (!m_hub_event_loop)
@@ -524,6 +620,12 @@ void BareUIHubConnection::ui_request_quit()
     m_hub_event_loop->deferred_invoke([this] {
         m_hub_event_loop->quit(0);
     });
+}
+
+void BareUIHubConnection::view_selected_text(u64, u64, Optional<ByteString> text)
+{
+    if (text.has_value() && !text->is_empty())
+        app_set_clipboard_text(String::from_utf8_with_replacement_character(text->view()), WebView::Application::ClipboardType::Text);
 }
 
 void BareUIHubConnection::app_open_new_tab(Vector<URL::URL> urls)
@@ -708,9 +810,42 @@ void BareUIHubConnection::app_read_clipboard_text(u64 request_id, WebView::Appli
     async_answer_clipboard_text(request_id, Utf16View {});
 }
 
+void BareUIHubConnection::app_insert_clipboard_item(Web::Clipboard::SystemClipboardItem item)
+{
+    for (auto const& repr : item.system_clipboard_representations) {
+        if (repr.name == "text/plain"sv && repr.data.has<ByteString>()) {
+            app_set_clipboard_text(
+                String::from_utf8_with_replacement_character(repr.data.get<ByteString>().view()),
+                WebView::Application::ClipboardType::Text);
+            return;
+        }
+    }
+}
+
 void BareUIHubConnection::app_read_clipboard_item(u64 request_id)
 {
-    async_answer_clipboard_item(request_id, {});
+    Web::Clipboard::SystemClipboardItem item;
+#ifdef AK_OS_WINDOWS
+    if (OpenClipboard(nullptr)) {
+        HANDLE data = GetClipboardData(CF_UNICODETEXT);
+        if (data) {
+            auto const* wide = static_cast<wchar_t const*>(GlobalLock(data));
+            if (wide) {
+                size_t len = wcslen(wide);
+                Utf16View utf16_view { reinterpret_cast<char16_t const*>(wide), len };
+                if (auto utf8 = utf16_view.to_byte_string(); !utf8.is_error()) {
+                    item.system_clipboard_representations.append({
+                        .name = String::from_utf8_with_replacement_character("text/plain"sv),
+                        .data = utf8.release_value(),
+                    });
+                }
+                GlobalUnlock(data);
+            }
+        }
+        CloseClipboard();
+    }
+#endif
+    async_answer_clipboard_item(request_id, move(item));
 }
 
 void BareUIHubConnection::app_ask_user_for_download_path(u64 request_id, ByteString)
@@ -741,9 +876,13 @@ void BareUIHubConnection::view_cancel_mcp_action_approval(u64 view_id, u64 answe
     bareui_ladybird_cancel_mcp_approval(m_ui, view_id, answer_id);
 }
 
-void BareUIHubConnection::view_request_permission(u64 view_id, u64 answer_id, WebView::PermissionPromptRequest)
+void BareUIHubConnection::view_request_permission(u64 view_id, u64 answer_id, WebView::PermissionPromptRequest request)
 {
-    async_view_answer_permission_request(view_id, answer_id, Web::Permissions::PromptOutcome::Dismissed);
+    ByteString perm_name { Web::Permissions::to_string(request.name) };
+    ByteString origin = request.is_file
+        ? ByteString("file://")
+        : request.top_level_origin.serialize().to_byte_string();
+    bareui_ladybird_push_permission_prompt(m_ui, view_id, answer_id, perm_name.characters(), origin.characters());
 }
 
 void BareUIHubConnection::view_open_new_view(u64, u64 new_view_id, Hub::ViewState new_view_state, Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints)
@@ -766,6 +905,10 @@ void BareUIHubConnection::view_open_new_view(u64, u64 new_view_id, Hub::ViewStat
         async_view_set_current_tab_of_window(new_view_id, false);
     }
     bareui_ladybird_push_tab_created(m_ui, new_view_id, slot.title.characters(), slot.url.characters(), activate);
+    double zoom_val = new_view_state.zoom_level > 0.0 ? new_view_state.zoom_level * 100.0 : 100.0;
+    u16 zoom_pct = static_cast<u16>(min(500.0, max(10.0, zoom_val + 0.5)));
+    auto container_id = new_view_state.container_id.to_byte_string();
+    bareui_ladybird_push_tab_details(m_ui, new_view_id, zoom_pct, new_view_state.mcp_access_mode, container_id.characters());
 }
 
 void BareUIHubConnection::view_install_backing_stores(u64 view_id, u64 page_id, Vector<i32> bitmap_ids, Vector<Gfx::SharedImage> backing_stores)
@@ -852,6 +995,10 @@ void BareUIHubConnection::view_state_changed(u64 view_id, Hub::ViewState state)
     slot.can_go_back = state.can_navigate_back;
     slot.can_go_forward = state.can_navigate_forward;
     push_meta(view_id, slot);
+    double zoom_val = state.zoom_level > 0.0 ? state.zoom_level * 100.0 : 100.0;
+    u16 zoom_pct = static_cast<u16>(min(500.0, max(10.0, zoom_val + 0.5)));
+    auto container_id = state.container_id.to_byte_string();
+    bareui_ladybird_push_tab_details(m_ui, view_id, zoom_pct, state.mcp_access_mode, container_id.characters());
 }
 
 void BareUIHubConnection::view_load_start(u64 view_id)
@@ -920,19 +1067,23 @@ void BareUIHubConnection::view_cursor_change(u64 view_id, Gfx::Cursor cursor)
     bareui_ladybird_push_tab_cursor(m_ui, view_id, cursor_to_code(cursor));
 }
 
-void BareUIHubConnection::view_request_alert(u64 view_id, Utf16String)
+void BareUIHubConnection::view_request_alert(u64 view_id, Utf16String message)
 {
-    async_view_alert_closed(view_id);
+    auto msg = message.to_byte_string();
+    bareui_ladybird_push_js_dialog(m_ui, view_id, BAREUI_JS_ALERT, msg.characters(), "");
 }
 
-void BareUIHubConnection::view_request_confirm(u64 view_id, Utf16String)
+void BareUIHubConnection::view_request_confirm(u64 view_id, Utf16String message)
 {
-    async_view_confirm_closed(view_id, false);
+    auto msg = message.to_byte_string();
+    bareui_ladybird_push_js_dialog(m_ui, view_id, BAREUI_JS_CONFIRM, msg.characters(), "");
 }
 
-void BareUIHubConnection::view_request_prompt(u64 view_id, Utf16String, Utf16String)
+void BareUIHubConnection::view_request_prompt(u64 view_id, Utf16String message, Utf16String default_value)
 {
-    async_view_prompt_closed(view_id, {});
+    auto msg = message.to_byte_string();
+    auto def = default_value.to_byte_string();
+    bareui_ladybird_push_js_dialog(m_ui, view_id, BAREUI_JS_PROMPT, msg.characters(), def.characters());
 }
 
 namespace {
@@ -1060,6 +1211,34 @@ void cb_find_in_page(void* user_data, uint64_t view_id, char const* query, int8_
         ctx->conn->ui_find_in_page(view_id, query ? ByteString(query) : ByteString {}, direction);
 }
 
+void cb_edit_action(void* user_data, uint64_t view_id, uint8_t action)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_edit_action(view_id, action);
+}
+
+void cb_set_tab_mcp_mode(void* user_data, uint64_t view_id, uint8_t mode)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_set_tab_mcp_mode(view_id, mode);
+}
+
+void cb_permission_answer(void* user_data, uint64_t view_id, uint64_t answer_id, uint8_t outcome)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_permission_answer(view_id, answer_id, outcome);
+}
+
+void cb_js_dialog_answer(void* user_data, uint64_t view_id, uint8_t kind, bool accepted, char const* response_text)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_js_dialog_answer(view_id, kind, accepted, response_text ? ByteString(response_text) : ByteString {});
+}
+
 void cb_quit(void* user_data)
 {
     auto* ctx = static_cast<CallbackContext*>(user_data);
@@ -1128,6 +1307,10 @@ ErrorOr<int> run_bareui_browser(Main::Arguments arguments)
         .on_mcp_toggle_enabled = cb_mcp_toggle_enabled,
         .on_zoom = cb_zoom,
         .on_find_in_page = cb_find_in_page,
+        .on_edit_action = cb_edit_action,
+        .on_set_tab_mcp_mode = cb_set_tab_mcp_mode,
+        .on_permission_answer = cb_permission_answer,
+        .on_js_dialog_answer = cb_js_dialog_answer,
         .on_quit = cb_quit,
     };
 

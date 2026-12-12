@@ -33,6 +33,33 @@ enum BareUIKeyCode {
     BAREUI_KEY_UP = 12,
     BAREUI_KEY_DOWN = 13,
     BAREUI_KEY_SPACE = 14,
+    BAREUI_KEY_WORD_LEFT = 15,
+    BAREUI_KEY_WORD_RIGHT = 16,
+};
+
+/* Edit / clipboard actions passed to on_edit_action. */
+enum BareUIEditAction {
+    BAREUI_EDIT_COPY = 0,
+    BAREUI_EDIT_CUT = 1,
+    BAREUI_EDIT_PASTE = 2,
+    BAREUI_EDIT_SELECT_ALL = 3,
+    BAREUI_EDIT_UNDO = 4,
+    BAREUI_EDIT_REDO = 5,
+};
+
+/* Site permission prompt outcomes passed to on_permission_answer. */
+enum BareUIPermissionOutcome {
+    BAREUI_PERM_BLOCK = 0,
+    BAREUI_PERM_ALLOW_ONCE = 1,
+    BAREUI_PERM_ALLOW_ALWAYS = 2,
+    BAREUI_PERM_DISMISSED = 3,
+};
+
+/* JS dialog kinds passed to bareui_ladybird_push_js_dialog and on_js_dialog_answer. */
+enum BareUIJsDialogKind {
+    BAREUI_JS_ALERT = 0,
+    BAREUI_JS_CONFIRM = 1,
+    BAREUI_JS_PROMPT = 2,
 };
 
 /* Cursor kinds passed to bareui_ladybird_push_tab_cursor. */
@@ -79,6 +106,10 @@ typedef struct BareUICallbacks {
     void (*on_mcp_toggle_enabled)(void* user_data);
     void (*on_zoom)(void* user_data, uint64_t view_id, int8_t delta);
     void (*on_find_in_page)(void* user_data, uint64_t view_id, const char* query, int8_t direction);
+    void (*on_edit_action)(void* user_data, uint64_t view_id, uint8_t action);
+    void (*on_set_tab_mcp_mode)(void* user_data, uint64_t view_id, uint8_t mode);
+    void (*on_permission_answer)(void* user_data, uint64_t view_id, uint64_t answer_id, uint8_t outcome);
+    void (*on_js_dialog_answer)(void* user_data, uint64_t view_id, uint8_t kind, bool accepted, const char* response_text);
     void (*on_quit)(void* user_data);
 } BareUICallbacks;
 
@@ -97,6 +128,9 @@ void bareui_ladybird_push_mcp_status(BareUIAppHandle* handle, bool enabled, uint
 void bareui_ladybird_push_mcp_approval(BareUIAppHandle* handle, uint64_t view_id, uint64_t answer_id, const char* action_kind, const char* summary, const char* details);
 void bareui_ladybird_cancel_mcp_approval(BareUIAppHandle* handle, uint64_t view_id, uint64_t answer_id);
 void bareui_ladybird_push_mcp_audit(BareUIAppHandle* handle, const char* tool_name, const char* outcome, const char* origin, const char* detail);
+void bareui_ladybird_push_tab_details(BareUIAppHandle* handle, uint64_t view_id, uint16_t zoom_percent, uint8_t mcp_access_mode, const char* container_id);
+void bareui_ladybird_push_permission_prompt(BareUIAppHandle* handle, uint64_t view_id, uint64_t answer_id, const char* permission_name, const char* origin);
+void bareui_ladybird_push_js_dialog(BareUIAppHandle* handle, uint64_t view_id, uint8_t kind, const char* message, const char* default_value);
 
 #ifdef __cplusplus
 }
