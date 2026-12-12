@@ -126,6 +126,12 @@ enum BareUIContextMenuAction {
     BAREUI_CTX_ACTION_SCREENSHOT = 9,
 };
 
+/* Notification banner actions passed to on_notification_action. */
+enum BareUINotificationAction {
+    BAREUI_NOTIF_DISMISS = 0,
+    BAREUI_NOTIF_FOCUS = 1,
+};
+
 typedef struct BareUISelectOption {
     uint32_t id;
     const char* label;
@@ -173,6 +179,9 @@ typedef struct BareUICallbacks {
     void (*on_delete_container)(void* user_data, const char* id);
     void (*on_toggle_devtools)(void* user_data);
     void (*on_confirm_answer)(void* user_data, uint64_t view_id, uint64_t answer_id, bool allow);
+    void (*on_color_picker_answer)(void* user_data, uint64_t view_id, bool accepted, uint32_t rgb);
+    void (*on_date_picker_answer)(void* user_data, uint64_t view_id, bool accepted, const char* picked_value);
+    void (*on_notification_action)(void* user_data, uint64_t notification_id, uint8_t action);
     void (*on_quit)(void* user_data);
 } BareUICallbacks;
 
@@ -206,6 +215,15 @@ void bareui_ladybird_push_containers(BareUIAppHandle* handle, const BareUIContai
 void bareui_ladybird_push_devtools_status(BareUIAppHandle* handle, bool enabled, uint16_t port);
 void bareui_ladybird_push_confirm_prompt(BareUIAppHandle* handle, uint64_t view_id, uint64_t answer_id, const char* message, const char* confirm_label, const char* cancel_label);
 void bareui_ladybird_push_tab_blocking(BareUIAppHandle* handle, uint64_t view_id, bool enabled, uint32_t blocked_count);
+void bareui_ladybird_push_color_picker(BareUIAppHandle* handle, uint64_t view_id, uint32_t initial_rgb);
+void bareui_ladybird_push_date_picker(BareUIAppHandle* handle, uint64_t view_id, const char* input_type, const char* value, const char* minimum, const char* maximum);
+void bareui_ladybird_push_notification_show(BareUIAppHandle* handle, uint64_t notification_id, bool has_replaces, uint64_t replaces_id, const char* title, const char* body, const char* origin);
+void bareui_ladybird_push_notification_close(BareUIAppHandle* handle, uint64_t notification_id);
+void bareui_ladybird_push_js_dialog_prompt_text(BareUIAppHandle* handle, uint64_t view_id, const char* text);
+void bareui_ladybird_push_js_dialog_closed(BareUIAppHandle* handle, uint64_t view_id);
+void bareui_ladybird_push_tab_background_color(BareUIAppHandle* handle, uint64_t view_id, uint32_t argb);
+void bareui_ladybird_push_tab_crashed(BareUIAppHandle* handle, uint64_t view_id, bool crashed, const char* reason);
+void bareui_ladybird_push_quit(BareUIAppHandle* handle);
 
 #ifdef __cplusplus
 }

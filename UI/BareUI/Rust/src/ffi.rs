@@ -64,6 +64,9 @@ pub struct BareUICallbacks {
     pub on_delete_container: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub on_toggle_devtools: Option<unsafe extern "C" fn(*mut c_void)>,
     pub on_confirm_answer: Option<unsafe extern "C" fn(*mut c_void, u64, u64, bool)>,
+    pub on_color_picker_answer: Option<unsafe extern "C" fn(*mut c_void, u64, bool, u32)>,
+    pub on_date_picker_answer: Option<unsafe extern "C" fn(*mut c_void, u64, bool, *const c_char)>,
+    pub on_notification_action: Option<unsafe extern "C" fn(*mut c_void, u64, u8)>,
     pub on_quit: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
@@ -302,6 +305,28 @@ impl HostBridge for FfiBridge {
         if let Some(f) = self.cb.on_confirm_answer {
             // SAFETY: Valid host callback and `user_data` per constructor contract.
             unsafe { f(self.cb.user_data, view_id, answer_id, allow) };
+        }
+    }
+
+    fn color_picker_answer(&self, view_id: u64, accepted: bool, rgb: u32) {
+        if let Some(f) = self.cb.on_color_picker_answer {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, accepted, rgb) };
+        }
+    }
+
+    fn date_picker_answer(&self, view_id: u64, accepted: bool, picked_value: &str) {
+        if let Some(f) = self.cb.on_date_picker_answer {
+            let c_val = to_cstring_lossy(picked_value);
+            // SAFETY: Valid host callback and `user_data`; `c_val` is NUL-terminated for call duration.
+            unsafe { f(self.cb.user_data, view_id, accepted, c_val.as_ptr()) };
+        }
+    }
+
+    fn notification_action(&self, notification_id: u64, action: u8) {
+        if let Some(f) = self.cb.on_notification_action {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, notification_id, action) };
         }
     }
 
@@ -996,4 +1021,187 @@ pub unsafe extern "C" fn bareui_ladybird_push_tab_blocking(
     // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
     let h = unsafe { &*handle };
     h.ui.push_tab_blocking(view_id, enabled, blocked_count);
+}
+
+/// Presents an inline `<input type="color">` picker banner for `view_id` and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_color_picker(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    initial_rgb: u32,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_color_picker(view_id, initial_rgb);
+}
+
+/// Presents an inline `<input type="date">` / `time` picker banner for `view_id` and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; string pointers must be null or
+/// valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_date_picker(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    input_type: *const c_char,
+    value: *const c_char,
+    minimum: *const c_char,
+    maximum: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_date_picker(
+        view_id,
+        cstr_to_string(input_type),
+        cstr_to_string(value),
+        cstr_to_string(minimum),
+        cstr_to_string(maximum),
+    );
+}
+
+/// Displays (or replaces) a Web Notification banner in `BareUI` and wakes it.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; string pointers must be null or
+/// valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_notification_show(
+    handle: *const BareUIAppHandle,
+    notification_id: u64,
+    has_replaces: bool,
+    replaces_id: u64,
+    title: *const c_char,
+    body: *const c_char,
+    origin: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_notification_show(
+        notification_id,
+        has_replaces.then_some(replaces_id),
+        cstr_to_string(title),
+        cstr_to_string(body),
+        cstr_to_string(origin),
+    );
+}
+
+/// Dismisses a Web Notification banner by `notification_id` in `BareUI` and wakes it.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_notification_close(handle: *const BareUIAppHandle, notification_id: u64) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_notification_close(notification_id);
+}
+
+/// Updates the pending JS `prompt()` draft text for `view_id` (WebDriver/MCP automation) and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; `text` must be null or a valid
+/// NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_js_dialog_prompt_text(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    text: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_js_dialog_prompt_text(view_id, cstr_to_string(text));
+}
+
+/// Dismisses the pending JS dialog banner for `view_id` after programmatic accept/dismiss and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_js_dialog_closed(handle: *const BareUIAppHandle, view_id: u64) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_js_dialog_closed(view_id);
+}
+
+/// Updates the fallback page background color (`0xAARRGGBB`) for `view_id` and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_background_color(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    argb: u32,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_tab_background_color(view_id, argb);
+}
+
+/// Updates crash recovery overlay state for `view_id` and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; `reason` must be null or a valid
+/// NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_crashed(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    crashed: bool,
+    reason: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_tab_crashed(view_id, crashed, cstr_to_string(reason));
+}
+
+/// Requests `BareUI` to exit its desktop event loop cleanly when Hub terminates first.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_quit(handle: *const BareUIAppHandle) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_quit();
 }

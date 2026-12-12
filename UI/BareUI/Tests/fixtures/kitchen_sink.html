@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>BareUI Kitchen Sink Fixture</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px 18px;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: linear-gradient(135deg, #0f172a 0%, #172554 55%, #1e1b4b 100%);
+      color: var(--text);
+      line-height: 1.35;
+    }
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .hero {
+      grid-column: 1 / -1;
+      background: rgba(30, 41, 59, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .card {
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    h1 { margin: 0 0 4px 0; font-size: 20px; color: var(--accent); }
+    h2 { margin: 0 0 8px 0; font-size: 15px; color: var(--green); }
+    p { margin: 3px 0; color: var(--muted); font-size: 13px; }
+    label { display: block; font-size: 12px; color: #cbd5e1; margin: 6px 0 3px 0; }
+    input[type="text"], select, input[type="date"], input[type="file"] {
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: 8px;
+      border: 1px solid #475569;
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 13px;
+    }
+    input[type="color"] {
+      width: 72px;
+      height: 36px;
+      border: 1px solid #475569;
+      border-radius: 6px;
+      background: #0f172a;
+      padding: 2px;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
+    button, a.btn-link {
+      display: inline-block;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid #38bdf8;
+      background: #0284c7;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    button.warn { background: #b45309; border-color: var(--amber); }
+    button.danger { background: #be123c; border-color: var(--rose); }
+    button.secondary { background: #0f766e; border-color: var(--green); }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #312e81;
+      border: 1px solid #818cf8;
+      color: #e0e7ff;
+      font-size: 12px;
+    }
+    .status-box {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #020617;
+      border: 1px solid #334155;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 13px;
+      color: #a5f3fc;
+    }
+    .media-row { display: flex; align-items: center; gap: 14px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="hero">
+      <div>
+        <h1>BareUI Kitchen Sink E2E Fixture</h1>
+        <p>Offline deterministic web-platform test surface for <strong>LadybirdBareUI</strong> &amp; <code>LibMCP</code>.</p>
+        <div class="row">
+          <a id="test-link" class="btn-link" href="#link-target" title="Navigate to the anchor verification target">Test Anchor Link</a>
+          <button id="action-btn" class="secondary" type="button" title="Update status output without modal dialog">Action Button</button>
+          <span id="tooltip-badge" class="badge" title="BareUI native tooltip verification text">Tooltip Target</span>
+        </div>
+      </div>
+      <div class="media-row">
+        <svg id="inline-svg" width="84" height="84" viewBox="0 0 84 84" role="img" aria-label="Inline Vector Emblem">
+          <defs>
+            <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#38bdf8"/>
+              <stop offset="50%" stop-color="#818cf8"/>
+              <stop offset="100%" stop-color="#f472b6"/>
+            </linearGradient>
+          </defs>
+          <rect x="4" y="4" width="76" height="76" rx="16" fill="url(#g1)" stroke="#f8fafc" stroke-width="2"/>
+          <circle cx="42" cy="42" r="20" fill="#0f172a"/>
+          <polygon points="42,26 55,52 29,52" fill="#34d399"/>
+        </svg>
+        <img id="data-uri-img" width="72" height="72" alt="Data URI Emblem"
+             title="Inline data-URI SVG image"
+             src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20width%3D%2772%27%20height%3D%2772%27%20viewBox%3D%270%200%2072%2072%27%3E%3Crect%20width%3D%2772%27%20height%3D%2772%27%20rx%3D%2714%27%20fill%3D%27%2310b981%27/%3E%3Ccircle%20cx%3D%2736%27%20cy%3D%2736%27%20r%3D%2718%27%20fill%3D%27%23fbbf24%27/%3E%3Crect%20x%3D%2726%27%20y%3D%2726%27%20width%3D%2720%27%20height%3D%2720%27%20rx%3D%274%27%20fill%3D%27%231e293b%27/%3E%3C/svg%3E">
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>Form Inputs &amp; Pickers</h2>
+      <label for="text-input">Text Input</label>
+      <input id="text-input" name="sample_text" type="text" placeholder="Enter test text..." title="Text input tooltip">
+
+      <label for="category-select">Grouped Select</label>
+      <select id="category-select" name="category" title="Grouped select tooltip">
+        <optgroup label="Rendering Backends">
+          <option value="cpu-bgra">CPU BGRA8888</option>
+          <option value="cpu-bgrx">CPU BGRx8888</option>
+        </optgroup>
+        <optgroup label="Automation Modes">
+          <option value="mcp-full">MCP Full</option>
+          <option value="mcp-readonly">MCP Read-Only</option>
+        </optgroup>
+      </select>
+
+      <div class="row">
+        <div>
+          <label for="color-input">Color</label>
+          <input id="color-input" name="accent_color" type="color" value="#3b82f6" title="HTML color picker tooltip">
+        </div>
+        <div style="flex: 1;">
+          <label for="date-input">Date</label>
+          <input id="date-input" name="target_date" type="date" value="2026-12-12" min="2024-01-01" max="2030-12-31" title="HTML date picker tooltip">
+        </div>
+      </div>
+
+      <label for="file-input">File Upload</label>
+      <input id="file-input" name="attachment" type="file" title="HTML file picker tooltip">
+    </section>
+
+    <section class="card">
+      <h2>JS Dialogs &amp; Live State</h2>
+      <p>Interactive modal triggers and live DOM verification readouts.</p>
+      <div class="row">
+        <button id="alert-btn" type="button" title="Triggers window.alert">Trigger Alert</button>
+        <button id="confirm-btn" class="warn" type="button" title="Triggers window.confirm">Trigger Confirm</button>
+        <button id="prompt-btn" class="danger" type="button" title="Triggers window.prompt">Trigger Prompt</button>
+      </div>
+      <div id="status-output" class="status-box">status: ready</div>
+      <div id="dialog-status" class="status-box">dialog: idle</div>
+    </section>
+
+    <section class="card" id="link-target" style="grid-column: 1 / -1;">
+      <h2>Find-in-Page Searchable Section</h2>
+      <p>Occurrence 1: <strong class="search-token">BareUI-Search-Match</strong> inside primary paragraph.</p>
+      <p>Occurrence 2: <strong class="search-token">BareUI-Search-Match</strong> inside secondary verification line.</p>
+      <p>Occurrence 3: <strong class="search-token">BareUI-Search-Match</strong> inside container isolation check.</p>
+      <p>Occurrence 4: <strong class="search-token">BareUI-Search-Match</strong> at end of fixture document.</p>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      var statusEl = document.getElementById('status-output');
+      var dialogEl = document.getElementById('dialog-status');
+      var textEl = document.getElementById('text-input');
+      var linkEl = document.getElementById('test-link');
+      var actionBtn = document.getElementById('action-btn');
+
+      linkEl.addEventListener('click', function () {
+        statusEl.textContent = 'status: test-link-clicked';
+      });
+      actionBtn.addEventListener('click', function () {
+        statusEl.textContent = 'status: action-clicked';
+      });
+      textEl.addEventListener('input', function () {
+        statusEl.textContent = 'status: typed=' + textEl.value;
+      });
+
+      document.getElementById('alert-btn').addEventListener('click', function () {
+        alert('BareUI E2E Alert Message');
+        dialogEl.textContent = 'dialog: alert-closed';
+      });
+      document.getElementById('confirm-btn').addEventListener('click', function () {
+        var accepted = confirm('BareUI E2E Confirm Prompt?');
+        dialogEl.textContent = 'dialog: confirm=' + String(accepted);
+      });
+      document.getElementById('prompt-btn').addEventListener('click', function () {
+        var answer = prompt('BareUI E2E Input Prompt:', 'bareui-default');
+        dialogEl.textContent = 'dialog: prompt=' + String(answer);
+      });
+    })();
+  </script>
+</body>
+</html>

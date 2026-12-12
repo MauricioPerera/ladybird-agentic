@@ -62,6 +62,31 @@ public:
     BareUIHubConnection(NonnullOwnPtr<IPC::Transport>, BareUIAppHandle*);
     virtual ~BareUIHubConnection() override;
 
+    struct LiveHandle : public std::enable_shared_from_this<LiveHandle> {
+        std::mutex mutex;
+        BareUIHubConnection* conn { nullptr };
+        Core::EventLoop* loop { nullptr };
+
+        template<typename Fn>
+        void dispatch(Fn&& fn)
+        {
+            std::lock_guard lock(mutex);
+            if (!conn || !loop)
+                return;
+            loop->deferred_invoke([self = shared_from_this(), fn = forward<Fn>(fn)]() mutable {
+                BareUIHubConnection* target = nullptr;
+                {
+                    std::lock_guard inner_lock(self->mutex);
+                    target = self->conn;
+                }
+                if (target)
+                    fn(*target);
+            });
+        }
+    };
+
+    std::shared_ptr<LiveHandle> live_handle() const { return m_live_handle; }
+
     void did_initialize();
     void attach_hub_event_loop(Core::EventLoop*);
 
@@ -94,11 +119,19 @@ public:
     void ui_delete_container(ByteString id);
     void ui_toggle_devtools();
     void ui_confirm_answer(u64 view_id, u64 answer_id, bool allow);
+    void ui_color_picker_answer(u64 view_id, bool accepted, u32 rgb);
+    void ui_date_picker_answer(u64 view_id, bool accepted, ByteString picked_value);
+    void ui_notification_action(u64 notification_id, u8 action);
     void ui_request_quit();
 
 private:
     struct ViewSlot {
         AK_ALLOC_WITH_KMALLOC;
+
+        struct PendingJsDialog {
+            u8 kind { 0 };
+            ByteString prompt_text;
+        };
 
         u64 page_id { 0 };
         WebView::PageBackingStores backing_stores;
@@ -108,21 +141,28 @@ private:
         bool can_go_back { false };
         bool can_go_forward { false };
         bool primary_button_down { false };
+        bool secondary_button_down { false };
+        bool middle_button_down { false };
         bool crash_overlay_active { false };
         bool playing_audio { false };
         bool is_muted { false };
         bool can_view_source { false };
         double scale { 1.0 };
         u64 next_input_id { 1 };
+        Optional<u32> last_bg_argb;
+        Optional<PendingJsDialog> pending_js_dialog;
     };
 
     ViewSlot& ensure_view(u64 view_id);
     void push_meta(u64 view_id, ViewSlot const&);
+    void push_background_color_if_changed(u64 view_id, ViewSlot&, Gfx::Color);
+    void push_crash_state(u64 view_id, ViewSlot&, bool crashed, ByteString const& reason);
     void push_download_state(Hub::DownloadState const&);
     Hub::NewViewRequest default_view_request() const;
     void set_active_view_internal(u64 view_id);
     u64 open_tab_internal(URL::URL const&, Web::HTML::ActivateTab, Optional<u64> existing_view_id = {}, String container_id = {});
     void push_containers_list(Vector<Hub::TabContainerInfo> const&);
+    void quit_event_loop();
 
     BareUIAppHandle* m_ui { nullptr };
     Core::EventLoop* m_hub_event_loop { nullptr };
@@ -135,11 +175,6 @@ private:
     bool m_mcp_paused { false };
     u64 m_next_selected_text_request_id { 1 };
 
-    struct LiveHandle {
-        std::mutex mutex;
-        BareUIHubConnection* conn { nullptr };
-        Core::EventLoop* loop { nullptr };
-    };
     struct PendingContextMenu {
         u64 view_id { 0 };
         Optional<String> selected_text;
@@ -166,8 +201,8 @@ private:
     virtual void pip_hide(u64) override { }
     virtual void pip_set_video_size(u64, Gfx::IntSize) override { }
     virtual void pip_close(u64) override { }
-    virtual void notification_show(u64, u64, Optional<u64>, Web::NotificationsAPI::NotificationData, String, Optional<Gfx::ShareableBitmap>) override { }
-    virtual void notification_close(u64) override { }
+    virtual void notification_show(u64 id, u64 page_id, Optional<u64> replaces, Web::NotificationsAPI::NotificationData data, String attribution, Optional<Gfx::ShareableBitmap> icon) override;
+    virtual void notification_close(u64 id) override;
     virtual void media_session_update(Optional<Web::MediaSession::MediaSessionState>) override { }
     virtual void geolocation_start() override { }
     virtual void geolocation_request_position(u64) override { }
@@ -242,7 +277,7 @@ private:
     virtual void view_request_mcp_action_approval(u64 view_id, u64 answer_id, String action_kind, String summary, String details) override;
     virtual void view_cancel_mcp_action_approval(u64 view_id, u64 answer_id) override;
     virtual void view_request_permission(u64 view_id, u64 answer_id, WebView::PermissionPromptRequest) override;
-    virtual void view_request_date_picker(u64, Utf16String, Utf16String, Utf16String, Utf16String) override { }
+    virtual void view_request_date_picker(u64 view_id, Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum) override;
     virtual void view_request_dictionary_lookup(u64, WebView::DictionaryLookup, Gfx::IntPoint) override { }
     virtual void view_open_new_view(u64, u64 new_view_id, Hub::ViewState new_view_state, Web::HTML::ActivateTab, Web::HTML::WebViewHints) override;
     virtual void view_update_zoom(u64) override { }
@@ -286,10 +321,10 @@ private:
     virtual void view_request_alert(u64, Utf16String) override;
     virtual void view_request_confirm(u64, Utf16String) override;
     virtual void view_request_prompt(u64, Utf16String, Utf16String) override;
-    virtual void view_request_set_prompt_text(u64, Utf16String) override { }
+    virtual void view_request_set_prompt_text(u64 view_id, Utf16String message) override;
     virtual void view_before_browser_initiated_navigation(u64) override { }
-    virtual void view_request_accept_dialog(u64) override { }
-    virtual void view_request_dismiss_dialog(u64) override { }
+    virtual void view_request_accept_dialog(u64 view_id) override;
+    virtual void view_request_dismiss_dialog(u64 view_id) override;
     virtual void view_request_website_issue_report(u64) override { }
     virtual void view_request_screenshot(u64) override { }
     virtual void view_accessibility_tree_received(u64, u64, Vector<WebView::AccessibilityNodeData>) override { }
@@ -302,18 +337,18 @@ private:
     virtual void view_minimize_window(u64) override { }
     virtual void view_fullscreen_window(u64) override { }
     virtual void view_exit_fullscreen_window(u64) override { }
-    virtual void view_request_color_picker(u64, Color) override { }
+    virtual void view_request_color_picker(u64 view_id, Color current_color) override;
     virtual void view_cancel_permission_prompt(u64, WebView::PermissionPromptRequest) override { }
     virtual void view_tab_indicator_change(u64 view_id, WebView::TabIndicator indicator, bool visible) override;
     virtual void view_request_file_picker(u64 view_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files) override;
     virtual void view_request_select_dropdown(u64 view_id, Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items) override;
     virtual void view_picture_in_picture_control_activated(u64, Compositing::PictureInPictureControl) override { }
     virtual void view_find_in_page(u64 view_id, size_t current_match_index, Optional<size_t> total_match_count) override;
-    virtual void view_page_background_color_change(u64, Gfx::Color) override { }
+    virtual void view_page_background_color_change(u64 view_id, Gfx::Color color) override;
     virtual void view_screen_wake_lock_state_changed(u64, Web::ScreenWakeLockState) override { }
     virtual void view_webrtc_speaker_activity(u64, u64, bool, bool, float) override { }
-    virtual void view_web_content_crashed(u64, WebView::ViewImplementation::WebContentCrashReason) override { }
-    virtual void view_crash_overlay_state_change(u64, bool) override { }
+    virtual void view_web_content_crashed(u64 view_id, WebView::ViewImplementation::WebContentCrashReason reason) override;
+    virtual void view_crash_overlay_state_change(u64 view_id, bool active) override;
     virtual void view_crash_report_saved(u64) override { }
     virtual void view_performance_stats(u64, WebView::TabPerformanceStats) override { }
     virtual void view_compositor_layers_change(u64, Compositing::CompositorLayersDescription) override { }

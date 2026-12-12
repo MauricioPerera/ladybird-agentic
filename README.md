@@ -74,6 +74,10 @@ Reopening the same App Mode profile offline preserved its run history and local 
 The earlier `e9c4204` portable build booted Unkernel in a Worker inside a visible Ladybird tab over loopback. All 4,096 pixels in the 64 × 64 framebuffer matched, and both the guest command and Ladybird exited with code `0`. Experimental JSPI is disabled by default.
 [Release notes and verification](https://github.com/MauricioPerera/ladybird-agentic/releases/tag/windows-x86_64-latest) · [JSPI setup and test procedure](Documentation/ExperimentalWasmJspi.es.md)
 
+### BareUI Native CPU Frontend
+
+`LadybirdBareUI` is an optional, zero-Qt native desktop shell built with [BareUI](https://github.com/MauricioPerera/bareui) (`#![deny(unsafe_code)]` Rust UI + C ABI bridge to `Hub::ApplicationHost`) that presents `BGRA8888`/`BGRx8888` CPU backing stores directly with no GPU readback or Qt dependency. Enable `-DLADYBIRD_ENABLE_BAREUI=ON` to build `ladybird-bareui` alongside Ladybird's helper processes, and see [`UI/BareUI/README.md`](UI/BareUI/README.md) and the [BareUI Engineering Guide](Documentation/BareUI.md) for architecture, build, shortcut, MCP, and testing details.
+
 ## How do I read the documentation?
 
 Code-related documentation can be found in the [documentation](Documentation/) folder. For this fork's MCP, security shield, container, and extension capabilities, see [FORK.md](FORK.md) and the [Fork Architecture Manual](Documentation/ForkArchitectureAndCapabilities.md).

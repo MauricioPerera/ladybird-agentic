@@ -158,6 +158,24 @@ pub const CTX_ACTION_SAVE_IMAGE: u8 = 7;
 pub const CTX_ACTION_VIEW_SOURCE: u8 = 8;
 pub const CTX_ACTION_SCREENSHOT: u8 = 9;
 
+/// Notification actions aligned with `BareUINotificationAction`.
+pub const NOTIF_ACTION_DISMISS: u8 = 0;
+pub const NOTIF_ACTION_FOCUS: u8 = 1;
+
+const DEFAULT_BG_RGB: u32 = 0x0f172a;
+const MAX_NOTIFICATIONS: usize = 5;
+
+const COLOR_PRESETS: &[(&str, u32)] = &[
+    ("#ef4444", 0xef4444),
+    ("#f97316", 0xf97316),
+    ("#eab308", 0xeab308),
+    ("#22c55e", 0x22c55e),
+    ("#3b82f6", 0x3b82f6),
+    ("#a855f7", 0xa855f7),
+    ("#ffffff", 0xffffff),
+    ("#000000", 0x000000),
+];
+
 /// Converts a raw cursor code (`BareUICursorKind`) into a [`CursorIcon`].
 #[must_use]
 pub const fn cursor_from_code(kind: u8) -> CursorIcon {
@@ -203,6 +221,9 @@ pub trait HostBridge: Send + Sync {
     fn delete_container(&self, id: &str);
     fn toggle_devtools(&self);
     fn confirm_answer(&self, view_id: u64, answer_id: u64, allow: bool);
+    fn color_picker_answer(&self, view_id: u64, accepted: bool, rgb: u32);
+    fn date_picker_answer(&self, view_id: u64, accepted: bool, picked_value: &str);
+    fn notification_action(&self, notification_id: u64, action: u8);
     fn quit(&self);
 }
 
@@ -234,6 +255,9 @@ pub struct TabState {
     pub find_result: Option<(u32, u32)>,
     pub blocking_enabled: bool,
     pub blocked_count: u32,
+    pub background_color: Color,
+    pub crashed: bool,
+    pub crash_reason: String,
     pub revision: u64,
 }
 
@@ -256,6 +280,9 @@ struct TabSnapshot {
     find_result: Option<(u32, u32)>,
     blocking_enabled: bool,
     blocked_count: u32,
+    background_color: Color,
+    crashed: bool,
+    crash_reason: String,
     revision: u64,
 }
 
@@ -345,6 +372,29 @@ pub struct ConfirmPrompt {
     pub cancel_label: String,
 }
 
+#[derive(Clone)]
+pub struct PendingColorPicker {
+    pub view_id: u64,
+    pub initial_rgb: u32,
+}
+
+#[derive(Clone)]
+pub struct PendingDatePicker {
+    pub view_id: u64,
+    pub input_type: String,
+    pub value: String,
+    pub minimum: String,
+    pub maximum: String,
+}
+
+#[derive(Clone)]
+pub struct NotificationItem {
+    pub id: u64,
+    pub title: String,
+    pub body: String,
+    pub origin: String,
+}
+
 #[derive(Default)]
 pub struct SharedState {
     pub tabs: Vec<TabState>,
@@ -364,6 +414,10 @@ pub struct SharedState {
     pub devtools_enabled: bool,
     pub devtools_port: u16,
     pub pending_confirms: Vec<ConfirmPrompt>,
+    pub color_picker: Option<PendingColorPicker>,
+    pub date_picker: Option<PendingDatePicker>,
+    pub notifications: Vec<NotificationItem>,
+    pub quit_requested: bool,
     pub revision: u64,
 }
 
@@ -426,6 +480,9 @@ impl UiStateHandle {
                     find_result: None,
                     blocking_enabled: false,
                     blocked_count: 0,
+                    background_color: Color::hex(DEFAULT_BG_RGB),
+                    crashed: false,
+                    crash_reason: String::new(),
                     revision: 1,
                 });
             }
@@ -450,6 +507,12 @@ impl UiStateHandle {
             }
             if st.context_menu.as_ref().is_some_and(|c| c.view_id == view_id) {
                 st.context_menu = None;
+            }
+            if st.color_picker.as_ref().is_some_and(|c| c.view_id == view_id) {
+                st.color_picker = None;
+            }
+            if st.date_picker.as_ref().is_some_and(|d| d.view_id == view_id) {
+                st.date_picker = None;
             }
             if st.active_view_id == Some(view_id) {
                 st.active_view_id = st.tabs.first().map(|t| t.view_id);
@@ -840,6 +903,162 @@ impl UiStateHandle {
         }
         self.wake();
     }
+
+    pub fn push_color_picker(&self, view_id: u64, initial_rgb: u32) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.color_picker = Some(PendingColorPicker {
+                view_id,
+                initial_rgb: initial_rgb & 0x00ff_ffff,
+            });
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    pub fn push_date_picker(&self, view_id: u64, input_type: String, value: String, minimum: String, maximum: String) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.date_picker = Some(PendingDatePicker {
+                view_id,
+                input_type,
+                value,
+                minimum,
+                maximum,
+            });
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    pub fn push_notification_show(
+        &self,
+        id: u64,
+        replaces_id: Option<u64>,
+        title: String,
+        body: String,
+        origin: String,
+    ) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let item = NotificationItem {
+                id,
+                title,
+                body,
+                origin,
+            };
+            if let Some(old_id) = replaces_id
+                && let Some(existing) = st.notifications.iter_mut().find(|n| n.id == old_id)
+            {
+                *existing = item;
+                st.revision += 1;
+                drop(st);
+                self.wake();
+                return;
+            }
+            if let Some(existing) = st.notifications.iter_mut().find(|n| n.id == id) {
+                *existing = item;
+            } else {
+                st.notifications.push(item);
+                if st.notifications.len() > MAX_NOTIFICATIONS {
+                    let overflow = st.notifications.len() - MAX_NOTIFICATIONS;
+                    st.notifications.drain(0..overflow);
+                }
+            }
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    pub fn push_notification_close(&self, id: u64) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let before = st.notifications.len();
+            st.notifications.retain(|n| n.id != id);
+            if st.notifications.len() != before {
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn push_js_dialog_prompt_text(&self, view_id: u64, text: String) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(dlg) = st
+                .pending_js_dialogs
+                .iter_mut()
+                .find(|d| d.view_id == view_id && d.kind == JS_PROMPT)
+            {
+                dlg.default_value = text;
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn push_js_dialog_closed(&self, view_id: u64) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(pos) = st.pending_js_dialogs.iter().position(|d| d.view_id == view_id) {
+                st.pending_js_dialogs.remove(pos);
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn push_tab_background_color(&self, view_id: u64, argb: u32) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == view_id) {
+                tab.background_color = argb_to_color(argb);
+                tab.revision += 1;
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn push_tab_crashed(&self, view_id: u64, crashed: bool, reason: String) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == view_id) {
+                tab.crashed = crashed;
+                tab.crash_reason = if crashed { reason } else { String::new() };
+                tab.revision += 1;
+            }
+            if crashed {
+                st.pending_approvals.retain(|a| a.view_id != view_id);
+                st.pending_permissions.retain(|p| p.view_id != view_id);
+                st.pending_js_dialogs.retain(|d| d.view_id != view_id);
+                st.pending_confirms.retain(|c| c.view_id != view_id);
+                if st.select_dropdown.as_ref().is_some_and(|s| s.view_id == view_id) {
+                    st.select_dropdown = None;
+                }
+                if st.context_menu.as_ref().is_some_and(|c| c.view_id == view_id) {
+                    st.context_menu = None;
+                }
+                if st.color_picker.as_ref().is_some_and(|c| c.view_id == view_id) {
+                    st.color_picker = None;
+                }
+                if st.date_picker.as_ref().is_some_and(|d| d.view_id == view_id) {
+                    st.date_picker = None;
+                }
+            }
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    pub fn push_quit(&self) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.quit_requested = true;
+            st.revision += 1;
+        }
+        self.wake();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -868,6 +1087,11 @@ pub struct LadybirdBareUIApp {
     last_find_query: String,
     js_prompt_draft: String,
     last_js_dialog_sig: Option<(u64, u8, String)>,
+    last_js_dialog_prompt: String,
+    color_hex_draft: String,
+    last_color_picker_sig: Option<(u64, u32)>,
+    date_draft: String,
+    last_date_picker_sig: Option<(u64, String, String)>,
     new_container_name: String,
     side_drawer: SideDrawer,
     viewport_rect: Rect,
@@ -875,6 +1099,7 @@ pub struct LadybirdBareUIApp {
     last_pointer_down: bool,
     last_pointer_pos: Option<(f32, f32)>,
     cached_frame: Option<CpuFrame>,
+    cached_bg_color: Color,
 }
 
 impl LadybirdBareUIApp {
@@ -897,6 +1122,11 @@ impl LadybirdBareUIApp {
             last_find_query: String::new(),
             js_prompt_draft: String::new(),
             last_js_dialog_sig: None,
+            last_js_dialog_prompt: String::new(),
+            color_hex_draft: String::new(),
+            last_color_picker_sig: None,
+            date_draft: String::new(),
+            last_date_picker_sig: None,
             new_container_name: String::new(),
             side_drawer: SideDrawer::None,
             viewport_rect: Rect::default(),
@@ -904,6 +1134,7 @@ impl LadybirdBareUIApp {
             last_pointer_down: false,
             last_pointer_pos: None,
             cached_frame: None,
+            cached_bg_color: Color::hex(DEFAULT_BG_RGB),
         }
     }
 
@@ -954,6 +1185,38 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+fn argb_to_color(argb: u32) -> Color {
+    let alpha = (argb >> 24) & 0xff;
+    let base = Color::hex(DEFAULT_BG_RGB);
+    if alpha == 0 {
+        base
+    } else if alpha == 0xff {
+        Color::hex(argb & 0x00ff_ffff)
+    } else {
+        base.mix(Color::hex(argb & 0x00ff_ffff), alpha as f32 / 255.0)
+    }
+}
+
+fn parse_hex_rgb(input: &str) -> Option<u32> {
+    let trimmed = input.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() == 6 {
+        u32::from_str_radix(hex, 16).ok()
+    } else if hex.len() == 3 {
+        let mut expanded = String::with_capacity(6);
+        for ch in hex.chars() {
+            if !ch.is_ascii_hexdigit() {
+                return None;
+            }
+            expanded.push(ch);
+            expanded.push(ch);
+        }
+        u32::from_str_radix(&expanded, 16).ok()
+    } else {
+        None
+    }
+}
+
 impl App for LadybirdBareUIApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
         if !self.waker_registered {
@@ -962,8 +1225,11 @@ impl App for LadybirdBareUIApp {
             }
             self.waker_registered = true;
         }
-        if app.windows().is_empty() {
-            self.bridge.quit();
+        let quit_requested = self.state.lock().unwrap_or_else(PoisonError::into_inner).quit_requested;
+        if quit_requested || app.windows().is_empty() {
+            if app.windows().is_empty() {
+                self.bridge.quit();
+            }
             app.quit();
         }
     }
@@ -994,6 +1260,9 @@ impl App for LadybirdBareUIApp {
             pending_notice: Option<String>,
             pending_select: Option<PendingSelectDropdown>,
             pending_context_menu: Option<PendingContextMenu>,
+            pending_color_picker: Option<PendingColorPicker>,
+            pending_date_picker: Option<PendingDatePicker>,
+            pending_notification: Option<NotificationItem>,
             mcp_audit: Vec<McpAuditItem>,
             downloads: Vec<DownloadItem>,
             containers: Vec<ContainerInfo>,
@@ -1028,6 +1297,9 @@ impl App for LadybirdBareUIApp {
                         find_result: t.find_result,
                         blocking_enabled: t.blocking_enabled,
                         blocked_count: t.blocked_count,
+                        background_color: t.background_color,
+                        crashed: t.crashed,
+                        crash_reason: t.crash_reason.clone(),
                         revision: t.revision,
                     })
                     .collect(),
@@ -1044,6 +1316,9 @@ impl App for LadybirdBareUIApp {
                 pending_notice: st.notices.first().cloned(),
                 pending_select: st.select_dropdown.clone(),
                 pending_context_menu: st.context_menu.clone(),
+                pending_color_picker: st.color_picker.clone(),
+                pending_date_picker: st.date_picker.clone(),
+                pending_notification: st.notifications.first().cloned(),
                 mcp_audit: st.mcp_audit.clone(),
                 downloads: st.downloads.clone(),
                 containers: st.containers.clone(),
@@ -1064,22 +1339,99 @@ impl App for LadybirdBareUIApp {
             pending_confirm,
             pending_notice,
             pending_select,
-            pending_context_menu,
+            mut pending_context_menu,
+            mut pending_color_picker,
+            mut pending_date_picker,
+            pending_notification,
             mcp_audit,
             downloads,
             containers,
             active_frame,
         } = snap;
+        let mut pending_select = pending_select;
         self.cached_frame = active_frame;
+        self.last_viewport_sizes
+            .retain(|id, _| tabs.iter().any(|t| t.view_id == *id));
 
         if let Some(dlg) = &pending_js_dialog {
             let sig = (dlg.view_id, dlg.kind, dlg.message.clone());
-            if self.last_js_dialog_sig.as_ref() != Some(&sig) {
+            if self.last_js_dialog_sig.as_ref() != Some(&sig) || self.last_js_dialog_prompt != dlg.default_value {
                 self.last_js_dialog_sig = Some(sig);
+                self.last_js_dialog_prompt = dlg.default_value.clone();
                 self.js_prompt_draft = dlg.default_value.clone();
             }
         } else {
             self.last_js_dialog_sig = None;
+            self.last_js_dialog_prompt.clear();
+        }
+
+        if let Some(cp) = &pending_color_picker {
+            let sig = (cp.view_id, cp.initial_rgb);
+            if self.last_color_picker_sig != Some(sig) {
+                self.last_color_picker_sig = Some(sig);
+                self.color_hex_draft = format!("#{:06x}", cp.initial_rgb & 0x00ff_ffff);
+            }
+        } else {
+            self.last_color_picker_sig = None;
+        }
+
+        if let Some(dp) = &pending_date_picker {
+            let sig = (dp.view_id, dp.input_type.clone(), dp.value.clone());
+            if self.last_date_picker_sig.as_ref() != Some(&sig) {
+                self.last_date_picker_sig = Some(sig);
+                self.date_draft = dp.value.clone();
+            }
+        } else {
+            self.last_date_picker_sig = None;
+        }
+
+        // Escape dismisses active transient overlays cleanly, answering Cancel for modal pickers.
+        let has_ctx = pending_context_menu
+            .as_ref()
+            .is_some_and(|c| Some(c.view_id) == active_id);
+        let has_sel = pending_select.as_ref().is_some_and(|s| Some(s.view_id) == active_id);
+        let has_color = pending_color_picker
+            .as_ref()
+            .is_some_and(|c| Some(c.view_id) == active_id);
+        let has_date = pending_date_picker
+            .as_ref()
+            .is_some_and(|d| Some(d.view_id) == active_id);
+        if (has_ctx || has_sel || has_color || has_date || self.find_open) && ui.take_key(Key::Escape) {
+            if has_ctx {
+                let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                st.context_menu = None;
+                pending_context_menu = None;
+            } else if let Some(sel) = pending_select.take().filter(|s| Some(s.view_id) == active_id) {
+                {
+                    let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    st.select_dropdown = None;
+                }
+                self.bridge.select_dropdown_answer(sel.view_id, false, 0);
+            } else if let Some(cp) = pending_color_picker.take().filter(|c| Some(c.view_id) == active_id) {
+                {
+                    let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    st.color_picker = None;
+                }
+                self.bridge.color_picker_answer(cp.view_id, false, 0);
+            } else if let Some(dp) = pending_date_picker.take().filter(|d| Some(d.view_id) == active_id) {
+                {
+                    let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    st.date_picker = None;
+                }
+                self.bridge.date_picker_answer(dp.view_id, false, "");
+            } else if self.find_open {
+                self.find_open = false;
+                self.last_find_query.clear();
+                if let Some(id) = active_id {
+                    {
+                        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == id) {
+                            tab.find_result = None;
+                        }
+                    }
+                    self.bridge.find_in_page(id, "", FIND_END);
+                }
+            }
         }
 
         let active_tab = active_id.and_then(|id| tabs.iter().find(|t| t.view_id == id));
@@ -1097,6 +1449,9 @@ impl App for LadybirdBareUIApp {
         let active_tooltip = active_tab.map_or("", |t| t.tooltip.as_str());
         let active_find_result = active_tab.and_then(|t| t.find_result);
         let active_blocked_count = active_tab.filter(|t| t.blocking_enabled).map_or(0, |t| t.blocked_count);
+        let active_crashed = active_tab.is_some_and(|t| t.crashed);
+        let active_crash_reason = active_tab.map_or("", |t| t.crash_reason.as_str());
+        self.cached_bg_color = active_tab.map_or_else(|| Color::hex(DEFAULT_BG_RGB), |t| t.background_color);
 
         let desired_title = if active_title.is_empty() {
             String::from("Ladybird (BareUI)")
@@ -1113,6 +1468,27 @@ impl App for LadybirdBareUIApp {
         if ui.shortcut_pressed(Shortcut::command('t')) {
             self.bridge.create_tab("about:newtab");
         }
+        if ui.shortcut_pressed(Shortcut::command(',')) {
+            // Only `about:settings` is registered in `LibWebView::WebUI::pages()`;
+            // `about:history`, `about:bookmarks`, and `about:processes` are Qt-only/nonexistent.
+            self.bridge.create_tab("about:settings");
+        }
+        let cycle_prev = ui.input().shortcuts.contains(&Shortcut::new(Key::Tab).ctrl().shift());
+        let cycle_next = !cycle_prev && ui.input().shortcuts.contains(&Shortcut::new(Key::Tab).ctrl());
+        if (cycle_prev || cycle_next) && !tabs.is_empty() {
+            let _ = ui.take_key(Key::Tab);
+            if tabs.len() > 1 {
+                let current_idx = active_id
+                    .and_then(|id| tabs.iter().position(|t| t.view_id == id))
+                    .unwrap_or(0);
+                let next_idx = if cycle_prev {
+                    (current_idx + tabs.len() - 1) % tabs.len()
+                } else {
+                    (current_idx + 1) % tabs.len()
+                };
+                self.bridge.select_tab(tabs[next_idx].view_id);
+            }
+        }
         for (idx, digit) in ('1'..='9').enumerate() {
             if ui.shortcut_pressed(Shortcut::command(digit))
                 && let Some(tab) = tabs.get(idx)
@@ -1124,8 +1500,20 @@ impl App for LadybirdBareUIApp {
             if ui.shortcut_pressed(Shortcut::command('w')) {
                 self.bridge.close_tab(id);
             }
-            if ui.shortcut_pressed(Shortcut::command('r')) {
+            if ui.shortcut_pressed(Shortcut::command('r')) || ui.shortcut_pressed(Shortcut::new(Key::F5)) {
                 self.bridge.navigate(id, NAV_RELOAD);
+            }
+            if ui.back_pressed() || ui.input().shortcuts.contains(&Shortcut::new(Key::Left).alt()) {
+                let _ = ui.take_key(Key::Left);
+                if can_go_back {
+                    self.bridge.navigate(id, NAV_BACK);
+                }
+            }
+            if ui.forward_pressed() || ui.input().shortcuts.contains(&Shortcut::new(Key::Right).alt()) {
+                let _ = ui.take_key(Key::Right);
+                if can_go_forward {
+                    self.bridge.navigate(id, NAV_FORWARD);
+                }
             }
             if ui.shortcut_pressed(Shortcut::command('=')) || ui.shortcut_pressed(Shortcut::command('+')) {
                 self.bridge.zoom(id, 1);
@@ -1479,6 +1867,22 @@ impl App for LadybirdBareUIApp {
                 });
             }
 
+            if active_crashed && let Some(id) = active_id {
+                ui.separator();
+                ui.row().w_fill().px(10).py(8).gap(8).bg_muted().children(|ui| {
+                    let msg = if active_crash_reason.is_empty() {
+                        String::from("This tab crashed. Reload to recover.")
+                    } else {
+                        format!("Tab crashed ({active_crash_reason}). Reload to recover.")
+                    };
+                    ui.text(msg).text_sm().font_bold();
+                    ui.spacer();
+                    if ui.button("Reload tab").primary().clicked() {
+                        self.bridge.navigate(id, NAV_RELOAD);
+                    }
+                });
+            }
+
             if let Some(notice) = &pending_notice {
                 ui.separator();
                 ui.row().w_fill().px(10).py(6).gap(8).bg_muted().children(|ui| {
@@ -1486,9 +1890,42 @@ impl App for LadybirdBareUIApp {
                     ui.spacer();
                     if ui.button("Dismiss").outline().clicked() {
                         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                        if !st.notices.is_empty() {
-                            st.notices.remove(0);
+                        if let Some(pos) = st.notices.iter().position(|n| n == notice) {
+                            st.notices.remove(pos);
                         }
+                    }
+                });
+            }
+
+            if let Some(notif) = &pending_notification {
+                ui.separator();
+                ui.row().w_fill().px(10).py(6).gap(8).bg_muted().children(|ui| {
+                    let heading = if notif.title.is_empty() {
+                        String::from("Notification")
+                    } else {
+                        notif.title.clone()
+                    };
+                    ui.text(heading).text_sm().font_bold();
+                    if !notif.body.is_empty() {
+                        ui.text(&notif.body).text_sm();
+                    }
+                    if !notif.origin.is_empty() {
+                        ui.text(&notif.origin).text_sm().muted();
+                    }
+                    ui.spacer();
+                    if ui.button("Focus").primary().clicked() {
+                        {
+                            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            st.notifications.retain(|n| n.id != notif.id);
+                        }
+                        self.bridge.notification_action(notif.id, NOTIF_ACTION_FOCUS);
+                    }
+                    if ui.button("Dismiss").outline().clicked() {
+                        {
+                            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            st.notifications.retain(|n| n.id != notif.id);
+                        }
+                        self.bridge.notification_action(notif.id, NOTIF_ACTION_DISMISS);
                     }
                 });
             }
@@ -1564,8 +2001,10 @@ impl App for LadybirdBareUIApp {
                         };
                         {
                             let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                            if !st.pending_js_dialogs.is_empty() {
-                                st.pending_js_dialogs.remove(0);
+                            if let Some(pos) = st.pending_js_dialogs.iter().position(|d| {
+                                d.view_id == dlg.view_id && d.kind == dlg.kind && d.message == dlg.message
+                            }) {
+                                st.pending_js_dialogs.remove(pos);
                             }
                         }
                         self.bridge.js_dialog_answer(dlg.view_id, dlg.kind, true, &resp_text);
@@ -1573,8 +2012,10 @@ impl App for LadybirdBareUIApp {
                     if dlg.kind != JS_ALERT && ui.button("Cancel").outline().clicked() {
                         {
                             let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                            if !st.pending_js_dialogs.is_empty() {
-                                st.pending_js_dialogs.remove(0);
+                            if let Some(pos) = st.pending_js_dialogs.iter().position(|d| {
+                                d.view_id == dlg.view_id && d.kind == dlg.kind && d.message == dlg.message
+                            }) {
+                                st.pending_js_dialogs.remove(pos);
                             }
                         }
                         self.bridge.js_dialog_answer(dlg.view_id, dlg.kind, false, "");
@@ -1687,6 +2128,95 @@ impl App for LadybirdBareUIApp {
                     if dismissed {
                         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                         st.context_menu = None;
+                    }
+                });
+            }
+
+            if let Some(cp) = &pending_color_picker
+                && Some(cp.view_id) == active_id
+            {
+                ui.separator();
+                ui.row().w_fill().px(10).py(6).gap(6).bg_muted().children(|ui| {
+                    ui.text("Color").text_sm().font_bold();
+                    let parsed_rgb = parse_hex_rgb(&self.color_hex_draft);
+                    let preview_color = Color::hex(parsed_rgb.unwrap_or(cp.initial_rgb));
+                    ui.canvas(20, 20).rounded(4).paint(move |p| {
+                        p.rounded(Rect::new(0.0, 0.0, 20.0, 20.0), 4.0, preview_color);
+                    });
+                    let hex_resp = ui
+                        .text_input(&mut self.color_hex_draft)
+                        .w(105)
+                        .placeholder("#rrggbb")
+                        .aria_label("Color hex value")
+                        .response();
+                    for &(label, rgb) in COLOR_PRESETS {
+                        if ui.button(label).outline().tooltip(label).clicked() {
+                            self.color_hex_draft = format!("#{:06x}", rgb & 0x00ff_ffff);
+                        }
+                    }
+                    ui.spacer();
+                    let apply_clicked = ui.button("Apply").primary().clicked();
+                    if (apply_clicked || hex_resp.submitted())
+                        && let Some(rgb) = parse_hex_rgb(&self.color_hex_draft)
+                    {
+                        {
+                            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            st.color_picker = None;
+                        }
+                        self.bridge.color_picker_answer(cp.view_id, true, rgb);
+                    }
+                    if ui.button("Cancel").outline().clicked() {
+                        {
+                            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            st.color_picker = None;
+                        }
+                        self.bridge.color_picker_answer(cp.view_id, false, 0);
+                    }
+                });
+            }
+
+            if let Some(dp) = &pending_date_picker
+                && Some(dp.view_id) == active_id
+            {
+                ui.separator();
+                ui.row().w_fill().px(10).py(6).gap(6).bg_muted().children(|ui| {
+                    let kind_label = if dp.input_type.is_empty() {
+                        String::from("Picker [date]")
+                    } else {
+                        format!("Picker [{}]", dp.input_type)
+                    };
+                    ui.text(kind_label).text_sm().font_bold();
+                    let date_resp = ui
+                        .text_input(&mut self.date_draft)
+                        .w(180)
+                        .placeholder(&dp.input_type)
+                        .aria_label("Date or time value")
+                        .response();
+                    if !dp.minimum.is_empty() || !dp.maximum.is_empty() {
+                        let range_hint = match (dp.minimum.is_empty(), dp.maximum.is_empty()) {
+                            (false, false) => format!("min {} .. max {}", dp.minimum, dp.maximum),
+                            (false, true) => format!("min {}", dp.minimum),
+                            (true, false) => format!("max {}", dp.maximum),
+                            (true, true) => String::new(),
+                        };
+                        ui.text(range_hint).text_sm().muted();
+                    }
+                    ui.spacer();
+                    let set_clicked = ui.button("Set").primary().clicked();
+                    if set_clicked || date_resp.submitted() {
+                        let picked = self.date_draft.trim().to_owned();
+                        {
+                            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            st.date_picker = None;
+                        }
+                        self.bridge.date_picker_answer(dp.view_id, true, &picked);
+                    }
+                    if ui.button("Cancel").outline().clicked() {
+                        {
+                            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            st.date_picker = None;
+                        }
+                        self.bridge.date_picker_answer(dp.view_id, false, "");
                     }
                 });
             }
@@ -2187,7 +2717,7 @@ impl App for LadybirdBareUIApp {
                 rect,
             );
         } else {
-            frame.rect(rect, Color::hex(0x0f172a));
+            frame.rect(rect, self.cached_bg_color);
         }
     }
 }
@@ -2295,6 +2825,15 @@ mod tests {
         }
         fn confirm_answer(&self, view_id: u64, answer_id: u64, allow: bool) {
             self.record(format!("confirm:{view_id}:{answer_id}:{allow}"));
+        }
+        fn color_picker_answer(&self, view_id: u64, accepted: bool, rgb: u32) {
+            self.record(format!("color_picker:{view_id}:{accepted}:#{rgb:06x}"));
+        }
+        fn date_picker_answer(&self, view_id: u64, accepted: bool, picked_value: &str) {
+            self.record(format!("date_picker:{view_id}:{accepted}:{picked_value}"));
+        }
+        fn notification_action(&self, notification_id: u64, action: u8) {
+            self.record(format!("notif_action:{notification_id}:{action}"));
         }
         fn quit(&self) {
             self.record("quit");
@@ -2714,5 +3253,266 @@ mod tests {
         assert!(events.iter().any(|e| e == "toggle_devtools"));
         assert!(events.iter().any(|e| e == "create_tab_in_container:about:newtab:work"));
         assert!(events.iter().any(|e| e == "delete_container:work"));
+    }
+
+    #[test]
+    fn color_and_date_pickers_dispatch_apply_set_and_cancel() {
+        let handle = UiStateHandle::new();
+        let bridge = Arc::new(RecordingBridge::default());
+        handle.push_tab_created(41, String::from("Forms"), String::from("https://forms.local"), true);
+        handle.push_color_picker(41, 0x112233);
+        handle.push_date_picker(
+            41,
+            String::from("date"),
+            String::from("2026-05-10"),
+            String::from("2026-01-01"),
+            String::from("2026-12-31"),
+        );
+
+        let mut target = Offscreen::new(1100.0, 680.0, 1.0).expect("offscreen surface");
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = LadybirdBareUIApp::new(
+            Arc::clone(&handle.state),
+            Arc::clone(&handle.waker),
+            Arc::clone(&bridge) as Arc<dyn HostBridge>,
+        );
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        assert!(
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some("Picker [date]")),
+            "expected date picker input type label"
+        );
+        assert!(
+            ctx.accessibility().nodes.iter().any(|(_, n)| n
+                .value()
+                .is_some_and(|v| v.contains("min 2026-01-01 .. max 2026-12-31"))),
+            "expected date min/max hint"
+        );
+
+        click_button(&mut ctx, &mut target, &mut app, "#22c55e");
+        click_button(&mut ctx, &mut target, &mut app, "Apply");
+        click_button(&mut ctx, &mut target, &mut app, "Set");
+
+        handle.push_color_picker(41, 0xabcdef);
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+        click_button(&mut ctx, &mut target, &mut app, "Cancel");
+
+        let events = bridge.events();
+        assert!(events.iter().any(|e| e == "color_picker:41:true:#22c55e"));
+        assert!(events.iter().any(|e| e == "date_picker:41:true:2026-05-10"));
+        assert!(events.iter().any(|e| e == "color_picker:41:false:#000000"));
+    }
+
+    #[test]
+    fn notifications_and_automated_js_dialog_hooks_work() {
+        let handle = UiStateHandle::new();
+        let bridge = Arc::new(RecordingBridge::default());
+        handle.push_tab_created(51, String::from("Notify"), String::from("https://notify.local"), true);
+        handle.push_notification_show(
+            10,
+            None,
+            String::from("Build Done"),
+            String::from("All checks passed"),
+            String::from("https://notify.local"),
+        );
+        handle.push_notification_show(
+            11,
+            Some(10),
+            String::from("Build Updated"),
+            String::from("Deployed"),
+            String::from("https://notify.local"),
+        );
+        handle.push_js_dialog(51, 2, String::from("Name?"), String::from("init"));
+        handle.push_js_dialog_prompt_text(51, String::from("automated-text"));
+
+        let mut target = Offscreen::new(1100.0, 680.0, 1.0).expect("offscreen surface");
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = LadybirdBareUIApp::new(
+            Arc::clone(&handle.state),
+            Arc::clone(&handle.waker),
+            Arc::clone(&bridge) as Arc<dyn HostBridge>,
+        );
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        assert!(
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some("Build Updated")),
+            "expected replaced notification title"
+        );
+
+        click_button(&mut ctx, &mut target, &mut app, "Focus");
+        click_button(&mut ctx, &mut target, &mut app, "OK");
+
+        handle.push_notification_show(
+            12,
+            None,
+            String::from("Second"),
+            String::from("Body"),
+            String::from("https://notify.local"),
+        );
+        handle.push_js_dialog(51, 1, String::from("Confirm?"), String::new());
+        handle.push_js_dialog_closed(51);
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        assert!(
+            !ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some("Confirm?")),
+            "expected closed JS dialog to disappear"
+        );
+        click_button(&mut ctx, &mut target, &mut app, "Dismiss");
+
+        let events = bridge.events();
+        assert!(events.iter().any(|e| e == "notif_action:11:1"));
+        assert!(events.iter().any(|e| e == "js:51:2:true:automated-text"));
+        assert!(events.iter().any(|e| e == "notif_action:12:0"));
+    }
+
+    #[test]
+    fn dynamic_background_color_and_crash_recovery_banner_work() {
+        let handle = UiStateHandle::new();
+        let bridge = Arc::new(RecordingBridge::default());
+        handle.push_tab_created(61, String::from("BgTab"), String::from("https://bg.local"), true);
+        handle.push_tab_background_color(61, 0xff44_88cc);
+        handle.push_tab_crashed(61, true, String::from("Out of memory"));
+
+        let mut target = Offscreen::new(1000.0, 640.0, 1.0).expect("offscreen surface");
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = LadybirdBareUIApp::new(
+            Arc::clone(&handle.state),
+            Arc::clone(&handle.waker),
+            Arc::clone(&bridge) as Arc<dyn HostBridge>,
+        );
+        let mut clock = Instant::now();
+        for _ in 0..2 {
+            ctx.input.time = Some(clock);
+            let _ = ctx.frame(&mut target, &mut app);
+            clock += Duration::from_millis(16);
+        }
+
+        let vp = app.viewport_rect();
+        let snap = target.snapshot();
+        let sample_x = (vp.x + 20.0).round() as usize;
+        let sample_y = (vp.y + 20.0).round() as usize;
+        let sampled = snap.pixels[sample_y * snap.width as usize + sample_x];
+        assert_eq!(sampled & 0x00ff_ffff, 0x0044_88cc);
+
+        assert!(
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value().is_some_and(|v| v.contains("Out of memory"))),
+            "expected crash reason in banner"
+        );
+        click_button(&mut ctx, &mut target, &mut app, "Reload tab");
+
+        handle.push_tab_crashed(61, false, String::new());
+        ctx.input.time = Some(clock);
+        let _ = ctx.frame(&mut target, &mut app);
+        assert!(
+            !ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Button && n.label() == Some("Reload tab")),
+            "expected crash banner to clear after recovery"
+        );
+
+        let events = bridge.events();
+        assert!(events.iter().any(|e| e == "navigate:61:2"));
+    }
+
+    #[test]
+    fn keyboard_shortcuts_and_escape_overlay_dismissal_work() {
+        use super::SelectOptionItem;
+        use bareui::{Key, Shortcut};
+
+        let handle = UiStateHandle::new();
+        let bridge = Arc::new(RecordingBridge::default());
+        handle.push_tab_created(71, String::from("One"), String::from("https://one.local"), true);
+        handle.push_tab_meta(
+            71,
+            String::from("One"),
+            String::from("https://one.local"),
+            false,
+            true,
+            true,
+        );
+        handle.push_tab_created(72, String::from("Two"), String::from("https://two.local"), false);
+        handle.push_context_menu(71, 0, false, false, String::new(), String::new(), false);
+        handle.push_select_dropdown(
+            71,
+            vec![SelectOptionItem {
+                id: 9,
+                label: String::from("Choice"),
+                selected: false,
+                disabled: false,
+                is_group_header: false,
+                is_separator: false,
+            }],
+        );
+        handle.push_color_picker(71, 0x123456);
+        handle.push_date_picker(
+            71,
+            String::from("time"),
+            String::from("12:30"),
+            String::new(),
+            String::new(),
+        );
+
+        let mut target = Offscreen::new(1000.0, 640.0, 1.0).expect("offscreen surface");
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = LadybirdBareUIApp::new(
+            Arc::clone(&handle.state),
+            Arc::clone(&handle.waker),
+            Arc::clone(&bridge) as Arc<dyn HostBridge>,
+        );
+        app.find_open = true;
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        // Escape dismisses Context Menu -> Select -> Color Picker -> Date Picker -> Find bar in order.
+        for _ in 0..5 {
+            ctx.input.keys.push(Key::Escape);
+            ctx.input.time = Some(Instant::now());
+            let _ = ctx.frame(&mut target, &mut app);
+        }
+        assert!(!app.find_open);
+        assert!(handle.state.lock().unwrap().context_menu.is_none());
+
+        // F5 reloads, Alt+Left/Right navigate Back/Forward, Ctrl+Tab / Ctrl+Shift+Tab cycle tabs, Ctrl+, opens about:settings.
+        ctx.input.shortcuts.push(Shortcut::new(Key::F5));
+        ctx.input.shortcuts.push(Shortcut::new(Key::Left).alt());
+        ctx.input.shortcuts.push(Shortcut::new(Key::Right).alt());
+        ctx.input.shortcuts.push(Shortcut::new(Key::Tab).ctrl());
+        ctx.input.shortcuts.push(Shortcut::command(','));
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        handle.push_tab_active(72);
+        ctx.input.shortcuts.push(Shortcut::new(Key::Tab).ctrl().shift());
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        let events = bridge.events();
+        assert!(events.iter().any(|e| e == "select:71:false:0"));
+        assert!(events.iter().any(|e| e == "color_picker:71:false:#000000"));
+        assert!(events.iter().any(|e| e == "date_picker:71:false:"));
+        assert!(events.iter().any(|e| e == "find:71:2:"));
+        assert!(events.iter().any(|e| e == "navigate:71:2"));
+        assert!(events.iter().any(|e| e == "navigate:71:0"));
+        assert!(events.iter().any(|e| e == "navigate:71:1"));
+        assert!(events.iter().any(|e| e == "select_tab:72"));
+        assert!(events.iter().any(|e| e == "select_tab:71"));
+        assert!(events.iter().any(|e| e == "create_tab:about:settings"));
     }
 }

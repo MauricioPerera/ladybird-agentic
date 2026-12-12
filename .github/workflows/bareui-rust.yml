@@ -1,0 +1,68 @@
+name: BareUI Rust
+
+on:
+  push:
+    paths:
+      - 'UI/BareUI/**'
+      - '.github/workflows/bareui-rust.yml'
+  pull_request:
+    paths:
+      - 'UI/BareUI/**'
+      - '.github/workflows/bareui-rust.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || format('{0}-{1}', github.ref, github.run_number) }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  rust-checks:
+    name: fmt, clippy, test (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: UI/BareUI/Rust
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev fonts-liberation2
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            UI/BareUI/Rust/target/
+          key: bareui-rust-${{ runner.os }}-${{ hashFiles('UI/BareUI/Rust/Cargo.lock') }}
+          restore-keys: |
+            bareui-rust-${{ runner.os }}-
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test
