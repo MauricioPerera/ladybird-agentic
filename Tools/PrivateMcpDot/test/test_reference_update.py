@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -112,6 +113,149 @@ class ReferenceUpdateTests(unittest.TestCase):
         result = update.apply_release(self.live, self.release, self.root / "second-backup", self.services)
         self.assertTrue(result["already_current"])
         self.assertEqual(self.services.events, [])
+
+    def profile_socket(self, name="Ladybird.socket", *, listening=False):
+        path = self.live / update.PROFILE / "runtime" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(stream.close)
+        stream.bind(str(path))
+        if listening:
+            stream.listen(1)
+        else:
+            stream.close()
+        return path, stream
+
+    def test_stale_native_ipc_socket_is_preserved_without_backing_it_up(self):
+        path, _ = self.profile_socket()
+        identity = path.lstat()
+        lock = self.write(self.live, update.PROFILE / "runtime/startup.lock", "native lock", 0o600)
+        before = self.state()
+        receipt = self.apply()
+        self.assertTrue(receipt["protected_state_unchanged"])
+        self.assertEqual(
+            receipt["transient_runtime_entries_not_backed_up"], [str(update.PROFILE / "runtime/Ladybird.socket")]
+        )
+        self.assertEqual(path.lstat(), identity, "The updater must not unlink or chmod the native socket")
+        self.assertEqual(self.state(), before)
+        self.assertFalse((self.backup / "userdata" / path.relative_to(self.live)).exists())
+        self.assertEqual((self.backup / "userdata" / lock.relative_to(self.live)).read_bytes(), b"native lock")
+        self.assertEqual(self.services.active, self.services.original)
+
+    def test_active_native_ipc_socket_rejects_update_and_recovers_services(self):
+        path, stream = self.profile_socket(listening=True)
+        before, identity = self.state(), path.lstat()
+        with self.assertRaisesRegex(ValueError, "Active profile IPC socket"):
+            self.apply()
+        self.assertEqual(stream.getsockname(), str(path))
+        self.assertEqual(path.lstat(), identity)
+        self.assertEqual(self.state(), before)
+        self.assertEqual((self.live / update.RUNTIME / "server.ts").read_text(), "old")
+        self.assertEqual(self.services.active, self.services.original)
+
+    def test_bound_native_socket_is_not_mistaken_for_a_stale_node(self):
+        path = self.live / update.PROFILE / "runtime/Ladybird.socket"
+        path.parent.mkdir(parents=True)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+            stream.bind(str(path))
+            with self.assertRaisesRegex(ValueError, "Active profile IPC socket"):
+                self.apply()
+            self.assertEqual(stream.getsockname(), str(path))
+        self.assertEqual(self.services.active, self.services.original)
+
+    def test_native_socket_owner_must_match_its_profile(self):
+        path, _ = self.profile_socket()
+        profile = self.live / update.PROFILE
+        original_stat = Path.stat
+
+        def different_owner(item, *args, **kwargs):
+            result = original_stat(item, *args, **kwargs)
+            if item == profile:
+                fields = list(result)
+                fields[4] += 1
+                return os.stat_result(fields)
+            return result
+
+        with patch.object(Path, "stat", different_owner):
+            with self.assertRaisesRegex(ValueError, "Unexpected profile IPC socket owner"):
+                self.apply()
+        self.assertTrue(stat.S_ISSOCK(path.lstat().st_mode))
+        self.assertEqual(self.services.active, self.services.original)
+
+    def test_native_socket_replaced_by_data_during_validation_is_not_discarded(self):
+        path, _ = self.profile_socket()
+        original_read = Path.read_bytes
+
+        def replaced(item):
+            result = original_read(item)
+            if item == Path("/proc/net/unix") and path.is_socket():
+                path.unlink()
+                path.write_bytes(b"concurrent persistent data")
+            return result
+
+        with patch.object(Path, "read_bytes", replaced):
+            with self.assertRaisesRegex(ValueError, "Profile IPC socket changed"):
+                self.apply()
+        self.assertEqual(path.read_bytes(), b"concurrent persistent data")
+        self.assertEqual(self.services.active, self.services.original)
+
+    def test_regular_data_named_like_native_ipc_socket_is_backed_up(self):
+        path = self.write(self.live, update.PROFILE / "runtime/Ladybird.socket", "persistent data", 0o600)
+        self.apply()
+        self.assertEqual(path.read_bytes(), b"persistent data")
+        self.assertEqual((self.backup / "userdata" / path.relative_to(self.live)).read_bytes(), b"persistent data")
+
+    def test_an_unrecognized_profile_socket_still_rejects_update(self):
+        path, _ = self.profile_socket("unrecognized.socket")
+        with self.assertRaisesRegex(ValueError, "Unsupported entry"):
+            self.apply()
+        self.assertTrue(stat.S_ISSOCK(path.lstat().st_mode))
+        self.assertEqual(self.services.active, self.services.original)
+
+    def test_hard_linked_native_socket_is_not_omitted(self):
+        path, _ = self.profile_socket()
+        other = self.root / "other.socket"
+        other.hardlink_to(path)
+        with self.assertRaisesRegex(ValueError, "Linked profile IPC socket"):
+            self.apply()
+        self.assertEqual(path.lstat().st_ino, other.lstat().st_ino)
+        self.assertEqual(path.lstat().st_nlink, 2)
+        self.assertEqual(self.services.active, self.services.original)
+
+    def test_native_socket_validation_fails_closed_without_kernel_metadata(self):
+        path, _ = self.profile_socket()
+        read_bytes = Path.read_bytes
+
+        def unavailable(item):
+            if item == Path("/proc/net/unix"):
+                raise PermissionError("Synthetic inaccessible kernel metadata")
+            return read_bytes(item)
+
+        with patch.object(Path, "read_bytes", unavailable):
+            with self.assertRaisesRegex(ValueError, "Profile IPC state unavailable"):
+                self.apply()
+        self.assertTrue(stat.S_ISSOCK(path.lstat().st_mode))
+        self.assertEqual(self.services.active, self.services.original)
+
+    def test_health_failure_with_stale_socket_rolls_back_only_code(self):
+        path, _ = self.profile_socket()
+        before, identity = self.state(), path.lstat()
+        self.services.fail_health = True
+        versions = []
+        original_check = self.services.check
+
+        def check():
+            versions.append((self.live / update.RUNTIME / "server.ts").read_text())
+            original_check()
+
+        with patch.object(self.services, "check", check):
+            with self.assertRaisesRegex(RuntimeError, "Synthetic readiness failure"):
+                self.apply()
+        self.assertEqual(versions, ["new", "old"], "The injected failure must occur after activation, then recover")
+        self.assertEqual(path.lstat(), identity)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.services.active, self.services.original)
+        self.assertFalse(json.loads((self.backup / "rollback.json").read_text())["userdata_restored"])
 
     def test_customized_managed_file_fails_before_stopping_any_service(self):
         self.write(self.live, update.RUNTIME / "server.ts", "customized")

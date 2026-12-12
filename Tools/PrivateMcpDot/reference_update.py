@@ -292,7 +292,38 @@ def unpack_release(archive, expected_sha, destination):
     return value
 
 
-def inventory(root):
+def transient_profile_socket(profile, path):
+    """Only the native, unbound IPC endpoint; never unlink it or follow links.
+
+    Profile::Paths puts runtime beside an explicit --profile-path. A killed
+    browser can leave its AF_UNIX node after the original services have stopped.
+    It has no persistent payload and cannot be copied by shutil. An endpoint
+    still present in the kernel means an owner is alive: fail closed instead.
+    """
+    if path != profile / "runtime/Ladybird.socket":
+        return False
+    before = path.lstat()
+    if not stat.S_ISSOCK(before.st_mode):
+        return False
+    if profile.is_symlink() or before.st_uid != profile.stat().st_uid:
+        raise ValueError("Unexpected profile IPC socket owner")
+    if before.st_nlink != 1:
+        raise ValueError("Linked profile IPC socket is unsupported")
+    try:
+        entries = Path("/proc/net/unix").read_bytes().splitlines()[1:]
+    except OSError as error:
+        raise ValueError("Profile IPC state unavailable") from error
+    names = {os.fsencode(path), os.fsencode(path.resolve())}
+    for line in entries:
+        fields = line.split(None, 7)
+        if len(fields) == 8 and fields[7] in names:
+            raise ValueError("Active profile IPC socket; stop its original owner first")
+    if path.lstat() != before:
+        raise ValueError("Profile IPC socket changed during validation")
+    return True
+
+
+def inventory(root, *, omit_profile_socket=False):
     """Opaque fingerprints and metadata. Never follow a user-data link."""
     rows = {}
     if not root.exists():
@@ -303,6 +334,8 @@ def inventory(root):
         for path in directory.iterdir():
             metadata = path.lstat()
             name = path.relative_to(root).as_posix()
+            if omit_profile_socket and transient_profile_socket(root, path):
+                continue
             if path.is_symlink():
                 rows[name] = ("link", os.readlink(path))
             elif path.is_dir():
@@ -328,7 +361,7 @@ def protected_state(root, exclusions=()):
         skill_root = PROFILE / "data/skills"
         if not path.is_relative_to(skill_root) or ".." in path.parts or len(path.relative_to(skill_root).parts) < 2:
             raise ValueError("Only shared identity and verified packaged skill assets may be migrated")
-    result = {name: inventory(root / name) for name in PROTECTED}
+    result = {name: inventory(root / name, omit_profile_socket=Path(name) == PROFILE) for name in PROTECTED}
     for excluded in exclusions:
         for name, rows in result.items():
             relative = Path(excluded)
@@ -338,6 +371,7 @@ def protected_state(root, exclusions=()):
 
 
 def backup_protected(root, backup):
+    omitted = set()
     for relative in PROTECTED:
         source = root / relative
         if source.exists():
@@ -345,17 +379,31 @@ def backup_protected(root, backup):
                 raise ValueError("Protected state root is a link")
             target = backup / "userdata" / relative
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(source, target, symlinks=True, copy_function=shutil.copy2)
+            omit_socket = Path(relative) == PROFILE
+
+            def ignore(parent, names, *, profile=source, exclude_socket=omit_socket):
+                ignored = set()
+                for name in names:
+                    path = Path(parent) / name
+                    if exclude_socket and transient_profile_socket(profile, path):
+                        ignored.add(name)
+                        omitted.add(path.relative_to(root).as_posix())
+                return ignored
+
+            shutil.copytree(source, target, symlinks=True, copy_function=shutil.copy2, ignore=ignore)
             # copy2 preserves times and mode, not ownership. A root-run cold
             # backup must retain the service account's UID/GID too.
-            copy_ownership(source, target)
-            if inventory(source) != inventory(target):
+            copy_ownership(source, target, omit_profile_socket=omit_socket)
+            if inventory(source, omit_profile_socket=omit_socket) != inventory(target):
                 raise ValueError("Protected backup did not preserve data and metadata")
+    return sorted(omitted)
 
 
-def copy_ownership(source, target):
+def copy_ownership(source, target, *, omit_profile_socket=False):
     for parent, directories, files in os.walk(source, followlinks=False):
         for item in [Path(parent), *(Path(parent) / name for name in directories + files)]:
+            if omit_profile_socket and transient_profile_socket(source, item):
+                continue
             metadata = item.lstat()
             copied = target / item.relative_to(source)
             os.chown(copied, metadata.st_uid, metadata.st_gid, follow_symlinks=False)
@@ -920,7 +968,7 @@ def apply_locked(root, release, backup, services, *, previous=None, dependencies
         exclusions = {entry["name"] for entry in identities if entry["name"] == "etc/ladybird-private-ui/instance.env"}
         exclusions.update(entry["name"] for entry in skills)
         before = protected_state(root, exclusions)
-        backup_protected(root, backup)
+        omitted_runtime = backup_protected(root, backup)
         if inventory(root / RUNTIME) != swap["before"]:
             raise ValueError("Runtime changed before activation")
         activate_runtime(root, swap)
@@ -945,6 +993,7 @@ def apply_locked(root, release, backup, services, *, previous=None, dependencies
             "userdata_restored": False,
             "previous_runtime": str(swap["previous"]),
             "protected_state_unchanged": True,
+            "transient_runtime_entries_not_backed_up": omitted_runtime,
             "identity_migrated": bool(identities),
             "packaged_skill_files_updated": len(skills),
             "native_sha256": desired.get("native", {}).get("sha256"),

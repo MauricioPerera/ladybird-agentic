@@ -231,6 +231,16 @@ de sesiones, permisos, OAuth o Authenticator. Si no puede demostrar una
 restauración íntegra, conserva los servicios detenidos y deja un recibo de fallo.
 El directorio privado de respaldo y el runtime anterior se conservan para revisión.
 
+El socket IPC nativo `profile/runtime/Ladybird.socket` puede quedar en disco al
+detener el navegador. El actualizador sólo lo omite del respaldo si es realmente
+un socket sin enlaces adicionales, pertenece al mismo usuario del perfil y no tiene un propietario activo
+en el registro Unix del kernel. Lo conserva en su sitio: no lo borra, conecta ni
+cambia sus permisos. El recibo enumera esa omisión temporal. Los archivos de datos,
+enlaces y locks del perfil se respaldan normalmente, incluso si un archivo se llama
+`Ladybird.socket`; cualquier otro tipo especial o socket desconocido detiene la
+actualización. Si no puede validar el estado del IPC, también se detiene y recupera
+los servicios anteriores.
+
 Para distribuir el mismo conjunto sin configuración ni claves de la máquina que
 lo empaqueta:
 
