@@ -54,6 +54,7 @@ public:
     bool click_if_current(JsonObject const& native_binding, StringView surface_generation, u64 frame_serial, QPoint, QSize viewport, unsigned count = 1);
     bool last_click_was_navigation() const { return m_last_click_was_navigation; }
     bool last_input_was_interactive() const { return m_last_input_was_interactive; }
+    bool last_key_was_not_dispatched() const { return m_last_key_was_not_dispatched; }
     using InputSnapshot = Function<void(Function<void(QImage)>)>;
     bool set_input_widget(QWidget&, InputSnapshot own_snapshot = {});
     void input_content_changed();
@@ -94,6 +95,7 @@ private:
     bool m_details_end_seen { false };
     bool m_last_click_was_navigation { false };
     bool m_last_input_was_interactive { false };
+    bool m_last_key_was_not_dispatched { false };
     QString m_required_details;
     bool m_details_required { false };
     JsonObject m_binding;

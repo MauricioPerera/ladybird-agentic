@@ -650,9 +650,16 @@ void MCPApprovalSurface::input_content_changed()
 
 bool MCPApprovalSurface::input_if_current(JsonObject const& binding, StringView generation, u64 serial, JsonObject const& input)
 {
-    if (m_dispatching || !m_input_widget || !is_current() || !m_frame.valid || m_frame_consumed
-        || !m_input_widget->isVisibleTo(m_widget) || serial != m_frame.serial || generation != m_frame.surface_generation
+    m_last_key_was_not_dispatched = false;
+    if (m_dispatching || !m_input_widget || !is_current()
+        || !m_input_widget->isVisibleTo(m_widget)
         || !JsonValue { binding }.equals(JsonValue { m_binding }) || !m_human_validator || !m_human_validator(m_binding, serial)) {
+        return false;
+    }
+    if (!m_frame.valid || m_frame_consumed || serial != m_frame.serial || generation != m_frame.surface_generation) {
+        // An owned repaint crossed the broker's check. This key has not entered
+        // Qt; it may wait for a newer capability, never reuse this stale one.
+        m_last_key_was_not_dispatched = input.get_string("input_type"sv) == "key"sv;
         return false;
     }
     auto type = input.get_string("input_type"sv);

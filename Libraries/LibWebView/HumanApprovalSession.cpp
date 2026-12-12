@@ -74,7 +74,7 @@ HumanApprovalSession::Lease* HumanApprovalSession::authenticated(JsonObject cons
     if (!found.has_value())
         return nullptr;
     auto& lease = *found.value();
-    if (!lease.closed && lease.expired()) {
+    if (!lease.closed && lease.expired(m_backend.unix_time_ms())) {
         finish(lease.id, "expired"sv, true);
         return nullptr;
     }
@@ -215,6 +215,7 @@ void HumanApprovalSession::request(StringView action, JsonObject const& args, Co
     lease->click_dispatched = true;
     lease->input_in_flight = true;
     auto consumed_serial = *lease->frame.get_u64("serial"sv);
+    bool recoverable_key = interactive_input && args.get_string("input_type"sv) == "key"sv;
     JsonObject command;
     command.set("action"sv, interactive_input ? "input"sv : "click"sv);
     command.set("lease_id"sv, id);
@@ -245,7 +246,7 @@ void HumanApprovalSession::request(StringView action, JsonObject const& args, Co
         }
     });
     lease->command_deadline->start();
-    m_backend.ui_command(*lease->binding.get_u64("tab_id"sv), move(command), [weak = make_weak_ptr(), id, done, consumed_serial](JsonObject result) mutable {
+    m_backend.ui_command(*lease->binding.get_u64("tab_id"sv), move(command), [weak = make_weak_ptr(), id, done, consumed_serial, recoverable_key](JsonObject result) mutable {
         if (!weak) {
             if (auto cb = move(done->callback))
                 cb(failure(503, "Human broker unavailable"sv));
@@ -256,6 +257,24 @@ void HumanApprovalSession::request(StringView action, JsonObject const& args, Co
             item.value()->command_deadline->stop();
         if (auto cb = move(done->callback)) {
             if (!result.get_bool("input_dispatched"sv).value_or(false)) {
+                if (recoverable_key && result.get_bool("input_not_dispatched"sv).value_or(false) && item.has_value()
+                    && !item.value()->closed && !item.value()->expired(weak->m_backend.unix_time_ms()) && item.value()->current && item.value()->current()
+                    && item.value()->binding.get_string("kind"sv) == "vault_entry"sv) {
+                    // Qt rejected the stale key before any event dispatch. The
+                    // consumed frame remains unusable; only a strictly newer
+                    // native image can authorize this queued intention.
+                    auto& lease = *item.value();
+                    lease.input_in_flight = false;
+                    lease.click_dispatched = false;
+                    lease.frame_consumed = true;
+                    if (lease.frame.get_u64("serial"sv).value_or(0) > consumed_serial
+                        && lease.frame.get_bool("valid"sv).value_or(false) && !lease.png.is_empty()) {
+                        lease.frame_consumed = false;
+                        weak->event(lease, "frame"sv);
+                    }
+                    cb(failure(409, "Stale or invalid human frame/input"sv));
+                    return;
+                }
                 weak->finish(id, "input-rejected"sv, true);
                 cb(failure(409, "Native scoped input rejected"sv));
             } else {
@@ -291,7 +310,7 @@ void HumanApprovalSession::request(StringView action, JsonObject const& args, Co
 void HumanApprovalSession::register_pending(JsonObject& binding, Function<bool()> current, Function<void()> cancel)
 {
     for (auto& [_, lease] : m_leases) {
-        if (!lease->closed && lease->expired()) {
+        if (!lease->closed && lease->expired(m_backend.unix_time_ms())) {
             finish(lease->id, "expired"sv, true);
             continue;
         }
@@ -304,7 +323,6 @@ void HumanApprovalSession::register_pending(JsonObject& binding, Function<bool()
             lease->expires_at_ms = min(lease->expires_at_ms, *native_expiry);
         auto remaining = AK::Duration::from_milliseconds(max<i64>(0, lease->expires_at_ms - now));
         lease->deadline = min(lease->deadline, MonotonicTime::now() + remaining);
-        lease->expiry->restart(lease->deadline - MonotonicTime::now());
         // Only narrow: no renewal of the arm, native Pending, actor or stream.
         // Matched, paired, the widget and input use the same bounded deadline.
         binding.set("expires_at_ms"sv, lease->expires_at_ms);
@@ -312,6 +330,11 @@ void HumanApprovalSession::register_pending(JsonObject& binding, Function<bool()
         lease->current = move(current);
         lease->cancel = move(cancel);
         lease->bound = true; // Exactly the next matching native Pending, once.
+        if (lease->expired(m_backend.unix_time_ms())) {
+            finish(lease->id, "expired"sv, true);
+            return;
+        }
+        lease->expiry->restart(max(AK::Duration::from_milliseconds(0), lease->deadline - MonotonicTime::now()));
         event(*lease, "matched"sv);
         return;
     }
@@ -320,7 +343,7 @@ void HumanApprovalSession::register_pending(JsonObject& binding, Function<bool()
 void HumanApprovalSession::ui_bound(JsonObject const& binding)
 {
     for (auto& [_, lease] : m_leases) {
-        if (!lease->closed && lease->expired()) {
+        if (!lease->closed && lease->expired(m_backend.unix_time_ms())) {
             finish(lease->id, "expired"sv, true);
             continue;
         }
@@ -354,7 +377,7 @@ void HumanApprovalSession::ui_frame(StringView id, JsonObject const& binding, Js
     if (!item.has_value())
         return;
     auto& lease = *item.value();
-    if (!lease.closed && lease.expired()) {
+    if (!lease.closed && lease.expired(m_backend.unix_time_ms())) {
         finish(id, "expired"sv, true);
         return;
     }
@@ -423,8 +446,15 @@ void HumanApprovalSession::pending_finished(StringView request_id, bool approved
     for (auto const& [id, lease] : m_leases)
         if (!lease->closed && lease->binding.get_string("request_id"sv) == request_id)
             ids.append(id);
-    for (auto const& id : ids)
-        finish(id, approved ? "decision-approved"sv : "decision-denied"sv, false);
+    for (auto const& id : ids) {
+        auto item = m_leases.get(id);
+        if (!item.has_value() || item.value()->closed)
+            continue;
+        auto state = approved ? "decision-approved"sv : "decision-denied"sv;
+        if (!approved && item.value()->expired(m_backend.unix_time_ms()))
+            state = "expired"sv;
+        finish(id, state, false);
+    }
 }
 
 void HumanApprovalSession::stream_closed(StringView stream)
@@ -461,7 +491,7 @@ void HumanApprovalSession::revalidate()
 bool HumanApprovalSession::binding_is_current(JsonObject const& binding) const
 {
     for (auto const& [_, lease] : m_leases)
-        if (!lease->closed && lease->bound && !lease->expired() && lease->current && lease->current()
+        if (!lease->closed && lease->bound && !lease->expired(m_backend.unix_time_ms()) && lease->current && lease->current()
             && JsonValue { lease->binding }.equals(JsonValue { binding }))
             return true;
     return false;

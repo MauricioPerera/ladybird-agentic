@@ -39,6 +39,8 @@ struct Fixture {
     size_t detaches { 0 };
     bool native_current { true };
     bool navigate { false };
+    bool stale_input_frame { false };
+    Optional<i64> unix_time;
     WebView::HumanApprovalSession session;
 
     Fixture()
@@ -50,9 +52,15 @@ struct Fixture {
                   if (command.get_string("action"sv) == "attach"sv) { ++attaches; result.set("attached"sv, true); }
                   if (command.get_string("action"sv) == "detach"sv) { ++detaches; result.set("detached"sv, true); }
                   if (command.get_string("action"sv) == "click"sv) { ++clicks; result.set("input_dispatched"sv, true); if (navigate) result.set("navigation_dispatched"sv, true); }
+                  if (command.get_string("action"sv) == "input"sv) {
+                      ++clicks;
+                      result.set("input_dispatched"sv, !stale_input_frame);
+                      result.set(stale_input_frame ? "input_not_dispatched"sv : "interactive_input_dispatched"sv, true);
+                  }
                   reply(move(result)); },
               .present = {}, // These tests bind an explicit synthetic Pending.
               .publish_event = [this](StringView, JsonObject event) { events.append(move(event)); },
+              .unix_time_ms = [this] { return unix_time.value_or(UnixDateTime::now().milliseconds_since_epoch()); },
           })
     {
     }
@@ -226,6 +234,37 @@ TEST_CASE(human_broker_retains_a_pending_deadline_shorter_than_the_arm)
     EXPECT_EQ(fixture.events.last().get_object("binding"sv)->get_integer<i64>("expires_at_ms"sv), shorter);
 }
 
+TEST_CASE(human_expired_pending_callback_is_not_reported_as_a_user_denial)
+{
+    Fixture fixture;
+    auto auth = fixture.arm();
+    auto binding = fixture.pending();
+    auto expiry = UnixDateTime::now().milliseconds_since_epoch() + 3000;
+    binding.set("expires_at_ms"sv, expiry);
+    fixture.register_pending(binding);
+    fixture.unix_time = expiry;
+    // The normal native Pending callback can run before the lease's queued
+    // expiry timer. Its already elapsed deadline still determines the result.
+    fixture.session.pending_finished("pending-a"sv, false);
+    EXPECT_EQ(fixture.events.last().get_string("state"sv).value_or(String {}), "expired"sv);
+    EXPECT_EQ(fixture.cancels, 0u); // Pending already finished; never cancel it again.
+    EXPECT_EQ(fixture.request("frame"sv, auth).status, 404u);
+}
+
+TEST_CASE(human_already_expired_pending_is_cancelled_once_without_a_negative_timer)
+{
+    Fixture fixture;
+    auto auth = fixture.arm();
+    auto binding = fixture.pending();
+    binding.set("expires_at_ms"sv, UnixDateTime::now().milliseconds_since_epoch() - 1);
+    fixture.register_pending(binding);
+    EXPECT_EQ(fixture.events.last().get_string("state"sv).value_or(String {}), "expired"sv);
+    EXPECT_EQ(fixture.cancels, 1u);
+    fixture.session.pending_finished("pending-a"sv, false);
+    EXPECT_EQ(fixture.cancels, 1u);
+    EXPECT_EQ(fixture.request("frame"sv, auth).status, 404u);
+}
+
 TEST_CASE(human_broker_never_pairs_missing_or_other_client_correlation)
 {
     Fixture fixture;
@@ -338,6 +377,73 @@ TEST_CASE(human_native_detail_navigation_requires_another_frame_before_deciding)
     EXPECT_EQ(fixture.request("click"sv, make_click(fixture.request("frame"sv, auth).body)).status, 409u);
     EXPECT_EQ(fixture.clicks, 2u);
     EXPECT_EQ(fixture.cancels, 0u);
+}
+
+TEST_CASE(human_vault_predispatch_frame_rejection_preserves_lease_but_never_reuses_frame)
+{
+    Fixture fixture;
+    fixture.expected.set("kind"sv, "vault_entry"sv);
+    auto auth = fixture.arm();
+    auto binding = fixture.bind_and_frame(auth);
+    auto first = fixture.request("frame"sv, auth).body;
+    auto make_input = [&](JsonObject const& frame) {
+        auto input = auth;
+        input.set("frame_cap"sv, *frame.get_string("frame_cap"sv));
+        input.set("frame_serial"sv, *frame.get_u64("serial"sv));
+        input.set("surface_generation"sv, *frame.get_string("surface_generation"sv));
+        input.set("x"sv, 100);
+        input.set("y"sv, 100);
+        input.set("width"sv, 800);
+        input.set("height"sv, 600);
+        input.set("count"sv, 1);
+        input.set("input_type"sv, "key"sv);
+        input.set("keysym"sv, 97);
+        return input;
+    };
+    fixture.stale_input_frame = true;
+    auto result = fixture.request("input"sv, make_input(first));
+    EXPECT_EQ(result.status, 409u);
+    EXPECT_EQ(result.body.get_string("error"sv).value_or(String {}), "Stale or invalid human frame/input"sv);
+    EXPECT(fixture.session.binding_is_current(binding));
+    EXPECT_EQ(fixture.cancels, 0u);
+    EXPECT_EQ(fixture.clicks, 1u);
+    EXPECT_EQ(fixture.request("input"sv, make_input(first)).status, 409u);
+    EXPECT_EQ(fixture.clicks, 1u); // The consumed capability never contacts Qt twice.
+    auto next = first;
+    next.set("serial"sv, 2);
+    fixture.session.ui_frame(*auth.get_string("lease_id"sv), binding, move(next), MUST(ByteBuffer::copy("new native image"sv.bytes())));
+    fixture.stale_input_frame = false;
+    auto fresh = fixture.request("frame"sv, auth);
+    EXPECT_EQ(fresh.status, 200u);
+    if (fresh.status != 200)
+        return;
+    EXPECT_EQ(fixture.request("input"sv, make_input(fresh.body)).status, 200u);
+    EXPECT_EQ(fixture.clicks, 2u);
+    EXPECT_EQ(fixture.cancels, 0u);
+}
+
+TEST_CASE(human_vault_predispatch_key_proof_cannot_rearm_a_text_commit)
+{
+    Fixture fixture;
+    fixture.expected.set("kind"sv, "vault_entry"sv);
+    auto auth = fixture.arm();
+    fixture.bind_and_frame(auth);
+    auto frame = fixture.request("frame"sv, auth).body;
+    auto input = auth;
+    input.set("frame_cap"sv, *frame.get_string("frame_cap"sv));
+    input.set("frame_serial"sv, *frame.get_u64("serial"sv));
+    input.set("surface_generation"sv, *frame.get_string("surface_generation"sv));
+    input.set("x"sv, 100);
+    input.set("y"sv, 100);
+    input.set("width"sv, 800);
+    input.set("height"sv, 600);
+    input.set("count"sv, 1);
+    input.set("input_type"sv, "text"sv);
+    input.set("text"sv, "synthetic-only"sv);
+    fixture.stale_input_frame = true;
+    EXPECT_EQ(fixture.request("input"sv, input).status, 409u);
+    EXPECT_EQ(fixture.cancels, 1u);
+    EXPECT_EQ(fixture.request("frame"sv, auth).status, 404u);
 }
 
 TEST_CASE(human_broker_channel_loss_revokes_and_native_resolution_does_not_cancel_approval)

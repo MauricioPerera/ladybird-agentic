@@ -923,6 +923,24 @@ class ApprovalRelay:
             response = self.transport.post("input" if _input is not None else "click", payload)
             ack = response.data()
             if (
+                _input is not None
+                and _input.get("input_type") == "key"
+                and response.status == 409
+                and ack == {"error": "Stale or invalid human frame/input"}
+            ):
+                # This exact native guard (or Qt's explicit pre-event proof)
+                # guarantees no key was dispatched. Keep the admitted key at
+                # the FIFO head, but require a strictly newer native frame.
+                # Never apply this to a Qt rejection, mouse decision or an
+                # unknown/uncertain response; those may already have effects.
+                with self.changed:
+                    self.input_ack = "not-dispatched"
+                    if not self.closed.is_set():
+                        self.min_serial = max(self.min_serial, consumed_serial + 1)
+                        self.attempted = False
+                        self.input_continues = True
+                return False
+            if (
                 response.status != 200
                 or ack.get("input_dispatched") is not True
                 or ack.get("operation_success_not_asserted") is not True
@@ -1023,8 +1041,9 @@ class ApprovalRelay:
         finally:
             with self.changed:
                 if not accepted and not self.closed.is_set():
-                    # No native POST was made: click only returns False without
-                    # closing when a paint crossed its pre-dispatch checks.
+                    # No UI input was dispatched: either a paint crossed our
+                    # pre-dispatch checks or the native guards explicitly
+                    # rejected this frame before any Qt key event was sent.
                     # Preserve that admitted intent at the HEAD, then wait for
                     # an actual fresh frame. Never retry an uncertain POST.
                     if not self._usable():

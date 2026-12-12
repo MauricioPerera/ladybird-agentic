@@ -523,6 +523,28 @@ TEST_CASE(native_notification_surface_dispatches_only_the_original_scoped_popove
     EXPECT(!surface.click_if_current(native, displayed->surface_generation, displayed->serial, point, { 800, 600 }));
 }
 
+TEST_CASE(native_notification_identity_fits_the_already_visible_popover)
+{
+    auto url = URL::Parser::basic_parse("https://a-long-fictitious-host-for-wrapped-native-scope.fixture.example/page"sv);
+    VERIFY(url.has_value());
+    WebView::PermissionPromptRequest request { Web::Permissions::PermissionName::Notifications, url->origin() };
+    QWidget owner;
+    owner.show();
+    Ladybird::PermissionPromptPopover prompt(&owner, request);
+    prompt.show();
+    QApplication::processEvents();
+    prompt.set_review_identity("qa_fixture_profile_for_scope_readability", "https://a-long-fictitious-host-for-wrapped-native-scope.fixture.example");
+    auto* identity = prompt.card().findChild<QLabel*>("LadybirdPermissionPromptScopeIdentity");
+    VERIFY(identity);
+    QApplication::processEvents();
+    auto required_height = identity->heightForWidth(identity->width());
+    EXPECT(required_height > 0);
+    EXPECT(identity->height() >= required_height);
+    EXPECT(prompt.card().contentsRect().contains(identity->geometry()));
+    prompt.set_review_identity("qa_fixture_profile_for_scope_readability", "https://a-long-fictitious-host-for-wrapped-native-scope.fixture.example");
+    EXPECT_EQ(prompt.card().findChildren<QLabel*>("LadybirdPermissionPromptScopeIdentity").size(), 1);
+}
+
 TEST_CASE(native_vault_input_uses_only_the_bound_widget_once_per_frame)
 {
     QDialog dialog;
@@ -609,6 +631,48 @@ TEST_CASE(native_vault_frame_uses_owned_readback_and_waits_for_real_pixels)
     EXPECT(displayed->serial > old_serial);
     image = QImage::fromData(displayed->png, "PNG");
     EXPECT(image.pixelColor(center) == QColor(141, 21, 92));
+}
+
+TEST_CASE(native_vault_stale_key_is_classified_only_before_dispatch_in_the_same_live_binding)
+{
+    QDialog dialog;
+    dialog.setFixedSize(500, 200);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* entry = new QLineEdit(&dialog);
+    layout->addWidget(entry);
+    auto native = binding();
+    native.set("kind"sv, "vault_entry"sv);
+    MCPApprovalSurface surface(static_cast<QWidget&>(dialog), native, {});
+    EXPECT(surface.set_input_widget(*entry));
+    Optional<MCPApprovalFrame> displayed;
+    QEventLoop loop;
+    VERIFY(surface.attach_human_lease([](auto const&, u64) { return true; }, [&](auto const& frame) {
+        if (frame.valid) { displayed = frame; loop.quit(); } }));
+    dialog.show();
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    loop.exec();
+    VERIFY(displayed.has_value());
+    auto frame = *displayed;
+    JsonObject input;
+    input.set("input_type"sv, "key"sv);
+    input.set("keysym"sv, 97);
+    surface.input_content_changed();
+    EXPECT(!surface.input_if_current(native, frame.surface_generation, frame.serial, input));
+    EXPECT(surface.last_key_was_not_dispatched());
+    EXPECT(entry->text().isEmpty());
+    auto wrong = native;
+    wrong.set("container_id"sv, "other"sv);
+    EXPECT(!surface.input_if_current(wrong, frame.surface_generation, frame.serial, input));
+    EXPECT(!surface.last_key_was_not_dispatched());
+    auto text = input;
+    text.set("input_type"sv, "text"sv);
+    text.set("text"sv, "synthetic"sv);
+    EXPECT(!surface.input_if_current(native, frame.surface_generation, frame.serial, text));
+    EXPECT(!surface.last_key_was_not_dispatched());
+    surface.revoke();
+    EXPECT(!surface.input_if_current(native, frame.surface_generation, frame.serial, input));
+    EXPECT(!surface.last_key_was_not_dispatched());
+    EXPECT(entry->text().isEmpty());
 }
 
 TEST_CASE(native_owned_readback_coalesces_invalidations_and_discards_late_pixels)

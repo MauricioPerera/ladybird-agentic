@@ -98,6 +98,12 @@ Una tecla de un frame recién entregado tampoco puede adelantarse a las ya
 aceptadas. Durante la validación humana y el envío nativo se reserva un único
 despachador. Si cruza un repintado antes del envío, se conserva la intención a
 la cabeza hasta la siguiente imagen vigente; un POST incierto nunca se repite.
+Lo mismo ocurre si el guard nativo devuelve exactamente HTTP 409 con
+`Stale or invalid human frame/input`: el guard del broker la rechazó antes de
+`ui_command`, o Qt confirmó explícitamente que su propio guard de frame la
+rechazó antes de enviar un evento de tecla. Se exige una nueva imagen con serial
+mayor. Un rechazo sin esa prueba, otro cuerpo o estado, texto pegado, un clic de
+decisión o una respuesta incierta nunca recibe este tratamiento.
 Un frame neutral transitorio no habilita clics, pero conserva únicamente la
 continuación de teclado Vault ya vinculada. Revocar o vencer la lease elimina
 esa continuación. El desborde cierra la vista en lugar de truncar lo escrito.
@@ -107,6 +113,10 @@ la sesión humana y la preparación; no renueva una lease vencida. Este plazo
 es específico de la edición de credenciales, no de los diálogos de aprobación.
 Cerrar o revocar durante la presentación también retira el owned widget y
 una respuesta UI tardía no declara una superficie activa.
+Una operación ya vencida al registrarse se cierra como `expired`, sin programar
+un intervalo negativo. Si su callback nativo negativo cruza el temporizador de
+vencimiento, se informa `expired`, no `decision-denied`. No se amplía el plazo
+ni se convierte un rechazo en aprobación.
 
 ## Evidencia exigida
 

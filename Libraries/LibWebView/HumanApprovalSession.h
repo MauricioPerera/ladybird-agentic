@@ -11,6 +11,7 @@
 #include <AK/JsonObject.h>
 #include <AK/Noncopyable.h>
 #include <AK/OwnPtr.h>
+#include <AK/Time.h>
 #include <AK/Weakable.h>
 #include <AK/kmalloc.h>
 #include <LibCore/Timer.h>
@@ -33,6 +34,8 @@ public:
         Function<void(u64, JsonObject, Function<void(JsonObject)>)> ui_command;
         Function<void(JsonObject, String lease_id, Complete)> present;
         Function<void(StringView, JsonObject)> publish_event;
+        // Trusted local clock seam for lifecycle tests; never a protocol argument.
+        Function<i64()> unix_time_ms { [] { return UnixDateTime::now().milliseconds_since_epoch(); } };
     };
     explicit HumanApprovalSession(Backend);
     ~HumanApprovalSession();
@@ -57,7 +60,7 @@ private:
         String stream;
         i64 expires_at_ms { 0 };
         MonotonicTime deadline { MonotonicTime::now() + AK::Duration::from_seconds(60) };
-        bool expired() const { return MonotonicTime::now() >= deadline || UnixDateTime::now().milliseconds_since_epoch() >= expires_at_ms; }
+        bool expired(i64 unix_time_ms) const { return MonotonicTime::now() >= deadline || unix_time_ms >= expires_at_ms; }
         JsonObject expected;
         JsonObject binding;
         JsonObject frame;

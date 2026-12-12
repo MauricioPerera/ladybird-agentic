@@ -176,6 +176,86 @@ class VaultInputOrder(unittest.TestCase):
         self.assertEqual(self.relay.pending_inputs, [])
         self.assertEqual(len([a for a, _ in self.wire.calls if a == "input"]), 1)
 
+    def test_native_predispatch_rejection_waits_for_new_frame_and_preserves_fifo(self):
+        dispatched = []
+        finished = threading.Event()
+
+        def post(payload):
+            if payload["frame_serial"] == 1:
+                return Reply.json(409, {"error": "Stale or invalid human frame/input"})
+            dispatched.append(payload["keysym"])
+            reply = self.ack()
+            if len(dispatched) == 2:
+                finished.set()
+            return reply
+
+        self.wire.post_click = post
+        self.assertTrue(self.surface.key_with_frame(ord("a"), set(), self.scope))
+        self.assertFalse(self.relay.closed.is_set())
+        self.assertEqual(dispatched, [])
+        self.assertTrue(self.surface.key_with_frame(ord("b"), set(), self.scope))
+        self.assertEqual(len([a for a, _ in self.wire.calls if a == "input"]), 1)
+        self.serial = 2
+        self.frame(2)
+        self.assertTrue(finished.wait(2))
+        self.assertEqual(dispatched, [ord("a"), ord("b")])
+        self.assertEqual(
+            [payload["frame_serial"] for action, payload in self.wire.calls if action == "input"],
+            [1, 2, 3],
+        )
+
+    def test_native_scoped_rejection_and_unknown_errors_never_requeue(self):
+        for status, message in (
+            (409, "Native scoped input rejected"),
+            (500, "Stale or invalid human frame/input"),
+            (409, "Unknown rejection"),
+        ):
+            with self.subTest(status=status, message=message):
+                wire = Wire()
+                wire.expected["kind"] = "vault_entry"
+                relay = ApprovalRelay(wire, "fixture-actor", clock_ms=lambda: 1000, human_authorized=lambda: True)
+                self.addCleanup(relay.close)
+                # This case needs the same established binding/cache, not a new native lease.
+                relay.expected = dict(self.relay.expected)
+                relay.binding = dict(self.relay.binding)
+                relay.lease = dict(self.relay.lease)
+                relay.stream = self.relay.stream
+                relay.expires = self.relay.expires
+                relay.surface.png = self.surface.png
+                relay.surface.scope = self.surface.scope
+                relay.surface.metadata = dict(self.surface.metadata)
+                wire.post_click = lambda _, status=status, message=message: Reply.json(status, {"error": message})
+                self.assertFalse(relay.surface.key_with_frame(ord("x"), set(), relay.surface.scope))
+                self.assertEqual(relay.terminal_reason, "input-rejected")
+                self.assertEqual(relay.pending_inputs, [])
+                self.assertEqual(len([a for a, _ in wire.calls if a == "input"]), 1)
+
+    def test_stale_frame_proof_does_not_repeat_a_mouse_decision(self):
+        self.wire.post_click = lambda _: Reply.json(409, {"error": "Stale or invalid human frame/input"})
+        self.assertFalse(self.surface.click((150, 150), (800, 600), self.scope))
+        self.assertEqual(self.relay.terminal_reason, "input-rejected")
+        self.assertEqual(self.relay.pending_inputs, [])
+        self.assertEqual(len([a for a, _ in self.wire.calls if a == "click"]), 1)
+
+    def test_stale_frame_proof_does_not_repeat_a_text_commit(self):
+        self.wire.post_click = lambda _: Reply.json(409, {"error": "Stale or invalid human frame/input"})
+        self.assertFalse(self.surface.paste_with_frame("synthetic-only", self.scope))
+        self.assertEqual(self.relay.terminal_reason, "input-rejected")
+        self.assertEqual(self.relay.pending_inputs, [])
+        self.assertEqual(len([a for a, _ in self.wire.calls if a == "input"]), 1)
+
+    def test_revocation_during_a_known_predispatch_rejection_cannot_rearm_input(self):
+        def post(_):
+            self.event("revoked")
+            return Reply.json(409, {"error": "Stale or invalid human frame/input"})
+
+        self.wire.post_click = post
+        self.assertFalse(self.surface.key_with_frame(ord("x"), set(), self.scope))
+        self.assertEqual(self.relay.terminal_reason, "revoked")
+        self.assertFalse(self.relay.input_continues)
+        self.assertEqual(self.relay.pending_inputs, [])
+        self.assertEqual(len([a for a, _ in self.wire.calls if a == "input"]), 1)
+
     def test_neutral_rfb_frame_keeps_only_the_existing_vault_key_continuation(self):
         frame = object.__new__(TabFramebuffer)
         frame.surface, frame.size, frame.stopped = self.surface, (800, 600), threading.Event()

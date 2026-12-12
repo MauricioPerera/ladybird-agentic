@@ -674,11 +674,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
             m_mcp_approval_native_binding = *binding;
             m_human_approval_lease_id = *lease;
             m_human_approval_widget = prompt;
-            auto* identity = new QLabel(QString("Profile: %1\nOrigin: %2").arg(qstring_from_ak_string(binding->get_string("container_id"sv).value_or(String {})), qstring_from_ak_string(binding->get_string("origin"sv).value_or(String {}))), &prompt->card());
-            identity->setTextFormat(Qt::PlainText);
-            identity->setWordWrap(true);
-            prompt->card().layout()->addWidget(identity);
-            prompt->adjustSize();
+            prompt->set_review_identity(qstring_from_ak_string(binding->get_string("container_id"sv).value_or(String {})), qstring_from_ak_string(binding->get_string("origin"sv).value_or(String {})));
             // Capture the exact owned popover tree, including Qt's shadow
             // effect. Rendering its effected child card alone yields empty
             // pixels; this never captures the parent browser or desktop.
@@ -762,11 +758,14 @@ void Tab::initialize(Optional<u64> hub_view_id)
             auto serial = command.get_u64("frame_serial"sv);
             auto x = command.get_i32("x"sv);
             auto y = command.get_i32("y"sv);
-            bool dispatched = generation.has_value() && serial.has_value() && x.has_value() && y.has_value()
+            bool addressed_frame = generation.has_value() && serial.has_value() && x.has_value() && y.has_value();
+            bool dispatched = addressed_frame
                 && (*action == "click"sv
                         ? m_mcp_approval_surface->click_if_current(*binding, *generation, *serial, { *x, *y }, { 800, 600 }, 1)
                         : m_mcp_approval_surface->input_if_current(*binding, *generation, *serial, command));
             result.set("input_dispatched"sv, dispatched);
+            if (addressed_frame && !dispatched && *action == "input"sv && m_mcp_approval_surface && m_mcp_approval_surface->last_key_was_not_dispatched())
+                result.set("input_not_dispatched"sv, true);
             if (dispatched && m_mcp_approval_surface && m_mcp_approval_surface->last_click_was_navigation())
                 result.set("navigation_dispatched"sv, true);
             if (dispatched && m_mcp_approval_surface && m_mcp_approval_surface->last_input_was_interactive())
