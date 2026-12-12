@@ -49,6 +49,7 @@ set(BAREUI_LADYBIRD_LIBS
     bareui_ladybird_ui
     AK
     LibCore
+    LibFileSystem
     LibGfx
     LibIPC
     LibMain

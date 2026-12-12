@@ -104,6 +104,21 @@ pub const JS_ALERT: u8 = 0;
 pub const JS_CONFIRM: u8 = 1;
 pub const JS_PROMPT: u8 = 2;
 
+/// Download statuses aligned with `BareUIDownloadStatus`.
+pub const DL_IN_PROGRESS: u8 = 0;
+pub const DL_PAUSED: u8 = 1;
+pub const DL_COMPLETED: u8 = 2;
+pub const DL_CANCELED: u8 = 3;
+pub const DL_FAILED: u8 = 4;
+
+/// Download actions aligned with `BareUIDownloadAction`.
+pub const DL_ACTION_PAUSE: u8 = 0;
+pub const DL_ACTION_RESUME: u8 = 1;
+pub const DL_ACTION_CANCEL: u8 = 2;
+pub const DL_ACTION_CLEAR_INACTIVE: u8 = 3;
+
+const MAX_NOTICES: usize = 5;
+
 const MCP_MODE_OPTIONS: &[(u8, &str)] = &[
     (0, "Blocked"),
     (1, "ReadOnly"),
@@ -167,6 +182,7 @@ pub trait HostBridge: Send + Sync {
     fn set_tab_mcp_mode(&self, view_id: u64, mode: u8);
     fn permission_answer(&self, view_id: u64, answer_id: u64, outcome: u8);
     fn js_dialog_answer(&self, view_id: u64, kind: u8, accepted: bool, response_text: &str);
+    fn download_action(&self, download_id: u64, action: u8);
     fn quit(&self);
 }
 
@@ -244,6 +260,16 @@ pub struct JsDialog {
     pub default_value: String,
 }
 
+#[derive(Clone)]
+pub struct DownloadItem {
+    pub id: u64,
+    pub filename: String,
+    pub status: u8,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub error_msg: String,
+}
+
 #[derive(Default)]
 pub struct SharedState {
     pub tabs: Vec<TabState>,
@@ -255,6 +281,8 @@ pub struct SharedState {
     pub mcp_audit: Vec<McpAuditItem>,
     pub pending_permissions: Vec<PermissionPrompt>,
     pub pending_js_dialogs: Vec<JsDialog>,
+    pub downloads: Vec<DownloadItem>,
+    pub notices: Vec<String>,
     pub revision: u64,
 }
 
@@ -531,6 +559,67 @@ impl UiStateHandle {
         }
         self.wake();
     }
+
+    pub fn push_download_updated(
+        &self,
+        id: u64,
+        filename: String,
+        status: u8,
+        downloaded_bytes: u64,
+        total_bytes: u64,
+        error_msg: String,
+    ) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let item = DownloadItem {
+                id,
+                filename,
+                status,
+                downloaded_bytes,
+                total_bytes,
+                error_msg,
+            };
+            if let Some(existing) = st.downloads.iter_mut().find(|d| d.id == id) {
+                *existing = item;
+            } else {
+                st.downloads.insert(0, item);
+            }
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    pub fn push_download_removed(&self, id: u64) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.downloads.retain(|d| d.id != id);
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    pub fn push_notice(&self, message: String) {
+        if message.is_empty() {
+            return;
+        }
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.notices.push(message);
+            if st.notices.len() > MAX_NOTICES {
+                let overflow = st.notices.len() - MAX_NOTICES;
+                st.notices.drain(0..overflow);
+            }
+            st.revision += 1;
+        }
+        self.wake();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SideDrawer {
+    None,
+    Mcp,
+    Downloads,
 }
 
 /// `BareUI` desktop shell rendering frames produced by Ladybird's `LibWeb`/`Hub` pipeline.
@@ -551,7 +640,7 @@ pub struct LadybirdBareUIApp {
     last_find_query: String,
     js_prompt_draft: String,
     last_js_dialog_sig: Option<(u64, u8, String)>,
-    mcp_drawer_open: bool,
+    side_drawer: SideDrawer,
     viewport_rect: Rect,
     last_viewport_sizes: HashMap<u64, (u32, u32, f32)>,
     last_pointer_down: bool,
@@ -579,7 +668,7 @@ impl LadybirdBareUIApp {
             last_find_query: String::new(),
             js_prompt_draft: String::new(),
             last_js_dialog_sig: None,
-            mcp_drawer_open: false,
+            side_drawer: SideDrawer::None,
             viewport_rect: Rect::default(),
             last_viewport_sizes: HashMap::new(),
             last_pointer_down: false,
@@ -620,6 +709,21 @@ fn truncate_tab_title(title: &str) -> String {
     }
 }
 
+fn format_bytes(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    if bytes >= GIB {
+        format!("{}.{} GB", bytes / GIB, (bytes % GIB) * 10 / GIB)
+    } else if bytes >= MIB {
+        format!("{}.{} MB", bytes / MIB, (bytes % MIB) * 10 / MIB)
+    } else if bytes >= KIB {
+        format!("{} KB", bytes / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 impl App for LadybirdBareUIApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
         if !self.waker_registered {
@@ -654,7 +758,9 @@ impl App for LadybirdBareUIApp {
             pending_approval,
             pending_permission,
             pending_js_dialog,
+            pending_notice,
             mcp_audit,
+            downloads,
             active_frame,
         ) = {
             let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -687,7 +793,9 @@ impl App for LadybirdBareUIApp {
                 st.pending_approvals.first().cloned(),
                 st.pending_permissions.first().cloned(),
                 st.pending_js_dialogs.first().cloned(),
+                st.notices.first().cloned(),
                 st.mcp_audit.clone(),
+                st.downloads.clone(),
                 active_frame,
             )
         };
@@ -811,7 +919,11 @@ impl App for LadybirdBareUIApp {
                         ui.button(pill_label).outline()
                     };
                     if btn.tooltip("Toggle Agent / MCP drawer").clicked() {
-                        self.mcp_drawer_open = !self.mcp_drawer_open;
+                        self.side_drawer = if self.side_drawer == SideDrawer::Mcp {
+                            SideDrawer::None
+                        } else {
+                            SideDrawer::Mcp
+                        };
                     }
                 } else if ui
                     .button("Enable MCP")
@@ -820,7 +932,7 @@ impl App for LadybirdBareUIApp {
                     .clicked()
                 {
                     self.bridge.mcp_toggle_enabled();
-                    self.mcp_drawer_open = true;
+                    self.side_drawer = SideDrawer::Mcp;
                 }
 
                 let theme_icon = if self.dark_mode { IconName::Sun } else { IconName::Moon };
@@ -948,6 +1060,22 @@ impl App for LadybirdBareUIApp {
                         self.bridge.find_in_page(id, "", FIND_END);
                     }
                 }
+
+                if ui
+                    .button("Downloads")
+                    .icon(IconName::Download)
+                    .icon_only()
+                    .ghost()
+                    .aria_label("Downloads")
+                    .tooltip("Downloads")
+                    .clicked()
+                {
+                    self.side_drawer = if self.side_drawer == SideDrawer::Downloads {
+                        SideDrawer::None
+                    } else {
+                        SideDrawer::Downloads
+                    };
+                }
             });
 
             if self.find_open {
@@ -1015,6 +1143,20 @@ impl App for LadybirdBareUIApp {
                         self.last_find_query.clear();
                         if let Some(id) = active_id {
                             self.bridge.find_in_page(id, "", FIND_END);
+                        }
+                    }
+                });
+            }
+
+            if let Some(notice) = &pending_notice {
+                ui.separator();
+                ui.row().w_fill().px(10).py(6).gap(8).bg_muted().children(|ui| {
+                    ui.text(notice).text_sm();
+                    ui.spacer();
+                    if ui.button("Dismiss").outline().clicked() {
+                        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        if !st.notices.is_empty() {
+                            st.notices.remove(0);
                         }
                     }
                 });
@@ -1207,7 +1349,7 @@ impl App for LadybirdBareUIApp {
                     }
                 }
 
-                if self.mcp_drawer_open {
+                if self.side_drawer == SideDrawer::Mcp {
                     ui.separator();
                     ui.column()
                         .w(300)
@@ -1229,7 +1371,7 @@ impl App for LadybirdBareUIApp {
                                     .tooltip("Close MCP drawer")
                                     .clicked()
                                 {
-                                    self.mcp_drawer_open = false;
+                                    self.side_drawer = SideDrawer::None;
                                 }
                             });
 
@@ -1307,6 +1449,94 @@ impl App for LadybirdBareUIApp {
                                 }
                             });
                         });
+                } else if self.side_drawer == SideDrawer::Downloads {
+                    ui.separator();
+                    ui.column()
+                        .w(300)
+                        .h_fill()
+                        .px(10)
+                        .py(8)
+                        .gap(6)
+                        .bg_surface()
+                        .children(|ui| {
+                            ui.row().w_fill().gap(6).children(|ui| {
+                                ui.text("Downloads").font_bold();
+                                ui.spacer();
+                                if ui.button("Clear finished").ghost().clicked() {
+                                    self.bridge.download_action(0, DL_ACTION_CLEAR_INACTIVE);
+                                }
+                                if ui
+                                    .button("Close downloads")
+                                    .icon(IconName::Close)
+                                    .icon_only()
+                                    .ghost()
+                                    .aria_label("Close downloads")
+                                    .tooltip("Close downloads")
+                                    .clicked()
+                                {
+                                    self.side_drawer = SideDrawer::None;
+                                }
+                            });
+
+                            ui.separator();
+                            ui.scroll().w_fill().h_fill().children(|ui| {
+                                if downloads.is_empty() {
+                                    ui.text("No downloads yet.").text_sm().muted();
+                                } else {
+                                    for dl in &downloads {
+                                        ui.column().w_fill().px(8).py(6).gap(4).bg_muted().children(|ui| {
+                                            ui.text(&dl.filename).text_sm().font_bold();
+                                            let status_line = match dl.status {
+                                                DL_IN_PROGRESS => {
+                                                    if let Some(pct) = dl
+                                                        .downloaded_bytes
+                                                        .saturating_mul(100)
+                                                        .checked_div(dl.total_bytes)
+                                                    {
+                                                        format!(
+                                                            "{pct}% ({} / {})",
+                                                            format_bytes(dl.downloaded_bytes),
+                                                            format_bytes(dl.total_bytes)
+                                                        )
+                                                    } else {
+                                                        format!("Downloading ({})", format_bytes(dl.downloaded_bytes))
+                                                    }
+                                                }
+                                                DL_PAUSED => format!("Paused ({})", format_bytes(dl.downloaded_bytes)),
+                                                DL_COMPLETED => {
+                                                    format!("Completed ({})", format_bytes(dl.downloaded_bytes))
+                                                }
+                                                DL_CANCELED => String::from("Canceled"),
+                                                _ => {
+                                                    if dl.error_msg.is_empty() {
+                                                        String::from("Failed")
+                                                    } else {
+                                                        format!("Failed: {}", dl.error_msg)
+                                                    }
+                                                }
+                                            };
+                                            ui.text(status_line).text_sm().muted();
+                                            if dl.status == DL_IN_PROGRESS || dl.status == DL_PAUSED {
+                                                ui.row().gap(6).children(|ui| {
+                                                    if dl.status == DL_IN_PROGRESS
+                                                        && ui.button("Pause").outline().clicked()
+                                                    {
+                                                        self.bridge.download_action(dl.id, DL_ACTION_PAUSE);
+                                                    } else if dl.status == DL_PAUSED
+                                                        && ui.button("Resume").primary().clicked()
+                                                    {
+                                                        self.bridge.download_action(dl.id, DL_ACTION_RESUME);
+                                                    }
+                                                    if ui.button("Cancel").danger().clicked() {
+                                                        self.bridge.download_action(dl.id, DL_ACTION_CANCEL);
+                                                    }
+                                                });
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                        });
                 }
             });
 
@@ -1318,6 +1548,19 @@ impl App for LadybirdBareUIApp {
                 String::from("Loading...")
             } else {
                 String::from("Ladybird + BareUI")
+            };
+            let active_dls: Vec<&DownloadItem> = downloads.iter().filter(|d| d.status == DL_IN_PROGRESS).collect();
+            let dl_info = if active_dls.is_empty() {
+                String::new()
+            } else if active_dls.len() == 1 {
+                let dl = active_dls[0];
+                if let Some(pct) = dl.downloaded_bytes.saturating_mul(100).checked_div(dl.total_bytes) {
+                    format!("DL: {} {pct}% | ", dl.filename)
+                } else {
+                    format!("DL: {} | ", dl.filename)
+                }
+            } else {
+                format!("DL: {} active | ", active_dls.len())
             };
             let frame_info = self.cached_frame.as_ref().map_or_else(
                 || String::from("no frame"),
@@ -1341,7 +1584,7 @@ impl App for LadybirdBareUIApp {
                 ui.text(left_status).text_sm();
                 ui.spacer();
                 ui.text(format_args!(
-                    "{zoom_info}{frame_info} | {mcp_info} | tabs: {}",
+                    "{dl_info}{zoom_info}{frame_info} | {mcp_info} | tabs: {}",
                     tabs.len()
                 ))
                 .text_sm()
@@ -1445,6 +1688,9 @@ mod tests {
         }
         fn js_dialog_answer(&self, view_id: u64, kind: u8, accepted: bool, response_text: &str) {
             self.record(format!("js:{view_id}:{kind}:{accepted}:{response_text}"));
+        }
+        fn download_action(&self, download_id: u64, action: u8) {
+            self.record(format!("dl:{download_id}:{action}"));
         }
         fn quit(&self) {
             self.record("quit");
@@ -1666,5 +1912,48 @@ mod tests {
         let events = bridge.events();
         assert!(events.iter().any(|e| e == "perm:12:88:1"));
         assert!(events.iter().any(|e| e == "js:12:2:true:abc"));
+    }
+
+    #[test]
+    fn downloads_drawer_and_error_notice_dispatch_callbacks() {
+        let handle = UiStateHandle::new();
+        let bridge = Arc::new(RecordingBridge::default());
+        handle.push_tab_created(
+            15,
+            String::from("Download Tab"),
+            String::from("https://files.local"),
+            true,
+        );
+        handle.push_notice(String::from("Tab crashed — click Reload to recover."));
+        handle.push_download_updated(99, String::from("archive.tar.gz"), 0, 512, 1024, String::new());
+
+        let mut target = Offscreen::new(1000.0, 640.0, 1.0).expect("offscreen surface");
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = LadybirdBareUIApp::new(
+            Arc::clone(&handle.state),
+            Arc::clone(&handle.waker),
+            Arc::clone(&bridge) as Arc<dyn HostBridge>,
+        );
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        assert!(
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value().is_some_and(|v| v.contains("DL: archive.tar.gz 50%"))),
+            "expected active download percentage in status bar"
+        );
+
+        click_button(&mut ctx, &mut target, &mut app, "Dismiss");
+        click_button(&mut ctx, &mut target, &mut app, "Downloads");
+        click_button(&mut ctx, &mut target, &mut app, "Pause");
+        click_button(&mut ctx, &mut target, &mut app, "Cancel");
+        click_button(&mut ctx, &mut target, &mut app, "Clear finished");
+
+        let events = bridge.events();
+        assert!(events.iter().any(|e| e == "dl:99:0"));
+        assert!(events.iter().any(|e| e == "dl:99:2"));
+        assert!(events.iter().any(|e| e == "dl:0:3"));
     }
 }

@@ -34,6 +34,7 @@ pub struct BareUICallbacks {
     pub on_set_tab_mcp_mode: Option<unsafe extern "C" fn(*mut c_void, u64, u8)>,
     pub on_permission_answer: Option<unsafe extern "C" fn(*mut c_void, u64, u64, u8)>,
     pub on_js_dialog_answer: Option<unsafe extern "C" fn(*mut c_void, u64, u8, bool, *const c_char)>,
+    pub on_download_action: Option<unsafe extern "C" fn(*mut c_void, u64, u8)>,
     pub on_quit: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
@@ -204,6 +205,13 @@ impl HostBridge for FfiBridge {
             let c_resp = to_cstring_lossy(response_text);
             // SAFETY: Valid host callback and `user_data`; `c_resp` is NUL-terminated for call duration.
             unsafe { f(self.cb.user_data, view_id, kind, accepted, c_resp.as_ptr()) };
+        }
+    }
+
+    fn download_action(&self, download_id: u64, action: u8) {
+        if let Some(f) = self.cb.on_download_action {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, download_id, action) };
         }
     }
 
@@ -600,4 +608,66 @@ pub unsafe extern "C" fn bareui_ladybird_push_js_dialog(
     // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
     let h = unsafe { &*handle };
     h.ui.push_js_dialog(view_id, kind, cstr_to_string(message), cstr_to_string(default_value));
+}
+
+/// Inserts or updates a download entry in the Downloads manager drawer and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; string pointers must be null or
+/// valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_download_updated(
+    handle: *const BareUIAppHandle,
+    download_id: u64,
+    filename: *const c_char,
+    status: u8,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+    error_msg: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_download_updated(
+        download_id,
+        cstr_to_string(filename),
+        status,
+        downloaded_bytes,
+        total_bytes,
+        cstr_to_string(error_msg),
+    );
+}
+
+/// Removes `download_id` from the Downloads drawer list and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_download_removed(handle: *const BareUIAppHandle, download_id: u64) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_download_removed(download_id);
+}
+
+/// Pushes an inline dismissible error/crash notice banner into `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; `message` must be null or a valid
+/// NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_notice(handle: *const BareUIAppHandle, message: *const c_char) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_notice(cstr_to_string(message));
 }

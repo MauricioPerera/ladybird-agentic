@@ -82,6 +82,7 @@ public:
     void ui_set_tab_mcp_mode(u64 view_id, u8 mode);
     void ui_permission_answer(u64 view_id, u64 answer_id, u8 outcome);
     void ui_js_dialog_answer(u64 view_id, u8 kind, bool accepted, ByteString response_text);
+    void ui_download_action(u64 download_id, u8 action);
     void ui_request_quit();
 
 private:
@@ -96,12 +97,14 @@ private:
         bool can_go_back { false };
         bool can_go_forward { false };
         bool primary_button_down { false };
+        bool crash_overlay_active { false };
         double scale { 1.0 };
         u64 next_input_id { 1 };
     };
 
     ViewSlot& ensure_view(u64 view_id);
     void push_meta(u64 view_id, ViewSlot const&);
+    void push_download_state(Hub::DownloadState const&);
     Hub::NewViewRequest default_view_request() const;
     void set_active_view_internal(u64 view_id);
     u64 open_tab_internal(URL::URL const&, Web::HTML::ActivateTab, Optional<u64> existing_view_id = {});
@@ -164,9 +167,9 @@ private:
     virtual void external_url_resolve_handler(u64 request_id, URL::URL) override;
     virtual void external_url_launch(u64, u64 request_id, URL::URL) override;
     virtual void external_url_release_handler(u64) override { }
-    virtual void download_added(Hub::DownloadState) override { }
-    virtual void download_updated(Hub::DownloadState) override { }
-    virtual void download_removed(u64, WebView::IsPrivate) override { }
+    virtual void download_added(Hub::DownloadState) override;
+    virtual void download_updated(Hub::DownloadState) override;
+    virtual void download_removed(u64, WebView::IsPrivate) override;
     virtual void app_open_url_in_new_tab(URL::URL, Web::HTML::ActivateTab, Optional<u64>, WebView::IsPrivate, String) override;
     virtual void app_open_url_in_new_window(URL::URL, WebView::IsPrivate) override;
     virtual void app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor, Web::HTML::ActivateTab, Optional<u64>, WebView::IsPrivate, String) override;
@@ -185,7 +188,7 @@ private:
     virtual void app_open_urls_in_new_tabs(Vector<URL::URL>) override;
     virtual void app_activate_or_open_tab_with_url(URL::URL) override;
     virtual void app_open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id, WebView::IsPrivate, Web::HTML::ActivateTab) override;
-    virtual void app_display_error_dialog(String) override { }
+    virtual void app_display_error_dialog(String) override;
     virtual void app_display_openssl_mismatch(String, String) override { }
     virtual void app_display_update_check_result(WebView::UpdateCheckResult::Kind, Optional<String>, WebView::InstallMethod, WebView::UpdateCheckTrigger) override { }
     virtual void app_display_download_confirmation_dialog(String, ByteString) override { }

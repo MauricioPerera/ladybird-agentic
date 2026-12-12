@@ -7,6 +7,8 @@
 #include <AK/LexicalPath.h>
 #include <AK/Utf16String.h>
 #include <Hub/ConnectionFromUI.h>
+#include <LibCore/StandardPaths.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibIPC/TransportHandle.h>
@@ -613,6 +615,30 @@ void BareUIHubConnection::ui_js_dialog_answer(u64 view_id, u8 kind, bool accepte
     });
 }
 
+void BareUIHubConnection::ui_download_action(u64 download_id, u8 action)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, download_id, action] {
+        switch (action) {
+        case BAREUI_DL_ACTION_PAUSE:
+            async_pause_download(download_id);
+            break;
+        case BAREUI_DL_ACTION_RESUME:
+            async_resume_download(download_id);
+            break;
+        case BAREUI_DL_ACTION_CANCEL:
+            async_cancel_download(download_id);
+            break;
+        case BAREUI_DL_ACTION_CLEAR_INACTIVE:
+            async_prune_inactive_downloads(WebView::IsPrivate::No);
+            break;
+        default:
+            break;
+        }
+    });
+}
+
 void BareUIHubConnection::ui_request_quit()
 {
     if (!m_hub_event_loop)
@@ -848,9 +874,60 @@ void BareUIHubConnection::app_read_clipboard_item(u64 request_id)
     async_answer_clipboard_item(request_id, move(item));
 }
 
-void BareUIHubConnection::app_ask_user_for_download_path(u64 request_id, ByteString)
+void BareUIHubConnection::push_download_state(Hub::DownloadState const& dl)
 {
-    async_answer_download_path(request_id, {});
+    auto filename = LexicalPath::basename(dl.destination);
+    if (filename.is_empty())
+        filename = "download";
+    auto err_msg = dl.error.has_value() ? dl.error->to_byte_string() : ByteString {};
+    bareui_ladybird_push_download_updated(
+        m_ui,
+        dl.id,
+        filename.characters(),
+        static_cast<u8>(dl.status),
+        dl.downloaded_size,
+        dl.total_size.value_or(0),
+        err_msg.characters());
+}
+
+void BareUIHubConnection::download_added(Hub::DownloadState dl)
+{
+    push_download_state(dl);
+}
+
+void BareUIHubConnection::download_updated(Hub::DownloadState dl)
+{
+    push_download_state(dl);
+}
+
+void BareUIHubConnection::download_removed(u64 download_id, WebView::IsPrivate)
+{
+    bareui_ladybird_push_download_removed(m_ui, download_id);
+}
+
+void BareUIHubConnection::app_display_error_dialog(String message)
+{
+    auto msg = message.to_byte_string();
+    bareui_ladybird_push_notice(m_ui, msg.characters());
+}
+
+void BareUIHubConnection::app_ask_user_for_download_path(u64 request_id, ByteString file)
+{
+    auto downloads_dir = Core::StandardPaths::downloads_directory();
+    auto base = LexicalPath::basename(file);
+    if (base.is_empty() || base == "."sv || base == ".."sv)
+        base = "download.bin";
+
+    auto stem = LexicalPath::title(base);
+    auto ext = LexicalPath::extension(base);
+    auto candidate = LexicalPath::join(downloads_dir, base).string();
+    for (int i = 1; i <= 999 && FileSystem::exists(candidate); ++i) {
+        auto numbered = ext.is_empty()
+            ? ByteString::formatted("{} ({})", stem, i)
+            : ByteString::formatted("{} ({}).{}", stem, i, ext);
+        candidate = LexicalPath::join(downloads_dir, numbered).string();
+    }
+    async_answer_download_path(request_id, move(candidate));
 }
 
 void BareUIHubConnection::view_request_before_unload(u64 view_id, u64 answer_id, String)
@@ -999,6 +1076,11 @@ void BareUIHubConnection::view_state_changed(u64 view_id, Hub::ViewState state)
     u16 zoom_pct = static_cast<u16>(min(500.0, max(10.0, zoom_val + 0.5)));
     auto container_id = state.container_id.to_byte_string();
     bareui_ladybird_push_tab_details(m_ui, view_id, zoom_pct, state.mcp_access_mode, container_id.characters());
+
+    bool crashed_now = state.crash_overlay_active && !slot.crash_overlay_active;
+    slot.crash_overlay_active = state.crash_overlay_active;
+    if (crashed_now)
+        bareui_ladybird_push_notice(m_ui, "Tab crashed - click Reload to recover.");
 }
 
 void BareUIHubConnection::view_load_start(u64 view_id)
@@ -1239,6 +1321,13 @@ void cb_js_dialog_answer(void* user_data, uint64_t view_id, uint8_t kind, bool a
         ctx->conn->ui_js_dialog_answer(view_id, kind, accepted, response_text ? ByteString(response_text) : ByteString {});
 }
 
+void cb_download_action(void* user_data, uint64_t download_id, uint8_t action)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_download_action(download_id, action);
+}
+
 void cb_quit(void* user_data)
 {
     auto* ctx = static_cast<CallbackContext*>(user_data);
@@ -1311,6 +1400,7 @@ ErrorOr<int> run_bareui_browser(Main::Arguments arguments)
         .on_set_tab_mcp_mode = cb_set_tab_mcp_mode,
         .on_permission_answer = cb_permission_answer,
         .on_js_dialog_answer = cb_js_dialog_answer,
+        .on_download_action = cb_download_action,
         .on_quit = cb_quit,
     };
 

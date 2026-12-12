@@ -62,6 +62,23 @@ enum BareUIJsDialogKind {
     BAREUI_JS_PROMPT = 2,
 };
 
+/* Download lifecycle states aligned with WebView::FileDownloader::DownloadStatus. */
+enum BareUIDownloadStatus {
+    BAREUI_DL_IN_PROGRESS = 0,
+    BAREUI_DL_PAUSED = 1,
+    BAREUI_DL_COMPLETED = 2,
+    BAREUI_DL_CANCELED = 3,
+    BAREUI_DL_FAILED = 4,
+};
+
+/* Download manager actions passed to on_download_action. */
+enum BareUIDownloadAction {
+    BAREUI_DL_ACTION_PAUSE = 0,
+    BAREUI_DL_ACTION_RESUME = 1,
+    BAREUI_DL_ACTION_CANCEL = 2,
+    BAREUI_DL_ACTION_CLEAR_INACTIVE = 3,
+};
+
 /* Cursor kinds passed to bareui_ladybird_push_tab_cursor. */
 enum BareUICursorKind {
     BAREUI_CURSOR_DEFAULT = 0,
@@ -110,6 +127,7 @@ typedef struct BareUICallbacks {
     void (*on_set_tab_mcp_mode)(void* user_data, uint64_t view_id, uint8_t mode);
     void (*on_permission_answer)(void* user_data, uint64_t view_id, uint64_t answer_id, uint8_t outcome);
     void (*on_js_dialog_answer)(void* user_data, uint64_t view_id, uint8_t kind, bool accepted, const char* response_text);
+    void (*on_download_action)(void* user_data, uint64_t download_id, uint8_t action);
     void (*on_quit)(void* user_data);
 } BareUICallbacks;
 
@@ -131,6 +149,9 @@ void bareui_ladybird_push_mcp_audit(BareUIAppHandle* handle, const char* tool_na
 void bareui_ladybird_push_tab_details(BareUIAppHandle* handle, uint64_t view_id, uint16_t zoom_percent, uint8_t mcp_access_mode, const char* container_id);
 void bareui_ladybird_push_permission_prompt(BareUIAppHandle* handle, uint64_t view_id, uint64_t answer_id, const char* permission_name, const char* origin);
 void bareui_ladybird_push_js_dialog(BareUIAppHandle* handle, uint64_t view_id, uint8_t kind, const char* message, const char* default_value);
+void bareui_ladybird_push_download_updated(BareUIAppHandle* handle, uint64_t download_id, const char* filename, uint8_t status, uint64_t downloaded_bytes, uint64_t total_bytes, const char* error_msg);
+void bareui_ladybird_push_download_removed(BareUIAppHandle* handle, uint64_t download_id);
+void bareui_ladybird_push_notice(BareUIAppHandle* handle, const char* message);
 
 #ifdef __cplusplus
 }
