@@ -13,15 +13,21 @@
 #include <LibGfx/SystemTheme.h>
 #include <LibIPC/TransportHandle.h>
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
+#include <LibWebCommon/HTML/MuteState.h>
+#include <LibWebCommon/HTML/SelectItem.h>
+#include <LibWebCommon/HTML/SelectedFile.h>
 #include <LibWebCommon/HTML/VisibilityState.h>
 #include <LibWebCommon/Permissions/Permissions.h>
+#include <LibWebView/ContextMenuRequest.h>
 #include <LibWebView/Settings.h>
+#include <LibWebView/TabIndicators.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
 #include <UI/BareUI/Bridge.h>
 
 #ifdef AK_OS_WINDOWS
 #    include <AK/Windows.h>
+#    include <commdlg.h>
 #    include <cwchar>
 #endif
 
@@ -29,6 +35,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace Ladybird {
 
@@ -114,10 +121,24 @@ static Web::UIEvents::MouseButton map_mouse_button(u8 button)
 BareUIHubConnection::BareUIHubConnection(NonnullOwnPtr<IPC::Transport> transport, BareUIAppHandle* ui)
     : IPC::ConnectionToServer<HubClientEndpoint, HubServerEndpoint>(*this, move(transport))
     , m_ui(ui)
+    , m_live_handle(std::make_shared<LiveHandle>())
 {
+    {
+        std::lock_guard lock(m_live_handle->mutex);
+        m_live_handle->conn = this;
+    }
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     if (auto loaded = Gfx::load_system_theme(theme_path.string()); !loaded.is_error())
         m_theme = loaded.release_value();
+}
+
+BareUIHubConnection::~BareUIHubConnection()
+{
+    if (m_live_handle) {
+        std::lock_guard lock(m_live_handle->mutex);
+        m_live_handle->conn = nullptr;
+        m_live_handle->loop = nullptr;
+    }
 }
 
 void BareUIHubConnection::did_initialize()
@@ -128,6 +149,12 @@ void BareUIHubConnection::did_initialize()
 void BareUIHubConnection::attach_hub_event_loop(Core::EventLoop* event_loop)
 {
     m_hub_event_loop = event_loop;
+    if (m_live_handle) {
+        std::lock_guard lock(m_live_handle->mutex);
+        m_live_handle->loop = event_loop;
+        if (!event_loop)
+            m_live_handle->conn = nullptr;
+    }
 }
 
 void BareUIHubConnection::die()
@@ -639,6 +666,74 @@ void BareUIHubConnection::ui_download_action(u64 download_id, u8 action)
     });
 }
 
+void BareUIHubConnection::ui_select_dropdown_answer(u64 view_id, bool accepted, u32 selected_item_id)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, accepted, selected_item_id] {
+        async_view_select_dropdown_closed(view_id, accepted ? Optional<u32>(selected_item_id) : Optional<u32> {});
+    });
+}
+
+void BareUIHubConnection::ui_context_menu_action(u64 view_id, u8 action)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id, action] {
+        auto matches_view = m_pending_context_menu.has_value() && m_pending_context_menu->view_id == view_id;
+        switch (action) {
+        case BAREUI_CTX_ACTION_COPY:
+            if (matches_view && m_pending_context_menu->selected_text.has_value() && !m_pending_context_menu->selected_text->is_empty())
+                app_set_clipboard_text(*m_pending_context_menu->selected_text, WebView::Application::ClipboardType::Text);
+            else
+                async_view_request_selected_text(view_id, m_next_selected_text_request_id++);
+            break;
+        case BAREUI_CTX_ACTION_CUT:
+            async_view_cut_selection(view_id);
+            break;
+        case BAREUI_CTX_ACTION_PASTE:
+            async_view_paste(view_id, Web::Clipboard::PasteMode::AllMimeTypes);
+            break;
+        case BAREUI_CTX_ACTION_SELECT_ALL:
+            async_view_select_all(view_id);
+            break;
+        case BAREUI_CTX_ACTION_OPEN_LINK_NEW_TAB:
+            if (matches_view && m_pending_context_menu->link_url.has_value())
+                open_tab_internal(*m_pending_context_menu->link_url, Web::HTML::ActivateTab::Yes);
+            break;
+        case BAREUI_CTX_ACTION_COPY_LINK:
+            if (matches_view && m_pending_context_menu->link_url.has_value())
+                app_set_clipboard_text(m_pending_context_menu->link_url->serialize(), WebView::Application::ClipboardType::Text);
+            break;
+        case BAREUI_CTX_ACTION_OPEN_IMAGE_NEW_TAB:
+            if (matches_view && m_pending_context_menu->image_url.has_value())
+                open_tab_internal(*m_pending_context_menu->image_url, Web::HTML::ActivateTab::Yes);
+            break;
+        case BAREUI_CTX_ACTION_SAVE_IMAGE:
+            if (matches_view && m_pending_context_menu->image_url.has_value())
+                async_view_download_url(view_id, *m_pending_context_menu->image_url, false, m_pending_context_menu->image_mime_type);
+            break;
+        case BAREUI_CTX_ACTION_VIEW_SOURCE:
+            async_view_get_source(view_id);
+            break;
+        case BAREUI_CTX_ACTION_SCREENSHOT:
+            async_view_take_and_save_screenshot(view_id, WebView::ViewImplementation::ScreenshotType::Visible);
+            break;
+        default:
+            break;
+        }
+    });
+}
+
+void BareUIHubConnection::ui_toggle_mute(u64 view_id)
+{
+    if (!m_hub_event_loop)
+        return;
+    m_hub_event_loop->deferred_invoke([this, view_id] {
+        async_view_toggle_page_mute_state(view_id);
+    });
+}
+
 void BareUIHubConnection::ui_request_quit()
 {
     if (!m_hub_event_loop)
@@ -1077,6 +1172,11 @@ void BareUIHubConnection::view_state_changed(u64 view_id, Hub::ViewState state)
     auto container_id = state.container_id.to_byte_string();
     bareui_ladybird_push_tab_details(m_ui, view_id, zoom_pct, state.mcp_access_mode, container_id.characters());
 
+    slot.playing_audio = state.plays_audio_indicator_visible;
+    slot.is_muted = state.page_mute_state == Web::HTML::MuteState::Muted;
+    slot.can_view_source = state.can_view_source;
+    bareui_ladybird_push_tab_audio(m_ui, view_id, slot.playing_audio, slot.is_muted);
+
     bool crashed_now = state.crash_overlay_active && !slot.crash_overlay_active;
     slot.crash_overlay_active = state.crash_overlay_active;
     if (crashed_now)
@@ -1166,6 +1266,202 @@ void BareUIHubConnection::view_request_prompt(u64 view_id, Utf16String message, 
     auto msg = message.to_byte_string();
     auto def = default_value.to_byte_string();
     bareui_ladybird_push_js_dialog(m_ui, view_id, BAREUI_JS_PROMPT, msg.characters(), def.characters());
+}
+
+void BareUIHubConnection::view_find_in_page(u64 view_id, size_t current_match_index, Optional<size_t> total_match_count)
+{
+    bareui_ladybird_push_find_result(
+        m_ui,
+        view_id,
+        total_match_count.has_value(),
+        static_cast<u32>(current_match_index),
+        static_cast<u32>(total_match_count.value_or(0)));
+}
+
+void BareUIHubConnection::view_request_select_dropdown(u64 view_id, Gfx::IntPoint, i32, Vector<Web::HTML::SelectItem> items)
+{
+    struct EntryData {
+        u32 id { 0 };
+        ByteString label;
+        bool selected { false };
+        bool disabled { false };
+        bool is_group_header { false };
+        bool is_separator { false };
+    };
+
+    Vector<EntryData> entries;
+    auto append_option = [&](Web::HTML::SelectItemOption const& opt) {
+        entries.append({
+            .id = opt.id,
+            .label = opt.label.to_byte_string(),
+            .selected = opt.selected,
+            .disabled = opt.disabled,
+            .is_group_header = false,
+            .is_separator = false,
+        });
+    };
+
+    for (auto const& item : items) {
+        item.visit(
+            [&](Web::HTML::SelectItemOption const& opt) {
+                append_option(opt);
+            },
+            [&](Web::HTML::SelectItemOptionGroup const& group) {
+                entries.append({
+                    .id = 0,
+                    .label = group.label.to_byte_string(),
+                    .selected = false,
+                    .disabled = false,
+                    .is_group_header = true,
+                    .is_separator = false,
+                });
+                for (auto const& opt : group.items)
+                    append_option(opt);
+            },
+            [&](Web::HTML::SelectItemSeparator const&) {
+                entries.append({
+                    .id = 0,
+                    .label = {},
+                    .selected = false,
+                    .disabled = false,
+                    .is_group_header = false,
+                    .is_separator = true,
+                });
+            });
+    }
+
+    Vector<BareUISelectOption> ffi_options;
+    ffi_options.ensure_capacity(entries.size());
+    for (auto const& entry : entries) {
+        ffi_options.unchecked_append({
+            .id = entry.id,
+            .label = entry.label.characters(),
+            .selected = entry.selected,
+            .disabled = entry.disabled,
+            .is_group_header = entry.is_group_header,
+            .is_separator = entry.is_separator,
+        });
+    }
+
+    bareui_ladybird_push_select_dropdown(m_ui, view_id, ffi_options.data(), ffi_options.size());
+}
+
+void BareUIHubConnection::view_request_context_menu(u64 view_id, WebView::ContextMenuRequest request)
+{
+    bool has_selection = request.selected_text.has_value() && !request.selected_text->is_empty();
+    Optional<URL::URL> link_url = request.link_navigation.has_value()
+        ? Optional<URL::URL>(request.link_navigation->url)
+        : Optional<URL::URL> {};
+    Optional<URL::URL> image_url = (request.kind == WebView::ContextMenuKind::Image && request.navigation.has_value())
+        ? Optional<URL::URL>(request.navigation->url)
+        : Optional<URL::URL> {};
+
+    auto link_str = link_url.has_value() ? link_url->serialize().to_byte_string() : ByteString {};
+    auto image_str = image_url.has_value() ? image_url->serialize().to_byte_string() : ByteString {};
+
+    bool can_view_source = false;
+    if (auto it = m_views.find(view_id); it != m_views.end())
+        can_view_source = it->value->can_view_source;
+
+    m_pending_context_menu = PendingContextMenu {
+        .view_id = view_id,
+        .selected_text = move(request.selected_text),
+        .link_url = move(link_url),
+        .image_url = move(image_url),
+        .image_mime_type = move(request.image_mime_type),
+    };
+
+    bareui_ladybird_push_context_menu(
+        m_ui,
+        view_id,
+        static_cast<u8>(request.kind),
+        request.is_editable,
+        has_selection,
+        link_str.characters(),
+        image_str.characters(),
+        can_view_source);
+}
+
+void BareUIHubConnection::view_tab_indicator_change(u64 view_id, WebView::TabIndicator indicator, bool visible)
+{
+    if (indicator != WebView::TabIndicator::PlayingAudio)
+        return;
+    auto& slot = ensure_view(view_id);
+    slot.playing_audio = visible;
+    bareui_ladybird_push_tab_audio(m_ui, view_id, slot.playing_audio, slot.is_muted);
+}
+
+void BareUIHubConnection::view_enter_tooltip_area(u64 view_id, ByteString tooltip)
+{
+    bareui_ladybird_push_tab_tooltip(m_ui, view_id, tooltip.characters());
+}
+
+void BareUIHubConnection::view_leave_tooltip_area(u64 view_id)
+{
+    bareui_ladybird_push_tab_tooltip(m_ui, view_id, "");
+}
+
+void BareUIHubConnection::view_request_file_picker(u64 view_id, Web::HTML::FileFilter, Web::HTML::AllowMultipleFiles allow_multiple_files)
+{
+#ifdef AK_OS_WINDOWS
+    bool allow_multiple = allow_multiple_files == Web::HTML::AllowMultipleFiles::Yes;
+    std::thread([live = m_live_handle, view_id, allow_multiple] {
+        std::vector<wchar_t> buffer(32768, L'\0');
+        OPENFILENAMEW ofn {};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFilter = L"All Files (*.*)\0*.*\0";
+        ofn.lpstrFile = buffer.data();
+        ofn.nMaxFile = static_cast<DWORD>(buffer.size());
+        ofn.lpstrTitle = allow_multiple ? L"Select files" : L"Select file";
+        ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+            | (allow_multiple ? OFN_ALLOWMULTISELECT : 0);
+
+        Vector<ByteString> paths;
+        if (GetOpenFileNameW(&ofn)) {
+            auto wide_to_utf8 = [](wchar_t const* wide) -> ByteString {
+                int len = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+                if (len <= 1)
+                    return {};
+                std::vector<char> utf8(static_cast<size_t>(len), '\0');
+                WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8.data(), len, nullptr, nullptr);
+                return ByteString(utf8.data(), static_cast<size_t>(len - 1));
+            };
+
+            wchar_t const* p = buffer.data();
+            auto first = wide_to_utf8(p);
+            p += wcslen(p) + 1;
+            if (*p == L'\0') {
+                if (!first.is_empty())
+                    paths.append(move(first));
+            } else {
+                while (*p != L'\0') {
+                    auto name = wide_to_utf8(p);
+                    if (!name.is_empty())
+                        paths.append(LexicalPath::join(first, name).string());
+                    p += wcslen(p) + 1;
+                }
+            }
+        }
+
+        std::lock_guard lock(live->mutex);
+        if (live->loop && live->conn) {
+            live->loop->deferred_invoke([live, view_id, paths = move(paths)] {
+                std::lock_guard lock_inner(live->mutex);
+                if (!live->conn)
+                    return;
+                Vector<Web::HTML::SelectedFile> selected_files;
+                for (auto const& path : paths) {
+                    if (auto file = WebView::create_selected_file(path); !file.is_error())
+                        selected_files.append(file.release_value());
+                }
+                live->conn->async_view_file_picker_closed(view_id, move(selected_files));
+            });
+        }
+    }).detach();
+#else
+    (void)allow_multiple_files;
+    async_view_file_picker_closed(view_id, {});
+#endif
 }
 
 namespace {
@@ -1328,6 +1624,27 @@ void cb_download_action(void* user_data, uint64_t download_id, uint8_t action)
         ctx->conn->ui_download_action(download_id, action);
 }
 
+void cb_select_dropdown_answer(void* user_data, uint64_t view_id, bool accepted, uint32_t selected_item_id)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_select_dropdown_answer(view_id, accepted, selected_item_id);
+}
+
+void cb_context_menu_action(void* user_data, uint64_t view_id, uint8_t action)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_context_menu_action(view_id, action);
+}
+
+void cb_toggle_mute(void* user_data, uint64_t view_id)
+{
+    auto* ctx = static_cast<CallbackContext*>(user_data);
+    if (ctx && ctx->conn)
+        ctx->conn->ui_toggle_mute(view_id);
+}
+
 void cb_quit(void* user_data)
 {
     auto* ctx = static_cast<CallbackContext*>(user_data);
@@ -1401,6 +1718,9 @@ ErrorOr<int> run_bareui_browser(Main::Arguments arguments)
         .on_permission_answer = cb_permission_answer,
         .on_js_dialog_answer = cb_js_dialog_answer,
         .on_download_action = cb_download_action,
+        .on_select_dropdown_answer = cb_select_dropdown_answer,
+        .on_context_menu_action = cb_context_menu_action,
+        .on_toggle_mute = cb_toggle_mute,
         .on_quit = cb_quit,
     };
 

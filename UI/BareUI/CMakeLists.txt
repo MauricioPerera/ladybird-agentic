@@ -91,6 +91,7 @@ if (WIN32)
         ws2_32
         propsys
         comctl32
+        comdlg32
         runtimeobject
         kernel32
     )

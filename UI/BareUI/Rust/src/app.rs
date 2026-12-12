@@ -146,6 +146,18 @@ pub const MOUSE_PRIMARY: u8 = 0;
 pub const MOUSE_SECONDARY: u8 = 1;
 pub const MOUSE_MIDDLE: u8 = 2;
 
+/// Context menu actions aligned with `BareUIContextMenuAction`.
+pub const CTX_ACTION_COPY: u8 = 0;
+pub const CTX_ACTION_CUT: u8 = 1;
+pub const CTX_ACTION_PASTE: u8 = 2;
+pub const CTX_ACTION_SELECT_ALL: u8 = 3;
+pub const CTX_ACTION_OPEN_LINK_NEW_TAB: u8 = 4;
+pub const CTX_ACTION_COPY_LINK: u8 = 5;
+pub const CTX_ACTION_OPEN_IMAGE_NEW_TAB: u8 = 6;
+pub const CTX_ACTION_SAVE_IMAGE: u8 = 7;
+pub const CTX_ACTION_VIEW_SOURCE: u8 = 8;
+pub const CTX_ACTION_SCREENSHOT: u8 = 9;
+
 /// Converts a raw cursor code (`BareUICursorKind`) into a [`CursorIcon`].
 #[must_use]
 pub const fn cursor_from_code(kind: u8) -> CursorIcon {
@@ -183,6 +195,9 @@ pub trait HostBridge: Send + Sync {
     fn permission_answer(&self, view_id: u64, answer_id: u64, outcome: u8);
     fn js_dialog_answer(&self, view_id: u64, kind: u8, accepted: bool, response_text: &str);
     fn download_action(&self, download_id: u64, action: u8);
+    fn select_dropdown_answer(&self, view_id: u64, accepted: bool, selected_item_id: u32);
+    fn context_menu_action(&self, view_id: u64, action: u8);
+    fn toggle_mute(&self, view_id: u64);
     fn quit(&self);
 }
 
@@ -208,6 +223,10 @@ pub struct TabState {
     pub zoom_percent: u16,
     pub mcp_access_mode: u8,
     pub container_id: String,
+    pub playing_audio: bool,
+    pub is_muted: bool,
+    pub tooltip: String,
+    pub find_result: Option<(u32, u32)>,
     pub revision: u64,
 }
 
@@ -224,6 +243,10 @@ struct TabSnapshot {
     zoom_percent: u16,
     mcp_access_mode: u8,
     container_id: String,
+    playing_audio: bool,
+    is_muted: bool,
+    tooltip: String,
+    find_result: Option<(u32, u32)>,
     revision: u64,
 }
 
@@ -270,6 +293,33 @@ pub struct DownloadItem {
     pub error_msg: String,
 }
 
+#[derive(Clone)]
+pub struct SelectOptionItem {
+    pub id: u32,
+    pub label: String,
+    pub selected: bool,
+    pub disabled: bool,
+    pub is_group_header: bool,
+    pub is_separator: bool,
+}
+
+#[derive(Clone)]
+pub struct PendingSelectDropdown {
+    pub view_id: u64,
+    pub options: Vec<SelectOptionItem>,
+}
+
+#[derive(Clone)]
+pub struct PendingContextMenu {
+    pub view_id: u64,
+    pub kind: u8,
+    pub is_editable: bool,
+    pub has_selection: bool,
+    pub link_url: String,
+    pub image_url: String,
+    pub can_view_source: bool,
+}
+
 #[derive(Default)]
 pub struct SharedState {
     pub tabs: Vec<TabState>,
@@ -283,6 +333,8 @@ pub struct SharedState {
     pub pending_js_dialogs: Vec<JsDialog>,
     pub downloads: Vec<DownloadItem>,
     pub notices: Vec<String>,
+    pub select_dropdown: Option<PendingSelectDropdown>,
+    pub context_menu: Option<PendingContextMenu>,
     pub revision: u64,
 }
 
@@ -339,6 +391,10 @@ impl UiStateHandle {
                     zoom_percent: 100,
                     mcp_access_mode: 0,
                     container_id: String::new(),
+                    playing_audio: false,
+                    is_muted: false,
+                    tooltip: String::new(),
+                    find_result: None,
                     revision: 1,
                 });
             }
@@ -357,6 +413,12 @@ impl UiStateHandle {
             st.pending_approvals.retain(|a| a.view_id != view_id);
             st.pending_permissions.retain(|p| p.view_id != view_id);
             st.pending_js_dialogs.retain(|d| d.view_id != view_id);
+            if st.select_dropdown.as_ref().is_some_and(|s| s.view_id == view_id) {
+                st.select_dropdown = None;
+            }
+            if st.context_menu.as_ref().is_some_and(|c| c.view_id == view_id) {
+                st.context_menu = None;
+            }
             if st.active_view_id == Some(view_id) {
                 st.active_view_id = st.tabs.first().map(|t| t.view_id);
             }
@@ -613,6 +675,80 @@ impl UiStateHandle {
         }
         self.wake();
     }
+
+    pub fn push_find_result(&self, view_id: u64, result: Option<(u32, u32)>) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == view_id) {
+                tab.find_result = result;
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn push_select_dropdown(&self, view_id: u64, options: Vec<SelectOptionItem>) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.select_dropdown = if options.is_empty() {
+                None
+            } else {
+                Some(PendingSelectDropdown { view_id, options })
+            };
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Direct mirror of FFI context menu fields")]
+    pub fn push_context_menu(
+        &self,
+        view_id: u64,
+        kind: u8,
+        is_editable: bool,
+        has_selection: bool,
+        link_url: String,
+        image_url: String,
+        can_view_source: bool,
+    ) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.context_menu = Some(PendingContextMenu {
+                view_id,
+                kind,
+                is_editable,
+                has_selection,
+                link_url,
+                image_url,
+                can_view_source,
+            });
+            st.revision += 1;
+        }
+        self.wake();
+    }
+
+    pub fn push_tab_audio(&self, view_id: u64, playing_audio: bool, is_muted: bool) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == view_id) {
+                tab.playing_audio = playing_audio;
+                tab.is_muted = is_muted;
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
+
+    pub fn push_tab_tooltip(&self, view_id: u64, tooltip: String) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == view_id) {
+                tab.tooltip = tooltip;
+                st.revision += 1;
+            }
+        }
+        self.wake();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -759,6 +895,8 @@ impl App for LadybirdBareUIApp {
             pending_permission,
             pending_js_dialog,
             pending_notice,
+            pending_select,
+            pending_context_menu,
             mcp_audit,
             downloads,
             active_frame,
@@ -783,6 +921,10 @@ impl App for LadybirdBareUIApp {
                         zoom_percent: t.zoom_percent,
                         mcp_access_mode: t.mcp_access_mode,
                         container_id: t.container_id.clone(),
+                        playing_audio: t.playing_audio,
+                        is_muted: t.is_muted,
+                        tooltip: t.tooltip.clone(),
+                        find_result: t.find_result,
                         revision: t.revision,
                     })
                     .collect::<Vec<_>>(),
@@ -794,6 +936,8 @@ impl App for LadybirdBareUIApp {
                 st.pending_permissions.first().cloned(),
                 st.pending_js_dialogs.first().cloned(),
                 st.notices.first().cloned(),
+                st.select_dropdown.clone(),
+                st.context_menu.clone(),
                 st.mcp_audit.clone(),
                 st.downloads.clone(),
                 active_frame,
@@ -823,6 +967,8 @@ impl App for LadybirdBareUIApp {
         let active_zoom = active_tab.map_or(100, |t| t.zoom_percent);
         let active_mcp_mode = active_tab.map_or(0, |t| t.mcp_access_mode);
         let active_container = active_tab.map_or("", |t| t.container_id.as_str());
+        let active_tooltip = active_tab.map_or("", |t| t.tooltip.as_str());
+        let active_find_result = active_tab.and_then(|t| t.find_result);
 
         let desired_title = if active_title.is_empty() {
             String::from("Ladybird (BareUI)")
@@ -878,6 +1024,24 @@ impl App for LadybirdBareUIApp {
                         };
                         if tab_btn.clicked() {
                             self.bridge.select_tab(tab.view_id);
+                        }
+                        if tab.playing_audio || tab.is_muted {
+                            let (icon, label) = if tab.is_muted {
+                                (IconName::VolumeOff, "Unmute tab")
+                            } else {
+                                (IconName::Volume, "Mute tab")
+                            };
+                            if ui
+                                .button(label)
+                                .icon(icon)
+                                .icon_only()
+                                .ghost()
+                                .aria_label(label)
+                                .tooltip(label)
+                                .clicked()
+                            {
+                                self.bridge.toggle_mute(tab.view_id);
+                            }
                         }
                         if ui
                             .button("Close tab")
@@ -1094,6 +1258,12 @@ impl App for LadybirdBareUIApp {
                     if let Some(id) = active_id {
                         if self.find_query != self.last_find_query {
                             self.last_find_query = self.find_query.clone();
+                            if self.find_query.is_empty() {
+                                let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                                if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == id) {
+                                    tab.find_result = None;
+                                }
+                            }
                             self.bridge.find_in_page(id, &self.find_query, FIND_QUERY);
                         }
                         if find_resp.submitted() && !self.find_query.is_empty() {
@@ -1129,6 +1299,17 @@ impl App for LadybirdBareUIApp {
                         self.bridge.find_in_page(id, &self.find_query, FIND_NEXT);
                     }
 
+                    if !self.find_query.is_empty()
+                        && let Some((idx, total)) = active_find_result
+                    {
+                        let match_label = if total == 0 {
+                            String::from("No matches")
+                        } else {
+                            format!("{} of {total}", idx.saturating_add(1))
+                        };
+                        ui.text(match_label).text_sm().muted();
+                    }
+
                     ui.spacer();
                     if ui
                         .button("Close find")
@@ -1142,6 +1323,12 @@ impl App for LadybirdBareUIApp {
                         self.find_open = false;
                         self.last_find_query.clear();
                         if let Some(id) = active_id {
+                            {
+                                let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                                if let Some(tab) = st.tabs.iter_mut().find(|t| t.view_id == id) {
+                                    tab.find_result = None;
+                                }
+                            }
                             self.bridge.find_in_page(id, "", FIND_END);
                         }
                     }
@@ -1251,6 +1438,123 @@ impl App for LadybirdBareUIApp {
                 });
             }
 
+            if let Some(ctx) = &pending_context_menu
+                && Some(ctx.view_id) == active_id
+            {
+                ui.separator();
+                ui.row().w_fill().px(10).py(6).gap(6).bg_muted().children(|ui| {
+                    let mut dismissed = false;
+                    if can_go_back && ui.button("Back").outline().clicked() {
+                        dismissed = true;
+                        self.bridge.navigate(ctx.view_id, NAV_BACK);
+                    }
+                    if can_go_forward && ui.button("Forward").outline().clicked() {
+                        dismissed = true;
+                        self.bridge.navigate(ctx.view_id, NAV_FORWARD);
+                    }
+                    if ui.button("Reload").outline().clicked() {
+                        dismissed = true;
+                        self.bridge.navigate(ctx.view_id, NAV_RELOAD);
+                    }
+                    if ctx.has_selection && ui.button("Copy").outline().clicked() {
+                        dismissed = true;
+                        self.bridge.context_menu_action(ctx.view_id, CTX_ACTION_COPY);
+                    }
+                    if ctx.is_editable {
+                        for (label, act) in [
+                            ("Cut", CTX_ACTION_CUT),
+                            ("Paste", CTX_ACTION_PASTE),
+                            ("Select All", CTX_ACTION_SELECT_ALL),
+                        ] {
+                            if ui.button(label).outline().clicked() {
+                                dismissed = true;
+                                self.bridge.context_menu_action(ctx.view_id, act);
+                            }
+                        }
+                    }
+                    if !ctx.link_url.is_empty() {
+                        if ui.button("Open Link").primary().clicked() {
+                            dismissed = true;
+                            self.bridge
+                                .context_menu_action(ctx.view_id, CTX_ACTION_OPEN_LINK_NEW_TAB);
+                        }
+                        if ui.button("Copy Link").outline().clicked() {
+                            dismissed = true;
+                            self.bridge.context_menu_action(ctx.view_id, CTX_ACTION_COPY_LINK);
+                        }
+                    }
+                    if !ctx.image_url.is_empty() {
+                        if ui.button("Open Image").outline().clicked() {
+                            dismissed = true;
+                            self.bridge
+                                .context_menu_action(ctx.view_id, CTX_ACTION_OPEN_IMAGE_NEW_TAB);
+                        }
+                        if ui.button("Save Image").outline().clicked() {
+                            dismissed = true;
+                            self.bridge.context_menu_action(ctx.view_id, CTX_ACTION_SAVE_IMAGE);
+                        }
+                    }
+                    if ctx.can_view_source && ui.button("View Source").outline().clicked() {
+                        dismissed = true;
+                        self.bridge.context_menu_action(ctx.view_id, CTX_ACTION_VIEW_SOURCE);
+                    }
+                    if ui.button("Screenshot").outline().clicked() {
+                        dismissed = true;
+                        self.bridge.context_menu_action(ctx.view_id, CTX_ACTION_SCREENSHOT);
+                    }
+                    ui.spacer();
+                    if ui.button("Close").ghost().clicked() {
+                        dismissed = true;
+                    }
+                    if dismissed {
+                        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        st.context_menu = None;
+                    }
+                });
+            }
+
+            if let Some(sel) = &pending_select
+                && Some(sel.view_id) == active_id
+            {
+                ui.separator();
+                ui.column().w_fill().px(10).py(6).gap(4).bg_muted().children(|ui| {
+                    ui.row().w_fill().gap(6).children(|ui| {
+                        ui.text("Select option").text_sm().font_bold();
+                        ui.spacer();
+                        if ui.button("Cancel").ghost().clicked() {
+                            {
+                                let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                                st.select_dropdown = None;
+                            }
+                            self.bridge.select_dropdown_answer(sel.view_id, false, 0);
+                        }
+                    });
+                    let scroll_h = (sel.options.len().min(6) as f32 * 32.0).max(40.0);
+                    ui.scroll().w_fill().h(scroll_h).gap(3).children(|ui| {
+                        for opt in &sel.options {
+                            if opt.is_separator {
+                                ui.separator();
+                            } else if opt.is_group_header {
+                                ui.text(&opt.label).text_sm().font_bold().muted();
+                            } else {
+                                let btn = if opt.selected {
+                                    ui.button(&opt.label).primary()
+                                } else {
+                                    ui.button(&opt.label).outline()
+                                };
+                                if btn.disabled(opt.disabled).clicked() {
+                                    {
+                                        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                                        st.select_dropdown = None;
+                                    }
+                                    self.bridge.select_dropdown_answer(sel.view_id, true, opt.id);
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+
             ui.separator();
 
             // 4. WebContent CPU viewport + collapsible Agent / MCP drawer.
@@ -1305,6 +1609,10 @@ impl App for LadybirdBareUIApp {
                             ui.focus(&viewport);
                         }
                         if in_bounds && ui.input().pressed {
+                            if pending_context_menu.is_some() {
+                                let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                                st.context_menu = None;
+                            }
                             self.last_pointer_down = true;
                             self.bridge.mouse_down(id, local_x, local_y, MOUSE_PRIMARY);
                         }
@@ -1544,6 +1852,8 @@ impl App for LadybirdBareUIApp {
             ui.separator();
             let left_status = if !hovered_url.is_empty() {
                 format!("Link: {hovered_url}")
+            } else if !active_tooltip.is_empty() {
+                active_tooltip.to_owned()
             } else if is_loading {
                 String::from("Loading...")
             } else {
@@ -1691,6 +2001,15 @@ mod tests {
         }
         fn download_action(&self, download_id: u64, action: u8) {
             self.record(format!("dl:{download_id}:{action}"));
+        }
+        fn select_dropdown_answer(&self, view_id: u64, accepted: bool, selected_item_id: u32) {
+            self.record(format!("select:{view_id}:{accepted}:{selected_item_id}"));
+        }
+        fn context_menu_action(&self, view_id: u64, action: u8) {
+            self.record(format!("ctx:{view_id}:{action}"));
+        }
+        fn toggle_mute(&self, view_id: u64) {
+            self.record(format!("mute:{view_id}"));
         }
         fn quit(&self) {
             self.record("quit");
@@ -1955,5 +2274,105 @@ mod tests {
         assert!(events.iter().any(|e| e == "dl:99:0"));
         assert!(events.iter().any(|e| e == "dl:99:2"));
         assert!(events.iter().any(|e| e == "dl:0:3"));
+    }
+
+    #[test]
+    fn select_dropdown_context_menu_find_count_and_audio_mute_work() {
+        use super::SelectOptionItem;
+
+        let handle = UiStateHandle::new();
+        let bridge = Arc::new(RecordingBridge::default());
+        handle.push_tab_created(21, String::from("Media Tab"), String::from("https://media.local"), true);
+        handle.push_tab_audio(21, true, false);
+        handle.push_tab_tooltip(21, String::from("Hover help tip"));
+        handle.push_select_dropdown(
+            21,
+            vec![
+                SelectOptionItem {
+                    id: 0,
+                    label: String::from("Choices"),
+                    selected: false,
+                    disabled: false,
+                    is_group_header: true,
+                    is_separator: false,
+                },
+                SelectOptionItem {
+                    id: 42,
+                    label: String::from("Option Alpha"),
+                    selected: false,
+                    disabled: false,
+                    is_group_header: false,
+                    is_separator: false,
+                },
+                SelectOptionItem {
+                    id: 43,
+                    label: String::from("Option Beta"),
+                    selected: true,
+                    disabled: false,
+                    is_group_header: false,
+                    is_separator: false,
+                },
+            ],
+        );
+        handle.push_context_menu(
+            21,
+            1,
+            true,
+            true,
+            String::from("https://media.local/next"),
+            String::new(),
+            true,
+        );
+
+        let mut target = Offscreen::new(1100.0, 680.0, 1.0).expect("offscreen surface");
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = LadybirdBareUIApp::new(
+            Arc::clone(&handle.state),
+            Arc::clone(&handle.waker),
+            Arc::clone(&bridge) as Arc<dyn HostBridge>,
+        );
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        assert!(
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some("Hover help tip")),
+            "expected tooltip text in status bar"
+        );
+
+        click_button(&mut ctx, &mut target, &mut app, "Mute tab");
+        click_button(&mut ctx, &mut target, &mut app, "Copy Link");
+        click_button(&mut ctx, &mut target, &mut app, "Option Alpha");
+
+        app.find_open = true;
+        app.find_query = String::from("needle");
+        handle.push_find_result(21, Some((1, 5)));
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+        assert!(
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some("2 of 5")),
+            "expected '2 of 5' match counter in find bar"
+        );
+
+        handle.push_find_result(21, Some((0, 0)));
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+        assert!(
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some("No matches")),
+            "expected 'No matches' in find bar"
+        );
+
+        let events = bridge.events();
+        assert!(events.iter().any(|e| e == "mute:21"));
+        assert!(events.iter().any(|e| e == "ctx:21:5"));
+        assert!(events.iter().any(|e| e == "select:21:true:42"));
     }
 }

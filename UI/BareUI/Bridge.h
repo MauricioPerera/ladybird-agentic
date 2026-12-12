@@ -20,6 +20,9 @@
 #include <LibMain/Main.h>
 #include <LibWebView/PageBackingStores.h>
 
+#include <memory>
+#include <mutex>
+
 extern "C" {
 #include <bareui_ladybird_ui.h>
 }
@@ -57,7 +60,7 @@ class BareUIHubConnection final
 
 public:
     BareUIHubConnection(NonnullOwnPtr<IPC::Transport>, BareUIAppHandle*);
-    virtual ~BareUIHubConnection() override = default;
+    virtual ~BareUIHubConnection() override;
 
     void did_initialize();
     void attach_hub_event_loop(Core::EventLoop*);
@@ -83,6 +86,9 @@ public:
     void ui_permission_answer(u64 view_id, u64 answer_id, u8 outcome);
     void ui_js_dialog_answer(u64 view_id, u8 kind, bool accepted, ByteString response_text);
     void ui_download_action(u64 download_id, u8 action);
+    void ui_select_dropdown_answer(u64 view_id, bool accepted, u32 selected_item_id);
+    void ui_context_menu_action(u64 view_id, u8 action);
+    void ui_toggle_mute(u64 view_id);
     void ui_request_quit();
 
 private:
@@ -98,6 +104,9 @@ private:
         bool can_go_forward { false };
         bool primary_button_down { false };
         bool crash_overlay_active { false };
+        bool playing_audio { false };
+        bool is_muted { false };
+        bool can_view_source { false };
         double scale { 1.0 };
         u64 next_input_id { 1 };
     };
@@ -119,6 +128,22 @@ private:
     u16 m_mcp_port { 0 };
     bool m_mcp_paused { false };
     u64 m_next_selected_text_request_id { 1 };
+
+    struct LiveHandle {
+        std::mutex mutex;
+        BareUIHubConnection* conn { nullptr };
+        Core::EventLoop* loop { nullptr };
+    };
+    struct PendingContextMenu {
+        u64 view_id { 0 };
+        Optional<String> selected_text;
+        Optional<URL::URL> link_url;
+        Optional<URL::URL> image_url;
+        Optional<String> image_mime_type;
+    };
+
+    std::shared_ptr<LiveHandle> m_live_handle;
+    Optional<PendingContextMenu> m_pending_context_menu;
 
     virtual void die() override;
 
@@ -200,7 +225,7 @@ private:
     virtual void web_ui_opened(u64, String, WebView::IsPrivate) override { }
     virtual void web_ui_message(u64, String, JsonValue) override { }
     virtual void web_ui_closed(u64) override { }
-    virtual void view_request_context_menu(u64, WebView::ContextMenuRequest) override { }
+    virtual void view_request_context_menu(u64 view_id, WebView::ContextMenuRequest request) override;
     virtual void view_session_history_changed(u64, WebView::SessionHistorySnapshot, URL::URL) override { }
     virtual void view_visited_page(u64, URL::URL, Optional<String>, WebView::HistoryVisitTransition) override { }
     virtual void view_visited_page_title_change(u64, URL::URL, String) override { }
@@ -249,8 +274,8 @@ private:
     virtual void view_browser_history_traversal_complete(u64) override { }
     virtual void view_cursor_change(u64 view_id, Gfx::Cursor cursor) override;
     virtual void view_input_method_state_change(u64) override { }
-    virtual void view_enter_tooltip_area(u64, ByteString) override { }
-    virtual void view_leave_tooltip_area(u64) override { }
+    virtual void view_enter_tooltip_area(u64 view_id, ByteString tooltip) override;
+    virtual void view_leave_tooltip_area(u64 view_id) override;
     virtual void view_content_blocking_change(u64, WebView::ContentBlockingSnapshot) override { }
     virtual void view_request_alert(u64, Utf16String) override;
     virtual void view_request_confirm(u64, Utf16String) override;
@@ -273,11 +298,11 @@ private:
     virtual void view_exit_fullscreen_window(u64) override { }
     virtual void view_request_color_picker(u64, Color) override { }
     virtual void view_cancel_permission_prompt(u64, WebView::PermissionPromptRequest) override { }
-    virtual void view_tab_indicator_change(u64, WebView::TabIndicator, bool) override { }
-    virtual void view_request_file_picker(u64, Web::HTML::FileFilter, Web::HTML::AllowMultipleFiles) override { }
-    virtual void view_request_select_dropdown(u64, Gfx::IntPoint, i32, Vector<Web::HTML::SelectItem>) override { }
+    virtual void view_tab_indicator_change(u64 view_id, WebView::TabIndicator indicator, bool visible) override;
+    virtual void view_request_file_picker(u64 view_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files) override;
+    virtual void view_request_select_dropdown(u64 view_id, Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items) override;
     virtual void view_picture_in_picture_control_activated(u64, Compositing::PictureInPictureControl) override { }
-    virtual void view_find_in_page(u64, size_t, Optional<size_t>) override { }
+    virtual void view_find_in_page(u64 view_id, size_t current_match_index, Optional<size_t> total_match_count) override;
     virtual void view_page_background_color_change(u64, Gfx::Color) override { }
     virtual void view_screen_wake_lock_state_changed(u64, Web::ScreenWakeLockState) override { }
     virtual void view_webrtc_speaker_activity(u64, u64, bool, bool, float) override { }

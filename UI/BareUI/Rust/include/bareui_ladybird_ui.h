@@ -104,6 +104,37 @@ enum BareUIMouseButton {
     BAREUI_MOUSE_MIDDLE = 2,
 };
 
+/* Context menu kinds aligned with WebView::ContextMenuKind. */
+enum BareUIContextMenuKind {
+    BAREUI_CTX_KIND_PAGE = 0,
+    BAREUI_CTX_KIND_LINK = 1,
+    BAREUI_CTX_KIND_IMAGE = 2,
+    BAREUI_CTX_KIND_MEDIA = 3,
+};
+
+/* Context menu actions passed to on_context_menu_action. */
+enum BareUIContextMenuAction {
+    BAREUI_CTX_ACTION_COPY = 0,
+    BAREUI_CTX_ACTION_CUT = 1,
+    BAREUI_CTX_ACTION_PASTE = 2,
+    BAREUI_CTX_ACTION_SELECT_ALL = 3,
+    BAREUI_CTX_ACTION_OPEN_LINK_NEW_TAB = 4,
+    BAREUI_CTX_ACTION_COPY_LINK = 5,
+    BAREUI_CTX_ACTION_OPEN_IMAGE_NEW_TAB = 6,
+    BAREUI_CTX_ACTION_SAVE_IMAGE = 7,
+    BAREUI_CTX_ACTION_VIEW_SOURCE = 8,
+    BAREUI_CTX_ACTION_SCREENSHOT = 9,
+};
+
+typedef struct BareUISelectOption {
+    uint32_t id;
+    const char* label;
+    bool selected;
+    bool disabled;
+    bool is_group_header;
+    bool is_separator;
+} BareUISelectOption;
+
 typedef struct BareUICallbacks {
     void* user_data;
     void (*on_create_tab)(void* user_data, const char* url);
@@ -128,6 +159,9 @@ typedef struct BareUICallbacks {
     void (*on_permission_answer)(void* user_data, uint64_t view_id, uint64_t answer_id, uint8_t outcome);
     void (*on_js_dialog_answer)(void* user_data, uint64_t view_id, uint8_t kind, bool accepted, const char* response_text);
     void (*on_download_action)(void* user_data, uint64_t download_id, uint8_t action);
+    void (*on_select_dropdown_answer)(void* user_data, uint64_t view_id, bool accepted, uint32_t selected_item_id);
+    void (*on_context_menu_action)(void* user_data, uint64_t view_id, uint8_t action);
+    void (*on_toggle_mute)(void* user_data, uint64_t view_id);
     void (*on_quit)(void* user_data);
 } BareUICallbacks;
 
@@ -152,6 +186,11 @@ void bareui_ladybird_push_js_dialog(BareUIAppHandle* handle, uint64_t view_id, u
 void bareui_ladybird_push_download_updated(BareUIAppHandle* handle, uint64_t download_id, const char* filename, uint8_t status, uint64_t downloaded_bytes, uint64_t total_bytes, const char* error_msg);
 void bareui_ladybird_push_download_removed(BareUIAppHandle* handle, uint64_t download_id);
 void bareui_ladybird_push_notice(BareUIAppHandle* handle, const char* message);
+void bareui_ladybird_push_find_result(BareUIAppHandle* handle, uint64_t view_id, bool has_total, uint32_t current_match_index, uint32_t total_match_count);
+void bareui_ladybird_push_select_dropdown(BareUIAppHandle* handle, uint64_t view_id, const BareUISelectOption* options, size_t count);
+void bareui_ladybird_push_context_menu(BareUIAppHandle* handle, uint64_t view_id, uint8_t kind, bool is_editable, bool has_selection, const char* link_url, const char* image_url, bool can_view_source);
+void bareui_ladybird_push_tab_audio(BareUIAppHandle* handle, uint64_t view_id, bool playing_audio, bool is_muted);
+void bareui_ladybird_push_tab_tooltip(BareUIAppHandle* handle, uint64_t view_id, const char* tooltip);
 
 #ifdef __cplusplus
 }

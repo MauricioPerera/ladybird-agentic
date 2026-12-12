@@ -6,7 +6,19 @@ use std::sync::Arc;
 
 use bareui::Options;
 
-use crate::app::{HostBridge, LadybirdBareUIApp, UiStateHandle};
+use crate::app::{HostBridge, LadybirdBareUIApp, SelectOptionItem, UiStateHandle};
+
+/// Select dropdown option descriptor mirrored by `BareUISelectOption` in `bareui_ladybird_ui.h`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct BareUISelectOption {
+    pub id: u32,
+    pub label: *const c_char,
+    pub selected: bool,
+    pub disabled: bool,
+    pub is_group_header: bool,
+    pub is_separator: bool,
+}
 
 /// Callback table mirrored verbatim by `BareUICallbacks` in `bareui_ladybird_ui.h`.
 #[repr(C)]
@@ -35,6 +47,9 @@ pub struct BareUICallbacks {
     pub on_permission_answer: Option<unsafe extern "C" fn(*mut c_void, u64, u64, u8)>,
     pub on_js_dialog_answer: Option<unsafe extern "C" fn(*mut c_void, u64, u8, bool, *const c_char)>,
     pub on_download_action: Option<unsafe extern "C" fn(*mut c_void, u64, u8)>,
+    pub on_select_dropdown_answer: Option<unsafe extern "C" fn(*mut c_void, u64, bool, u32)>,
+    pub on_context_menu_action: Option<unsafe extern "C" fn(*mut c_void, u64, u8)>,
+    pub on_toggle_mute: Option<unsafe extern "C" fn(*mut c_void, u64)>,
     pub on_quit: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
@@ -212,6 +227,27 @@ impl HostBridge for FfiBridge {
         if let Some(f) = self.cb.on_download_action {
             // SAFETY: Valid host callback and `user_data` per constructor contract.
             unsafe { f(self.cb.user_data, download_id, action) };
+        }
+    }
+
+    fn select_dropdown_answer(&self, view_id: u64, accepted: bool, selected_item_id: u32) {
+        if let Some(f) = self.cb.on_select_dropdown_answer {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, accepted, selected_item_id) };
+        }
+    }
+
+    fn context_menu_action(&self, view_id: u64, action: u8) {
+        if let Some(f) = self.cb.on_context_menu_action {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id, action) };
+        }
+    }
+
+    fn toggle_mute(&self, view_id: u64) {
+        if let Some(f) = self.cb.on_toggle_mute {
+            // SAFETY: Valid host callback and `user_data` per constructor contract.
+            unsafe { f(self.cb.user_data, view_id) };
         }
     }
 
@@ -670,4 +706,137 @@ pub unsafe extern "C" fn bareui_ladybird_push_notice(handle: *const BareUIAppHan
     // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
     let h = unsafe { &*handle };
     h.ui.push_notice(cstr_to_string(message));
+}
+
+/// Updates find-in-page match index and total match count for `view_id` and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_find_result(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    has_total: bool,
+    current_match_index: u32,
+    total_match_count: u32,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_find_result(view_id, has_total.then_some((current_match_index, total_match_count)));
+}
+
+/// Presents an inline `<select>` dropdown option list for `view_id` and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; when `count > 0`, `options` must
+/// point to `count` valid [`BareUISelectOption`] entries with null or valid NUL-terminated labels.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_select_dropdown(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    options: *const BareUISelectOption,
+    count: usize,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    let items = if count > 0 && !options.is_null() {
+        (0..count)
+            .map(|i| {
+                // SAFETY: Caller guarantees `options` points to `count` contiguous initialized `BareUISelectOption` entries.
+                let opt = unsafe { &*options.add(i) };
+                SelectOptionItem {
+                    id: opt.id,
+                    label: cstr_to_string(opt.label),
+                    selected: opt.selected,
+                    disabled: opt.disabled,
+                    is_group_header: opt.is_group_header,
+                    is_separator: opt.is_separator,
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    h.ui.push_select_dropdown(view_id, items);
+}
+
+/// Displays an inline right-click context menu bar for `view_id` and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; string pointers must be null or
+/// valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_context_menu(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    kind: u8,
+    is_editable: bool,
+    has_selection: bool,
+    link_url: *const c_char,
+    image_url: *const c_char,
+    can_view_source: bool,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_context_menu(
+        view_id,
+        kind,
+        is_editable,
+        has_selection,
+        cstr_to_string(link_url),
+        cstr_to_string(image_url),
+        can_view_source,
+    );
+}
+
+/// Updates tab audio playback and mute indicator state for `view_id` and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_audio(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    playing_audio: bool,
+    is_muted: bool,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_tab_audio(view_id, playing_audio, is_muted);
+}
+
+/// Updates hover tooltip text for `view_id` and wakes `BareUI`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live [`BareUIAppHandle`] pointer; `tooltip` must be null or a valid
+/// NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bareui_ladybird_push_tab_tooltip(
+    handle: *const BareUIAppHandle,
+    view_id: u64,
+    tooltip: *const c_char,
+) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Valid `BareUIAppHandle` pointer guaranteed by caller.
+    let h = unsafe { &*handle };
+    h.ui.push_tab_tooltip(view_id, cstr_to_string(tooltip));
 }
