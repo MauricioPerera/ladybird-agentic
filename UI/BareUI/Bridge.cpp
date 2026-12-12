@@ -36,6 +36,7 @@
 #endif
 
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -430,8 +431,8 @@ void BareUIHubConnection::ui_resize(u64 view_id, u32 width, u32 height, float sc
         double dpr = scale > 0.25f ? static_cast<double>(scale) : 1.0;
         if (auto it = self.m_views.find(view_id); it != self.m_views.end())
             it->value->scale = dpr;
-        int phys_w = max(1, static_cast<int>(static_cast<double>(width) * dpr));
-        int phys_h = max(1, static_cast<int>(static_cast<double>(height) * dpr));
+        int phys_w = max(1, static_cast<int>(std::lround(static_cast<double>(width) * dpr)));
+        int phys_h = max(1, static_cast<int>(std::lround(static_cast<double>(height) * dpr)));
         self.async_view_set_viewport(view_id, { phys_w, phys_h }, dpr);
     });
 }

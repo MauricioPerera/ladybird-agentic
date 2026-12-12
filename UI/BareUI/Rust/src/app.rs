@@ -2366,7 +2366,7 @@ impl App for LadybirdBareUIApp {
                 }
 
                 if self.side_drawer == SideDrawer::Mcp {
-                    ui.separator();
+                    ui.vertical_separator();
                     ui.column()
                         .w(300)
                         .h_fill()
@@ -2447,16 +2447,20 @@ impl App for LadybirdBareUIApp {
                                 if !active_container.is_empty() {
                                     ui.text(format_args!("Container: {active_container}")).text_sm().muted();
                                 }
-                                ui.row().w_fill().gap(4).children(|ui| {
-                                    for &(mode, label) in MCP_MODE_OPTIONS {
-                                        let btn = if active_mcp_mode == mode {
-                                            ui.button(label).primary()
-                                        } else {
-                                            ui.button(label).outline()
-                                        };
-                                        if btn.clicked() {
-                                            self.bridge.set_tab_mcp_mode(id, mode);
-                                        }
+                                ui.column().w_fill().gap(4).children(|ui| {
+                                    for chunk in MCP_MODE_OPTIONS.chunks(3) {
+                                        ui.row().w_fill().gap(4).children(|ui| {
+                                            for &(mode, label) in chunk {
+                                                let btn = if active_mcp_mode == mode {
+                                                    ui.button(label).primary()
+                                                } else {
+                                                    ui.button(label).outline()
+                                                };
+                                                if btn.clicked() {
+                                                    self.bridge.set_tab_mcp_mode(id, mode);
+                                                }
+                                            }
+                                        });
                                     }
                                 });
                             }
@@ -2485,7 +2489,7 @@ impl App for LadybirdBareUIApp {
                             });
                         });
                 } else if self.side_drawer == SideDrawer::Downloads {
-                    ui.separator();
+                    ui.vertical_separator();
                     ui.column()
                         .w(300)
                         .h_fill()
@@ -2573,7 +2577,7 @@ impl App for LadybirdBareUIApp {
                             });
                         });
                 } else if self.side_drawer == SideDrawer::Containers {
-                    ui.separator();
+                    ui.vertical_separator();
                     ui.column()
                         .w(300)
                         .h_fill()
@@ -2707,6 +2711,7 @@ impl App for LadybirdBareUIApp {
         if tag != VIEWPORT_TAG {
             return;
         }
+        frame.rect(rect, self.cached_bg_color);
         if let Some(cpu_frame) = &self.cached_frame {
             frame.pixels_strided(
                 (rect.x, rect.y),
@@ -2716,8 +2721,6 @@ impl App for LadybirdBareUIApp {
                 PixelFormat::Bgrx,
                 rect,
             );
-        } else {
-            frame.rect(rect, self.cached_bg_color);
         }
     }
 }
@@ -3514,5 +3517,47 @@ mod tests {
         assert!(events.iter().any(|e| e == "select_tab:72"));
         assert!(events.iter().any(|e| e == "select_tab:71"));
         assert!(events.iter().any(|e| e == "create_tab:about:settings"));
+    }
+
+    #[test]
+    fn side_drawer_preserves_viewport_width_and_shows_all_mcp_policies() {
+        let handle = UiStateHandle::new();
+        let bridge = Arc::new(RecordingBridge::default());
+        handle.push_tab_created(81, String::from("Welcome"), String::from("about:welcome"), true);
+        handle.push_mcp_status(true, 9254, false);
+
+        let mut target = Offscreen::new(1100.0, 680.0, 1.0).expect("offscreen surface");
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = LadybirdBareUIApp::new(
+            Arc::clone(&handle.state),
+            Arc::clone(&handle.waker),
+            Arc::clone(&bridge) as Arc<dyn HostBridge>,
+        );
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        click_button(&mut ctx, &mut target, &mut app, "MCP:9254");
+        ctx.input.time = Some(Instant::now());
+        let _ = ctx.frame(&mut target, &mut app);
+
+        let vp = app.viewport_rect();
+        assert!(
+            vp.w >= 780.0,
+            "expected full viewport width next to 300px drawer, got {vp:?}"
+        );
+
+        let tree = ctx.accessibility();
+        for label in ["Blocked", "ReadOnly", "SameOrigin", "Full", "WebMCP"] {
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Button && n.label() == Some(label))
+                .and_then(|(_, n)| n.bounds())
+                .unwrap_or_else(|| panic!("missing or unpositioned policy button `{label}`"));
+            assert!(
+                bounds.x1 <= 1100.0,
+                "expected policy button `{label}` to fit inside 1100px window, got {bounds:?}"
+            );
+        }
     }
 }
