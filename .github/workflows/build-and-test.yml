@@ -22,6 +22,10 @@ on:
         required: false
         type: boolean
         default: false
+      parallel_jobs:
+        required: false
+        type: number
+        default: 0
       container:
         required: false
         type: string
@@ -35,7 +39,17 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runner_labels) }}
     container: ${{ fromJSON(inputs.container) }}
 
+    timeout-minutes: 355
     steps:
+      - name: Limit resource usage on shared runners
+        if: inputs.parallel_jobs > 0
+        shell: bash
+        env:
+          BUILD_JOBS: ${{ inputs.parallel_jobs }}
+        run: |
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=$BUILD_JOBS" >> "$GITHUB_ENV"
+          echo "CTEST_PARALLEL_LEVEL=$BUILD_JOBS" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=2G" >> "$GITHUB_ENV"
       # Pull requests can trail behind `master` and can cause breakage if merging before running the CI checks on an updated branch.
       # Luckily, GitHub creates and maintains a merge branch that is updated whenever the target or source branch is modified. By
       # checking this branch out, we gain a stabler `master` at the cost of reproducibility.
@@ -47,6 +61,21 @@ jobs:
         with:
           ref: refs/pull/${{ github.event.pull_request.number }}/merge
 
+      # GitHub scopes pull-request caches to refs/pull/<number>/merge. These
+      # compiler entries cannot be restored by the default branch or other PRs.
+      # Keep the upstream/default-branch cache policy unchanged.
+      - name: Restore fork PR compiler cache
+        id: fork-compiler-cache
+        if: github.repository != 'LadybirdBrowser/ladybird' && github.event_name == 'pull_request' && inputs.os_name == 'Linux'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache
+            ${{ github.workspace }}/.sccache
+          key: fork-pr-${{ github.event.pull_request.number }}-${{ inputs.os_name }}-${{ inputs.arch }}-${{ inputs.toolchain }}-${{ inputs.build_preset }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fork-pr-${{ github.event.pull_request.number }}-${{ inputs.os_name }}-${{ inputs.arch }}-${{ inputs.toolchain }}-${{ inputs.build_preset }}-
+
       - name: Build
         uses: ./.github/actions/build
         with:
@@ -56,6 +85,17 @@ jobs:
           build_preset: ${{ inputs.build_preset }}
           clang_plugins: ${{ inputs.clang_plugins }}
           vcpkg_cache_sas: ${{ secrets.VCPKG_CACHE_SAS }}
+
+      # Save compiled objects even when a later source fails to compile. Test
+      # results are never cached; every validation below still runs normally.
+      - name: Save fork PR compiler cache
+        if: always() && !cancelled() && github.repository != 'LadybirdBrowser/ladybird' && github.event_name == 'pull_request' && inputs.os_name == 'Linux'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache
+            ${{ github.workspace }}/.sccache
+          key: ${{ steps.fork-compiler-cache.outputs.cache-primary-key }}
 
       # The macOS AX tests run against this bundle on another machine (see macos-accessibility-tests.yml). So the
       # bundle has to be self-contained. To make it self-contained, this script copies the libraries in, Qt included,

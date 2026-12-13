@@ -1,0 +1,71 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export DISPLAY=:89
+export XAUTHORITY=/run/ladybird-private-ui/Xauthority
+export QT_QPA_PLATFORM=xcb
+export XDG_RUNTIME_DIR=/run/ladybird-private-mcp
+export XDG_DOWNLOAD_DIR=/var/lib/ladybird-ui/Downloads
+app=${LADYBIRD_EXECUTABLE:?Set LADYBIRD_EXECUTABLE to the packaged Ladybird executable}
+profile=/var/lib/ladybird-ui/profile
+install -d -m 0700 -- "$XDG_DOWNLOAD_DIR" "$HOME/Uploads"
+test -x "$app"
+# Provision only absent packaged skills before the native store/cache opens.
+# Updates replace known packaged revisions transactionally while stopped;
+# an existing user-edited skill is never overwritten at startup.
+/usr/bin/python3 -I -B /usr/local/libexec/ladybird-private-ui/reference_update.py seed-skills \
+  --profile "$profile" --source /usr/local/libexec/ladybird-private-ui/native-skills
+# The display unit reports native X-server readiness before this unit starts.
+xdpyinfo -display "$DISPLAY" >/dev/null
+settings=$(/usr/bin/python3 -I -B - "$profile/config/Containers.json" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+try:
+    with Path(sys.argv[1]).open(encoding="utf-8") as registry:
+        containers = json.load(registry)["containers"]
+except FileNotFoundError:
+    containers = [{"id": name} for name in ("personal", "work", "banking", "shopping", "agent")]
+except (OSError, KeyError, TypeError, ValueError):
+    containers = [{"id": "personal"}]
+
+ids = list(dict.fromkeys(
+    entry["id"] for entry in containers if isinstance(entry, dict)
+    and isinstance(entry.get("id"), str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", entry["id"])
+    and entry["id"] != "ephemeral" and not entry["id"].startswith("agent-ephemeral-")
+)) if isinstance(containers, list) else []
+ids = sorted(ids or ["personal"], key=lambda name: name != "personal")
+print(",".join(ids))
+print(",".join(f"{name}=full" for name in ids))
+PY
+)
+mapfile -t mcp_settings <<< "$settings"
+human_approval_args=()
+if [[ -r ${CREDENTIALS_DIRECTORY:?}/human-approval-token ]]; then
+  human_approval_args=(--mcp-human-approval-token-file "$CREDENTIALS_DIRECTORY/human-approval-token")
+fi
+# Only the wrapper may announce readiness after publishing the native token.
+# The private bus otherwise sends READY=1 before the browser listener exists.
+/usr/bin/env -u NOTIFY_SOCKET /usr/bin/dbus-run-session -- "$app" --profile-path "$profile" --mcp=7334 \
+  --mcp-container-policies "${mcp_settings[1]}" \
+  --mcp-permissions-file "${LADYBIRD_PERMISSIONS_FILE:?Set the operator-owned permissions file}" \
+  --mcp-service-token-file "${CREDENTIALS_DIRECTORY:?}/ladybird-native-service" \
+  "${human_approval_args[@]}" \
+  --mcp-allow-eval-js \
+  --mcp-allow-skill-write --mcp-allow-extension-install \
+  --mcp-upload-dir "$HOME/Uploads" 2>&1 |
+while IFS= read -r line; do
+  if [[ $line =~ ^MCP\ server\ listening\ on\ http://127\.0\.0\.1:7334/mcp\ \(token:\ ([0-9a-f]{64})\)$ ]]; then
+    tmp=$(mktemp "$XDG_RUNTIME_DIR/token.XXXXXX")
+    printf '%s\n' "${BASH_REMATCH[1]}" >"$tmp"
+    mv -f -- "$tmp" "$XDG_RUNTIME_DIR/token"
+    if [[ -n ${NOTIFY_SOCKET:-} ]]; then
+      /usr/bin/systemd-notify --ready
+    fi
+    printf '%s\n' 'MCP de la interfaz gráfica disponible en loopback.'
+  elif [[ $line != *'(token:'* ]]; then
+    printf '%s\n' "$line"
+  fi
+done

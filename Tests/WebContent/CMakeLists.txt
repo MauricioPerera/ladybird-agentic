@@ -1,6 +1,7 @@
 ladybird_test_suite(WebContent)
 
 set(TEST_SOURCES
+    TestClientScriptHistory.cpp
     TestWorkerPageHost.cpp
 )
 

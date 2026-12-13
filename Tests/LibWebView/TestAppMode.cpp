@@ -928,8 +928,7 @@ TEST_CASE(app_mode_service_tabs_and_notifications)
             EXPECT(script.contains("ping"sv));
             JsonObject obj;
             obj.set("pong"sv, 7);
-            on_complete(JsonValue { move(obj) }, {});
-        },
+            on_complete(JsonValue { move(obj) }, {}); },
     }));
 
     auto port = server->local_port();
@@ -1091,8 +1090,7 @@ TEST_CASE(app_mode_automation_engine_flows_network_and_triggers)
             .on_flows_get = [&](StringView id) { return flow_store.get_flow(id); },
             .on_flows_save = [&](WebView::FlowDefinition flow) {
                 flow.source = "user"_string;
-                return flow_store.save_flow(move(flow));
-            },
+                return flow_store.save_flow(move(flow)); },
             .on_flows_delete = [&](StringView id) { return flow_store.delete_flow(id); },
             .on_flows_get_run = [&](StringView id) { return flow_store.get_run(id); },
             .on_flows_list_runs = [&](Optional<StringView> id, size_t limit) { return flow_store.list_runs(id, limit); },
@@ -1114,8 +1112,7 @@ TEST_CASE(app_mode_automation_engine_flows_network_and_triggers)
                 rec.error = "legacy-secret"_string;
                 rec.outputs.set("legacy-secret"sv, "legacy-secret"sv);
                 flow_store.upsert_run(rec, false);
-                on_done(rec, {});
-            },
+                on_done(rec, {}); },
         };
     };
 
@@ -1277,11 +1274,8 @@ TEST_CASE(app_mode_dynamic_services_and_persistence)
             .on_service_eval = [](StringView service_id, String, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) {
                 JsonObject obj;
                 obj.set("service"sv, service_id);
-                on_complete(JsonValue { move(obj) }, {});
-            },
-            .on_service_run_flow = [](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, Vector<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
-                on_done({}, {});
-            },
+                on_complete(JsonValue { move(obj) }, {}); },
+            .on_service_run_flow = [](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, Vector<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) { on_done({}, {}); },
         };
     };
 
@@ -1419,8 +1413,7 @@ TEST_CASE(app_mode_inbound_webhooks)
                 native_invocations++;
                 last_webhook_body = vars.get("webhook_body"sv).value_or(String {});
                 last_webhook_origin = move(tainted_variables_origin);
-                on_done(WebView::FlowRunRecord { .run_id = "run-hook-1"_string, .flow_id = "f1"_string, .flow_name = "F1"_string, .status = "passed"_string, .tab_id = {}, .started_at_ms = 1, .finished_at_ms = 2, .duration_ms = 1, .current_step_index = 0, .total_steps = 0, .error = {}, .outputs = {}, .steps = {} }, {});
-            },
+                on_done(WebView::FlowRunRecord { .run_id = "run-hook-1"_string, .flow_id = "f1"_string, .flow_name = "F1"_string, .status = "passed"_string, .tab_id = {}, .started_at_ms = 1, .finished_at_ms = 2, .duration_ms = 1, .current_step_index = 0, .total_steps = 0, .error = {}, .outputs = {}, .steps = {} }, {}); },
         };
     };
 
@@ -1552,12 +1545,10 @@ TEST_CASE(app_mode_sse_events_cron_and_service_consent)
             },
             .on_service_register_consent = [&](WebView::AppServiceConfig const&, Function<void(bool approved)> on_decision) {
                 consent_calls++;
-                on_decision(approve_consent);
-            },
+                on_decision(approve_consent); },
             .on_service_run_flow = [&](StringView, Optional<String>, Optional<WebView::FlowDefinition>, HashMap<String, String>, HashTable<String>, Vector<String>, Optional<String>, bool, bool, bool, bool, Function<void(Optional<WebView::FlowRunRecord>, Optional<String>)> on_done) {
                 cron_invocations++;
-                on_done(WebView::FlowRunRecord { .run_id = "run-cron-1"_string, .flow_id = "f-cron"_string, .flow_name = "Cron"_string, .status = "passed"_string, .tab_id = {}, .started_at_ms = 1, .finished_at_ms = 2, .duration_ms = 1, .current_step_index = 0, .total_steps = 0, .error = {}, .outputs = {}, .steps = {} }, {});
-            },
+                on_done(WebView::FlowRunRecord { .run_id = "run-cron-1"_string, .flow_id = "f-cron"_string, .flow_name = "Cron"_string, .status = "passed"_string, .tab_id = {}, .started_at_ms = 1, .finished_at_ms = 2, .duration_ms = 1, .current_step_index = 0, .total_steps = 0, .error = {}, .outputs = {}, .steps = {} }, {}); },
         };
     };
 
@@ -1766,13 +1757,14 @@ TEST_CASE(app_mode_offline_airgap_and_cross_origin_isolation)
         server->evaluate_cron_at(2026, 11, 28, 10, 15, 6, 1795860900000LL);
         EXPECT_EQ(offline_flow_invocations, 0u);
         EXPECT(server->save_trigger({
-            .id = "offline-trigger"_string,
-            .name = "Offline trigger"_string,
-            .type = "cron"_string,
-            .service_id = "mail"_string,
-            .flow_id = "offline-flow"_string,
-            .cron_expr = "15 10 * * *"_string,
-        }).is_error());
+                                        .id = "offline-trigger"_string,
+                                        .name = "Offline trigger"_string,
+                                        .type = "cron"_string,
+                                        .service_id = "mail"_string,
+                                        .flow_id = "offline-flow"_string,
+                                        .cron_expr = "15 10 * * *"_string,
+                                    })
+                .is_error());
         EXPECT(server->set_trigger_enabled("persisted-cron"sv, true).is_error());
 
         auto page = send_app_http(port, "GET"sv, "/"sv);
@@ -1937,8 +1929,7 @@ TEST_CASE(app_mode_service_read_markdown_and_webmcp_ipc)
             out.set("maxChars"sv, static_cast<u64>(max_chars));
             if (root_selector.has_value())
                 out.set("rootSelector"sv, *root_selector);
-            on_complete(JsonValue { move(out) }, {});
-        },
+            on_complete(JsonValue { move(out) }, {}); },
         .on_service_list_tools = [](StringView service_id, bool include_declarative, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) {
             JsonObject out;
             JsonArray tools;
@@ -1948,16 +1939,14 @@ TEST_CASE(app_mode_service_read_markdown_and_webmcp_ipc)
             out.set("tools"sv, move(tools));
             out.set("includeDeclarative"sv, include_declarative);
             out.set("fromService"sv, service_id);
-            on_complete(JsonValue { move(out) }, {});
-        },
+            on_complete(JsonValue { move(out) }, {}); },
         .on_service_call_tool = [](StringView service_id, String tool_name, JsonObject arguments, Function<void(Optional<JsonValue>, Optional<String>)> on_complete) {
             JsonObject out;
             out.set("ok"sv, true);
             out.set("called"sv, tool_name);
             out.set("argId"sv, arguments.get_i64("id"sv).value_or(0));
             out.set("fromService"sv, service_id);
-            on_complete(JsonValue { move(out) }, {});
-        },
+            on_complete(JsonValue { move(out) }, {}); },
     }));
 
     auto port = server->local_port();

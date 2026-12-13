@@ -7,12 +7,12 @@ import stat
 import tempfile
 import unittest
 import zipfile
+
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-
-SCRIPT = runpy.run_path(Path(__file__).with_name("ladybird-app.py"))
+SCRIPT = runpy.run_path(str(Path(__file__).with_name("ladybird-app.py")))
 cmd_package = SCRIPT["cmd_package"]
 is_link_like = SCRIPT["_is_link_like"]
 

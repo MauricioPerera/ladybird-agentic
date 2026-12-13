@@ -3,12 +3,13 @@
 import runpy
 import tempfile
 import unittest
+
+from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-
-SCRIPT = runpy.run_path(Path(__file__).with_name("publish-linux-release.py"))
+SCRIPT = runpy.run_path(str(Path(__file__).with_name("publish-linux-release.py")))
 publish = SCRIPT["publish"]
 github_json = SCRIPT["github_json"]
 CHECKSUMS = SCRIPT["CHECKSUMS"]
@@ -78,7 +79,7 @@ class PublishLinuxReleaseTests(unittest.TestCase):
 
     def test_missing_commit_ref_http_422_returns_none(self):
         def raise_422(request, timeout=30):
-            raise HTTPError(request.full_url, 422, "Unprocessable Entity", hdrs=None, fp=None)
+            raise HTTPError(request.full_url, 422, "Unprocessable Entity", hdrs=Message(), fp=None)
 
         with patch.dict(github_json.__globals__, urlopen=raise_422), patch.dict("os.environ", {"GH_TOKEN": "token"}):
             self.assertIsNone(github_json("repos/example/ladybird/commits/missing-tag"))

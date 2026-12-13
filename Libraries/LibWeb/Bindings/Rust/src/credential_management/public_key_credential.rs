@@ -36,7 +36,9 @@ impl PublicKeyCredential {
     }
 
     // https://w3c.github.io/webauthn/#dom-publickeycredential-isuserverifyingplatformauthenticatoravailable
-    pub(crate) fn is_user_verifying_platform_authenticator_available(cx: &mut CallContext) -> WebIdlResult<WebIdlPromise> {
+    pub(crate) fn is_user_verifying_platform_authenticator_available(
+        cx: &mut CallContext,
+    ) -> WebIdlResult<WebIdlPromise> {
         Ok(create_resolved_promise(cx.vm(), cx.realm(), Value::FALSE))
     }
 

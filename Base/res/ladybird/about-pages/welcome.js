@@ -217,8 +217,7 @@ function updateUploadDirectory() {
     uploadDirInput.disabled = overridden;
     uploadDirSave.disabled = overridden;
     uploadDirReset.disabled = overridden;
-    if (overridden)
-        showInlineStatus(uploadDirStatus, "Managed by --mcp-upload-dir for this session.");
+    if (overridden) showInlineStatus(uploadDirStatus, "Managed by --mcp-upload-dir for this session.");
 }
 
 function updateUserAgentPreset() {

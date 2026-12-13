@@ -2,8 +2,9 @@
 """Configure a checkout of the pinned Unkernel desktop for local App Mode."""
 
 import argparse
-from pathlib import Path
 import shutil
+
+from pathlib import Path
 
 
 def replace_once(file, old, new):
@@ -18,19 +19,27 @@ def replace_once(file, old, new):
 def prepare(source):
     src = source / "web" / "src"
     config = src / "config.ts"
-    settings = '\tfor (const k of SETTING_NAMES) if (url.has(k)) params.set(k, url.get(k)!);'
+    settings = "\tfor (const k of SETTING_NAMES) if (url.has(k)) params.set(k, url.get(k)!);"
     replace_once(
         config,
         settings,
         settings
         + '\n\tfor (const [key, value] of Object.entries({ net: "0", data: "0", gl: "0", vk: "0", cpus: "1", mem: "256", worker: "1" }))'
-        + '\n\t\tparams.set(key, value);',
+        + "\n\t\tparams.set(key, value);",
     )
     replace_once(config, 'routes: url.get("routes") === "0" ? null : { ...DEFAULT_ROUTES },', "routes: null,")
     wallpaper = src / "desktop.ts"
-    replace_once(wallpaper, 'wallpaper: { kind: "random" }, dim: DIM_DEFAULT', 'wallpaper: { kind: "default" }, dim: DIM_DEFAULT')
-    replace_once(wallpaper, 'let wallpaper: Wallpaper = { kind: "random" };', 'let wallpaper: Wallpaper = { kind: "default" };')
-    replace_once(src / "kw.ts", "\tconfig: Config;\n\tterm?: TermApi;", "\tconfig: Config;\n\tvm?: KernelHandle;\n\tterm?: TermApi;")
+    replace_once(
+        wallpaper, 'wallpaper: { kind: "random" }, dim: DIM_DEFAULT', 'wallpaper: { kind: "default" }, dim: DIM_DEFAULT'
+    )
+    replace_once(
+        wallpaper, 'let wallpaper: Wallpaper = { kind: "random" };', 'let wallpaper: Wallpaper = { kind: "default" };'
+    )
+    replace_once(
+        src / "kw.ts",
+        "\tconfig: Config;\n\tterm?: TermApi;",
+        "\tconfig: Config;\n\tvm?: KernelHandle;\n\tterm?: TermApi;",
+    )
 
     apps = src / "apps" / "system"
     system_apps = apps / "index.ts"

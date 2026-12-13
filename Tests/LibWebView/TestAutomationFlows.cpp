@@ -646,22 +646,26 @@ TEST_CASE(flow_definition_wave1_actions_and_validation)
         "id": "bad-login",
         "name": "Bad Login",
         "steps": [{ "action": "login_with_credential" }]
-    })JSON"sv))).is_error());
+    })JSON"sv)))
+            .is_error());
     EXPECT(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
         "id": "bad-pagetool",
         "name": "Bad PageTool",
         "steps": [{ "action": "call_page_tool" }]
-    })JSON"sv))).is_error());
+    })JSON"sv)))
+            .is_error());
     EXPECT(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
         "id": "bad-capture",
         "name": "Bad Capture",
         "steps": [{ "action": "capture_tab_artifact", "kind": "invalid_kind" }]
-    })JSON"sv))).is_error());
+    })JSON"sv)))
+            .is_error());
     EXPECT(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
         "id": "bad-capture-webmcp",
         "name": "Bad Capture WebMCP",
         "steps": [{ "action": "capture_tab_artifact", "kind": "webmcp_tool" }]
-    })JSON"sv))).is_error());
+    })JSON"sv)))
+            .is_error());
     auto chained_preview = MUST(WebView::parse_flow_definition(MUST(JsonValue::from_string(R"JSON({
         "id": "chained-preview",
         "name": "Chained Preview",

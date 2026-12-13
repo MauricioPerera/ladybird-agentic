@@ -10,6 +10,7 @@
 #include <AK/Vector.h>
 #include <LibWebCommon/Permissions/Permissions.h>
 #include <LibWebView/ViewImplementation.h>
+#include <QAbstractButton>
 #include <UI/Qt/Popover.h>
 
 class QKeyEvent;
@@ -27,8 +28,11 @@ public:
     PermissionPromptPopover(QWidget* parent, WebView::PermissionPromptRequest const&);
 
     WebView::PermissionPromptRequest const& request() const { return m_request; }
+    QVector<QPointer<QAbstractButton>> const& answer_buttons() const { return m_answer_buttons; }
 
     void update_chrome_style(QPalette const&);
+    // Displays the already-validated native review scope; grants no authority.
+    void set_review_identity(QString const& profile, QString const& origin);
 
     // Hides the prompt while its tab isn't shown in the active window, without answering it.
     void suspend();
@@ -56,8 +60,10 @@ private:
 
     WebView::PermissionPromptRequest m_request;
     QLabel* m_icon_tile { nullptr };
+    QLabel* m_review_identity { nullptr };
     bool m_finished { false };
     bool m_suspended { false };
+    QVector<QPointer<QAbstractButton>> m_answer_buttons;
 };
 
 // Shows one permission prompt at a time, in the order the requests arrived.

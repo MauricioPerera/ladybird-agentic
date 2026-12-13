@@ -1,0 +1,233 @@
+#!/bin/bash
+set -euo pipefail
+
+source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+prefix=
+origin=
+operator=
+topic=whatsapp
+self_pdfs=0
+web_group=www-data
+update_instance=0
+update_code=0
+native_package=
+release=
+previous_release=
+backup=
+release_archive=
+release_sha256=
+previous_source=
+
+usage() {
+    printf '%s\n' 'Usage: install-reference [--stage EMPTY_DIRECTORY] --origin https://HOST --owner OPERATOR [--native-package EXTRACTED_BROWSER] [--topic TOPIC] [--auto-self-pdfs] [--web-group GROUP]' '       install-reference --update-instance [--stage EXISTING_ROOT] [--origin https://HOST --owner OPERATOR]' '       install-reference --update [--release STAGED_RELEASE | --native-package EXTRACTED_BROWSER | --release-archive ARCHIVE --release-sha256 SHA256] [--previous-release PREVIOUS_STAGE | --previous-source OLD_CHECKOUT] [--backup NEW_DIRECTORY]' >&2
+    exit 2
+}
+
+while (( $# )); do
+    case "$1" in
+        --stage) [[ $# -ge 2 && -d $2 ]] || usage; prefix=$(cd -- "$2" && pwd); shift 2 ;;
+        --origin) [[ $# -ge 2 && -n $2 ]] || usage; origin=$2; shift 2 ;;
+        --owner) [[ $# -ge 2 && -n $2 ]] || usage; operator=$2; shift 2 ;;
+        --topic) [[ $# -ge 2 && -n $2 ]] || usage; topic=$2; shift 2 ;;
+        --auto-self-pdfs) self_pdfs=1; shift ;;
+        --web-group) [[ $# -ge 2 && -n $2 ]] || usage; web_group=$2; shift 2 ;;
+        --update-instance) update_instance=1; shift ;;
+        --update) update_code=1; shift ;;
+        --native-package) [[ $# -ge 2 && -d $2 ]] || usage; native_package=$(cd -- "$2" && pwd); shift 2 ;;
+        --release) [[ $# -ge 2 && -d $2 ]] || usage; release=$(cd -- "$2" && pwd); shift 2 ;;
+        --previous-release) [[ $# -ge 2 && -d $2 ]] || usage; previous_release=$(cd -- "$2" && pwd); shift 2 ;;
+        --backup) [[ $# -ge 2 && -n $2 ]] || usage; backup=$2; shift 2 ;;
+        --release-archive) [[ $# -ge 2 && -f $2 ]] || usage; release_archive=$2; shift 2 ;;
+        --release-sha256) [[ $# -ge 2 && $2 =~ ^[a-f0-9]{64}$ ]] || usage; release_sha256=$2; shift 2 ;;
+        --previous-source) [[ $# -ge 2 && -f $2/Tools/PrivateMcpDot/install-reference ]] || usage; previous_source=$(cd -- "$2" && pwd); shift 2 ;;
+        *) usage ;;
+    esac
+done
+
+if (( update_code )); then
+    [[ $EUID == 0 && $update_instance == 0 && -z $prefix && -z $origin && -z $operator && $topic == whatsapp && $self_pdfs == 0 && $web_group == www-data ]] || usage
+    [[ -z $release || -z $native_package ]] || usage
+    update_work=$(mktemp -d)
+    trap 'rm -rf -- "$update_work"' EXIT
+    if [[ -n $release_archive ]]; then
+        [[ -n $release_sha256 && -z $release && -z $native_package ]] || usage
+        release="$update_work/release"
+        python3 -I -B "$source_dir/reference_update.py" unpack --archive "$release_archive" --sha256 "$release_sha256" --destination "$release"
+    else
+        [[ -z $release_sha256 ]] || usage
+    fi
+    if [[ -z $release ]]; then
+        release="$update_work/release"
+        mkdir "$release"
+        arguments=(--stage "$release")
+        [[ -z $native_package ]] || arguments+=(--native-package "$native_package")
+        bash "$source_dir/install-reference" "${arguments[@]}"
+    fi
+    if [[ -n $previous_source ]]; then
+        [[ -z $previous_release ]] || usage
+        previous_release="$update_work/previous"
+        mkdir "$previous_release"
+        bash "$previous_source/Tools/PrivateMcpDot/install-reference" --stage "$previous_release"
+        python3 -I -B "$source_dir/reference_update.py" manifest --root "$previous_release" --revision legacy
+    fi
+    [[ -n $backup ]] || backup="/var/backups/ladybird-reference-$(date +%Y%m%d%H%M%S)-$$"
+    arguments=(apply --release "$release" --backup "$backup")
+    [[ -z $previous_release ]] || arguments+=(--previous-release "$previous_release")
+    python3 -I -B "$source_dir/reference_update.py" "${arguments[@]}"
+    exit
+fi
+[[ -z $release && -z $previous_release && -z $backup && -z $release_archive && -z $release_sha256 && -z $previous_source ]] || usage
+
+slug='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
+dns_label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+[[ $web_group =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || usage
+if (( update_instance )); then
+    [[ -z $native_package ]] || usage
+    [[ $topic == whatsapp && $self_pdfs == 0 && $web_group == www-data ]] || usage
+    [[ -z $prefix || $prefix != / ]] || usage
+    arguments=(update --root "${prefix:-/}")
+    [[ -z $origin ]] || arguments+=(--origin "$origin")
+    [[ -z $operator ]] || arguments+=(--owner "$operator")
+    exec python3 -I -B "$source_dir/instance_config.py" "${arguments[@]}"
+fi
+
+revision=$(git -C "$source_dir" rev-parse HEAD 2>/dev/null || printf 'unversioned')
+if [[ -n $origin || -n $operator ]]; then
+    [[ $origin =~ ^https://$dns_label(\.$dns_label)+$ && ${#origin} -le 261 && $operator =~ $slug && $topic =~ $slug ]] || usage
+elif [[ $topic != whatsapp || $self_pdfs == 1 ]]; then
+    usage
+fi
+[[ -n $prefix || ( -n $origin && -n $operator ) ]] || usage
+
+if [[ -n $prefix ]]; then
+    if [[ -n $(find "$prefix" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
+        printf '%s\n' "The staging directory must be empty." >&2
+        exit 2
+    fi
+elif (( EUID != 0 )); then
+    printf '%s\n' "Run with sudo to install the reference files." >&2
+    exit 1
+else
+    /usr/bin/node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 24 || (major === 24 && minor < 2)) process.exit(1)' ||
+        { printf '%s\n' "Install Node.js 24.2 or later at /usr/bin/node." >&2; exit 1; }
+    command -v npm >/dev/null
+    python3 -c 'import sys, venv; sys.exit(0 if sys.version_info >= (3, 11) else 1)' ||
+        { printf '%s\n' "Install Python 3.11 or later with its venv package." >&2; exit 1; }
+    /usr/bin/python3 -c 'from websockify.websocketproxy import WebSocketProxy; assert callable(WebSocketProxy.started)' ||
+        { printf '%s\n' "Install the host python3-websockify package for the existing viewer transport." >&2; exit 1; }
+    [[ -r /usr/share/novnc/core/rfb.js ]] ||
+        { printf '%s\n' "Install noVNC at /usr/share/novnc before installing the viewer." >&2; exit 1; }
+fi
+
+dest="$prefix/usr/local/libexec/ladybird-private-ui"
+units="$prefix/etc/systemd/system"
+nginx="$prefix/etc/nginx/snippets"
+configuration="$prefix/etc/ladybird-private-ui"
+tmpfiles="$prefix/etc/tmpfiles.d"
+if [[ -z $prefix ]]; then
+    for existing in "$dest" "$units"/{ladybird-private-*,ladybird-*-pdf*,ladybird-dot-forwarder*,ladybird-whatsapp-tools*,ladybird-event-delivery*,codex-webhook*}; do
+        if [[ -e $existing || -L $existing ]]; then
+            printf 'An installation already exists at %s. Use the update instructions in README.md.\n' "$existing" >&2
+            exit 1
+        fi
+    done
+    for snippet in "$source_dir/nginx/"*; do
+        if [[ -e "$nginx/${snippet##*/}" || -L "$nginx/${snippet##*/}" ]]; then
+            printf 'An Nginx snippet already exists at %s. Keep the existing host configuration.\n' "$nginx/${snippet##*/}" >&2
+            exit 1
+        fi
+    done
+    if [[ -n $origin ]]; then
+        for existing in "$configuration"/{instance.env,dot-forwarder.json,attachment-link-key,human-approval-token} "$nginx/ladybird-attachment-link-secret.nginx.conf" "$tmpfiles/ladybird-attachments.conf"; do
+            if [[ -e $existing || -L $existing ]]; then
+                printf 'Configuration already exists at %s. Keep the existing instance settings.\n' "$existing" >&2
+                exit 1
+            fi
+        done
+    fi
+    staging=$(mktemp -d)
+    trap 'rm -rf -- "$staging"' EXIT
+    dest="$staging$dest"
+    units="$staging$units"
+    nginx="$staging$nginx"
+    configuration="$staging$configuration"
+    tmpfiles="$staging$tmpfiles"
+fi
+
+sidecar="$source_dir/../UnkernelSandboxMCP"
+artifact_bus="$source_dir/../ArtifactBus"
+install -d -m 0755 "$dest/unkernel-pdf" "$dest/UnkernelSandboxMCP" "$dest/ArtifactBus" "$units" "$nginx" "$tmpfiles"
+install -m 0755 "$source_dir/start-browser" "$source_dir/start-display" "$dest/"
+install -m 0644 "$source_dir/"*.{py,ts,mjs,js} "$source_dir/"package*.json "$dest/"
+install -m 0644 "$source_dir/requirements-viewer.txt" "$dest/"
+cp -R -- "$source_dir/skills" "$source_dir/native-skills" "$dest/"
+find "$dest/skills" "$dest/native-skills" -type d -exec chmod 0755 {} +
+find "$dest/skills" "$dest/native-skills" -type f -exec chmod 0644 {} +
+install -m 0644 "$source_dir/unkernel-pdf/worker.py" "$dest/unkernel-pdf/"
+install -m 0644 "$sidecar/"*.mjs "$sidecar/"package*.json "$dest/UnkernelSandboxMCP/"
+install -m 0644 "$artifact_bus/"*.mjs "$dest/ArtifactBus/"
+install -m 0644 "$source_dir/systemd/"* "$units/"
+install -m 0644 "$source_dir/nginx/"* "$nginx/"
+install -m 0644 "$source_dir/DOT-TASK.md" "$dest/"
+install -d -m 0750 "$configuration"
+printf '%s\n' '{"version":1,"revision":0,"administration":false,"rules":[]}' > "$configuration/permissions.initial.json"
+chmod 0600 "$configuration/permissions.initial.json"
+python3 - "$configuration/attachment-link-key" "$nginx/ladybird-attachment-link-secret.nginx.conf" "$configuration/human-approval-token" <<'PY'
+import os
+import secrets
+import sys
+
+secret = secrets.token_hex(32)
+for filename, value in zip(sys.argv[1:], (
+    secret + "\n",
+    'secure_link_md5 "$secure_link_expires$uri $ladybird_attachment_grant ' + secret + '";\n',
+    secrets.token_hex(32) + "\n",
+)):
+    descriptor = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as output:
+        output.write(value)
+PY
+sed "s|<WEB_GROUP>|$web_group|g" "$source_dir/tmpfiles/ladybird-attachments.conf" > "$tmpfiles/ladybird-attachments.conf"
+chmod 0644 "$tmpfiles/ladybird-attachments.conf"
+if [[ -n $origin ]]; then
+    install -d -m 0750 "$configuration"
+    (
+        umask 077
+        now=$(date +%s)
+        printf 'LADYBIRD_PUBLIC_ORIGIN=%s\nLADYBIRD_DOT_OWNER=%s\nLADYBIRD_DOT_SELF_PDF_NOT_BEFORE=%s\n' \
+            "$origin" "$operator" "$((now * self_pdfs))" > "$configuration/instance.env"
+        printf '{"topic":"%s","notBefore":%s}\n' "$topic" "$now" > "$configuration/dot-forwarder.json"
+    )
+    sed -e "s|<ORIGEN_HTTPS>|$origin|g" -e "s|<TOPIC>|$topic|g" "$source_dir/DOT-TASK.md" > "$dest/DOT-TASK.md"
+    # Use the same shared-identity wiring for fresh installs and legacy updates.
+    root=${prefix:-$staging}
+    python3 -I -B "$source_dir/instance_config.py" update --root "$root" --origin "$origin" --owner "$operator"
+fi
+
+arguments=(manifest --root "${prefix:-$staging}" --revision "$revision")
+[[ -z $native_package ]] || arguments+=(--native-package "$native_package")
+python3 -I -B "$source_dir/reference_update.py" "${arguments[@]}"
+
+if [[ -z $prefix ]]; then
+    npm --prefix "$dest" ci --omit=dev --ignore-scripts
+    npm --prefix "$dest/UnkernelSandboxMCP" ci --omit=dev --ignore-scripts
+    install -d -m 0755 /usr/local/libexec /etc/systemd/system /etc/nginx/snippets /etc/tmpfiles.d
+    cp -a -- "$dest" /usr/local/libexec/
+    python3 -m venv /usr/local/libexec/ladybird-private-ui/viewer-venv
+    /usr/local/libexec/ladybird-private-ui/viewer-venv/bin/python -m pip install \
+        -r /usr/local/libexec/ladybird-private-ui/requirements-viewer.txt
+    cp -a -- "$units/." /etc/systemd/system/
+    for snippet in "$nginx/"*; do
+        mode=0644
+        [[ ${snippet##*/} != ladybird-attachment-link-secret.nginx.conf ]] || mode=0600
+        install -m "$mode" "$snippet" /etc/nginx/snippets/
+    done
+    install -m 0644 "$tmpfiles/"* /etc/tmpfiles.d/
+    if [[ ! -d /etc/ladybird-private-ui ]]; then
+        install -d -m 0750 /etc/ladybird-private-ui
+    fi
+    install -m 0600 "$configuration/"* /etc/ladybird-private-ui/
+    printf '%s\n' "Reference files installed. Configure the service accounts, credentials and TLS as described in README.md."
+else
+    printf 'Reference files staged in %s.\n' "$prefix"
+fi

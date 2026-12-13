@@ -25,17 +25,23 @@
 #include <QTimer>
 
 namespace Media {
+
 class SpeakerTimeline;
+
 }
 
 #ifdef Q_OS_WIN
 namespace Media::WindowsMediaFoundation {
+
 class WindowsMediaFoundationMp4Recorder;
+
 }
 #endif
 
 namespace Threading {
+
 class Thread;
+
 }
 
 namespace Ladybird {

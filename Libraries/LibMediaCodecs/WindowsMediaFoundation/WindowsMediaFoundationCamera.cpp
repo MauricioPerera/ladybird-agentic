@@ -347,12 +347,14 @@ public:
         return E_NOINTERFACE;
     }
 
-    STDMETHODIMP_(ULONG) AddRef() override
+    STDMETHODIMP_(ULONG)
+    AddRef() override
     {
         return m_ref_count.fetch_add(1, AK::MemoryOrder::memory_order_relaxed) + 1;
     }
 
-    STDMETHODIMP_(ULONG) Release() override
+    STDMETHODIMP_(ULONG)
+    Release() override
     {
         ULONG count = m_ref_count.fetch_sub(1, AK::MemoryOrder::memory_order_acq_rel) - 1;
         if (count == 0)

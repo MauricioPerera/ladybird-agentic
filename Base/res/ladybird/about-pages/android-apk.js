@@ -33,9 +33,14 @@ function readZip(bytes) {
     const count = reader.u16(end + 10);
     const centralOffset = reader.u32(end + 16);
     const centralLength = reader.u32(end + 12);
-    requireFormat(reader.u16(end + 4) === 0 && reader.u16(end + 6) === 0
-        && reader.u16(end + 8) === count && count <= 4096 && centralOffset + centralLength === end,
-    "Unsupported APK ZIP directory.");
+    requireFormat(
+        reader.u16(end + 4) === 0 &&
+            reader.u16(end + 6) === 0 &&
+            reader.u16(end + 8) === count &&
+            count <= 4096 &&
+            centralOffset + centralLength === end,
+        "Unsupported APK ZIP directory."
+    );
 
     const central = reader.chunk(centralOffset, centralLength);
     const entries = new Map();
@@ -62,15 +67,13 @@ function readZip(bytes) {
 
 const crc32Table = Uint32Array.from({ length: 256 }, (_, byte) => {
     let crc = byte;
-    for (let bit = 0; bit < 8; ++bit)
-        crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+    for (let bit = 0; bit < 8; ++bit) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
     return crc;
 });
 
 function crc32(bytes) {
     let crc = 0xffffffff;
-    for (let i = 0; i < bytes.length; ++i)
-        crc = (crc >>> 8) ^ crc32Table[(crc ^ bytes[i]) & 0xff];
+    for (let i = 0; i < bytes.length; ++i) crc = (crc >>> 8) ^ crc32Table[(crc ^ bytes[i]) & 0xff];
     return (crc ^ 0xffffffff) >>> 0;
 }
 
@@ -95,8 +98,7 @@ async function inflate(compressed, expectedLength) {
     try {
         for (;;) {
             const { value, done } = await stream.read();
-            if (done)
-                break;
+            if (done) break;
             if (written + value.length > output.length) {
                 await stream.cancel();
                 throw new Error("An APK entry expanded beyond its declared size.");
@@ -114,20 +116,34 @@ async function inflate(compressed, expectedLength) {
 async function extract({ reader, entries }, name, sizeLimit) {
     const entry = entries.get(name);
     requireFormat(entry !== undefined, "The APK is missing " + name + ".");
-    requireFormat((entry.flags & 0x41) === 0 && (entry.method === 0 || entry.method === 8),
-        "Unsupported ZIP compression or encryption in " + name + ".");
-    requireFormat(entry.uncompressedSize > 0 && entry.uncompressedSize <= sizeLimit,
-        "The APK entry exceeds the size limit for " + name + ".");
+    requireFormat(
+        (entry.flags & 0x41) === 0 && (entry.method === 0 || entry.method === 8),
+        "Unsupported ZIP compression or encryption in " + name + "."
+    );
+    requireFormat(
+        entry.uncompressedSize > 0 && entry.uncompressedSize <= sizeLimit,
+        "The APK entry exceeds the size limit for " + name + "."
+    );
 
     const local = entry.localOffset;
-    requireFormat(reader.u32(local) === 0x04034b50 && reader.u16(local + 6) === entry.flags
-        && reader.u16(local + 8) === entry.method, "The APK entry disagrees with its ZIP directory.");
+    requireFormat(
+        reader.u32(local) === 0x04034b50 &&
+            reader.u16(local + 6) === entry.flags &&
+            reader.u16(local + 8) === entry.method,
+        "The APK entry disagrees with its ZIP directory."
+    );
     const nameLength = reader.u16(local + 26);
-    requireFormat(utf8.decode(reader.slice(local + 30, nameLength)) === name, "The APK entry has the wrong ZIP filename.");
+    requireFormat(
+        utf8.decode(reader.slice(local + 30, nameLength)) === name,
+        "The APK entry has the wrong ZIP filename."
+    );
     const start = local + 30 + nameLength + reader.u16(local + 28);
     const compressed = reader.slice(start, entry.compressedSize);
     const data = entry.method === 0 ? compressed : await inflate(compressed, entry.uncompressedSize);
-    requireFormat(data.length === entry.uncompressedSize && crc32(data) === entry.crc, "APK data integrity check failed for " + name + ".");
+    requireFormat(
+        data.length === entry.uncompressedSize && crc32(data) === entry.crc,
+        "APK data integrity check failed for " + name + "."
+    );
     return data;
 }
 
@@ -145,7 +161,7 @@ function parseManifest(bytes) {
     let applicationTheme = 0;
     let applicationLabel = null;
 
-    for (let offset = xml.headerSize; offset < xml.size;) {
+    for (let offset = xml.headerSize; offset < xml.size; ) {
         const chunk = readChunk(data, offset);
         offset += chunk.size;
         if (chunk.type === 1) {
@@ -154,8 +170,7 @@ function parseManifest(bytes) {
             continue;
         }
 
-        if (chunk.type !== 0x0102 && chunk.type !== 0x0103)
-            continue;
+        if (chunk.type !== 0x0102 && chunk.type !== 0x0103) continue;
         requireFormat(text && chunk.headerSize >= 16, "Invalid Android XML element.");
         const node = chunk.data;
         const start = chunk.headerSize;
@@ -163,7 +178,10 @@ function parseManifest(bytes) {
         const namespace = text(node.u32(start));
         if (chunk.type === 0x0103) {
             const element = stack.pop();
-            requireFormat(element?.name === name && element.namespace === namespace, "Mismatched Android XML elements.");
+            requireFormat(
+                element?.name === name && element.namespace === namespace,
+                "Mismatched Android XML elements."
+            );
             if (element.filter && element.filter.main && element.filter.launcher && stack.at(-1)?.activity)
                 launcherActivities.set(stack.at(-1).activity, stack.at(-1));
             continue;
@@ -172,22 +190,21 @@ function parseManifest(bytes) {
         const attributeStart = node.u16(start + 8);
         const attributeSize = node.u16(start + 10);
         const attributeCount = node.u16(start + 12);
-        requireFormat(attributeStart >= 20 && attributeSize >= 20 && attributeCount <= 256 && stack.length < 32,
-            "Invalid Android XML attribute list.");
+        requireFormat(
+            attributeStart >= 20 && attributeSize >= 20 && attributeCount <= 256 && stack.length < 32,
+            "Invalid Android XML attribute list."
+        );
         node.check(start + attributeStart, attributeCount * attributeSize);
 
         function attribute(key, attributeNamespace, types = null) {
             for (let i = 0; i < attributeCount; ++i) {
                 const field = start + attributeStart + i * attributeSize;
-                if (text(node.u32(field)) !== attributeNamespace || text(node.u32(field + 4)) !== key)
-                    continue;
+                if (text(node.u32(field)) !== attributeNamespace || text(node.u32(field + 4)) !== key) continue;
                 if (types === "label") {
                     const type = node.u8(field + 15);
                     const data = node.u32(field + 16);
-                    if (type === 1)
-                        return { type, data };
-                    if (type === 3)
-                        return { type, text: text(data) };
+                    if (type === 1) return { type, data };
+                    if (type === 3) return { type, text: text(data) };
                     return null;
                 }
                 if (types) {
@@ -196,10 +213,8 @@ function parseManifest(bytes) {
                     return node.u32(field + 16);
                 }
                 const raw = node.u32(field + 8);
-                if (raw !== NO_STRING)
-                    return text(raw);
-                if (node.u8(field + 15) === 3)
-                    return text(node.u32(field + 16));
+                if (raw !== NO_STRING) return text(raw);
+                if (node.u8(field + 15) === 3) return text(node.u32(field + 16));
             }
             return null;
         }
@@ -231,22 +246,17 @@ function parseManifest(bytes) {
                     requireFormat(parent.metadata.size < 256, "Too many Android activity metadata entries.");
                     for (let i = 0; i < attributeCount; ++i) {
                         const field = start + attributeStart + i * attributeSize;
-                        if (text(node.u32(field)) !== ANDROID_NAMESPACE)
-                            continue;
+                        if (text(node.u32(field)) !== ANDROID_NAMESPACE) continue;
                         const fieldName = text(node.u32(field + 4));
-                        if (fieldName !== "value" && fieldName !== "resource")
-                            continue;
+                        if (fieldName !== "value" && fieldName !== "resource") continue;
                         const type = node.u8(field + 15);
                         const data = node.u32(field + 16);
-                        if (type === 3)
-                            parent.metadata.set(key, text(data));
-                        else if (type === 1 || (type >= 0x10 && type <= 0x12))
-                            parent.metadata.set(key, data | 0);
+                        if (type === 3) parent.metadata.set(key, text(data));
+                        else if (type === 1 || (type >= 0x10 && type <= 0x12)) parent.metadata.set(key, data | 0);
                     }
                 }
             }
-            if (name === "intent-filter" && parent.activity)
-                element.filter = { main: false, launcher: false };
+            if (name === "intent-filter" && parent.activity) element.filter = { main: false, launcher: false };
             if (parent.filter && name === "action" && attribute("name", ANDROID_NAMESPACE) === MAIN_ACTION)
                 parent.filter.main = true;
             if (parent.filter && name === "category" && attribute("name", ANDROID_NAMESPACE) === LAUNCHER_CATEGORY)
@@ -256,16 +266,19 @@ function parseManifest(bytes) {
     }
 
     const packagePattern = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$/;
-    requireFormat(stack.length === 0 && typeof packageName === "string" && packagePattern.test(packageName),
-        "The APK has an invalid Android package name.");
+    requireFormat(
+        stack.length === 0 && typeof packageName === "string" && packagePattern.test(packageName),
+        "The APK has an invalid Android package name."
+    );
     const candidates = [...launcherActivities.keys()];
     requireFormat(candidates.length === 1, "This runtime requires exactly one launcher activity.");
     function descriptor(name) {
-        if (name.startsWith("."))
-            name = packageName + name;
-        else if (!name.includes("."))
-            name = packageName + "." + name;
-        requireFormat(/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(name), "The APK has an invalid Android component name.");
+        if (name.startsWith(".")) name = packageName + name;
+        else if (!name.includes(".")) name = packageName + "." + name;
+        requireFormat(
+            /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(name),
+            "The APK has an invalid Android component name."
+        );
         return "L" + name.replaceAll(".", "/") + ";";
     }
     const activity = launcherActivities.get(candidates[0]);
@@ -276,8 +289,10 @@ function parseManifest(bytes) {
         applicationTheme,
         activityTheme: activity.theme ?? applicationTheme,
         activityLabel: activity.label ?? applicationLabel,
-        parentActivityName: activity.parentActivity === null ? null
-            : descriptor(activity.parentActivity).slice(1, -1).replaceAll("/", "."),
+        parentActivityName:
+            activity.parentActivity === null
+                ? null
+                : descriptor(activity.parentActivity).slice(1, -1).replaceAll("/", "."),
         activityMetadata: activity.metadata,
         application: applicationName === null ? null : descriptor(applicationName),
     };
@@ -291,13 +306,13 @@ export async function readApk(buffer) {
         requireFormat(!/^lib\/.*\.so$/.test(name), "APKs containing native Android libraries are unsupported.");
     }
     const manifest = parseManifest(await extract(zip, "AndroidManifest.xml", MAX_MANIFEST_SIZE));
-    const resources = new AndroidResources(zip.entries.has("resources.arsc")
-        ? await extract(zip, "resources.arsc", MAX_RESOURCE_TABLE_SIZE) : null);
+    const resources = new AndroidResources(
+        zip.entries.has("resources.arsc") ? await extract(zip, "resources.arsc", MAX_RESOURCE_TABLE_SIZE) : null
+    );
     const resourceFiles = new Map();
     let xmlBytes = 0;
     for (const [name, entry] of zip.entries) {
-        if (!name.startsWith("res/") || !name.endsWith(".xml"))
-            continue;
+        if (!name.startsWith("res/") || !name.endsWith(".xml")) continue;
         xmlBytes += entry.uncompressedSize;
         requireFormat(xmlBytes <= MAX_COMPILED_XML_TOTAL, "The APK exceeds the compiled Android XML limit.");
         resourceFiles.set(name, await extract(zip, name, MAX_COMPILED_XML_SIZE));

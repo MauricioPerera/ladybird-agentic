@@ -2189,7 +2189,8 @@ Web::WebDriver::Response WebDriverConnection::execute_script_in_realm(String bod
                 return;
             dbgln_if(WEBDRIVER_DEBUG, "Executing script returned: {}", result.value);
             connection->handle_script_response(result, script_execution_id);
-        }), expected_document_id);
+        }),
+            expected_document_id);
     }));
 
     return JsonValue {};
@@ -2221,7 +2222,8 @@ Web::WebDriver::Response WebDriverConnection::execute_async_script(JsonValue pay
                 return;
             dbgln_if(WEBDRIVER_DEBUG, "Executing async script returned: {}", result.value);
             connection->handle_script_response(result, script_execution_id);
-        }), expected_document_id);
+        }),
+            expected_document_id);
     }));
 
     return JsonValue {};

@@ -71,7 +71,6 @@ pub(crate) use crate::indexed_db::internal::algorithms::{DeleteResult, OpenResul
 pub(crate) type ResultHandler = FunctionWith<Result<OperationResult, BackendError>>;
 
 #[derive(Trace)]
-
 #[gc(crate = libjs_rust)]
 struct PendingOpen {
     request: AnyIDBRequest,
@@ -82,7 +81,6 @@ struct PendingOpen {
 }
 
 #[derive(Trace)]
-
 #[gc(crate = libjs_rust)]
 struct PendingDelete {
     request: AnyIDBRequest,
@@ -97,7 +95,6 @@ type PendingResult = (NoCells<u64>, ResultHandler);
 type WeakConnection = GcWeak<EmbedderCell<Wrapped<IDBDatabase>>>;
 
 #[derive(Trace, Default)]
-
 #[gc(crate = libjs_rust)]
 pub(crate) struct Remote {
     clients: GcRefCell<Vec<(Gc<Realm>, NoCells<u64>)>>,

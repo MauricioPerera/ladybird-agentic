@@ -1,116 +1,174 @@
 name: CI
 
 on:
-  push:
-    branches: [master, 'release/*']
-  pull_request:
+    push:
+        branches: [main, master, "release/*"]
+    pull_request:
+    workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || format('{0}-{1}', github.ref, github.run_number) }}
-  cancel-in-progress: true
+    group: ${{ github.workflow }}-${{ github.head_ref || format('{0}-{1}', github.ref, github.run_number) }}
+    cancel-in-progress: true
 
 jobs:
-  # CI matrix - runs the job in build-and-test.yml with different configurations.
-  Lagom:
-    if: github.repository == 'LadybirdBrowser/ladybird'
-    name: ${{ matrix.os_name }}, ${{ matrix.arch }}, ${{ matrix.build_preset }}, ${{ matrix.toolchain }}
+    # CI matrix - runs the job in build-and-test.yml with different configurations.
+    Lagom:
+        if: github.repository == 'LadybirdBrowser/ladybird'
+        name: ${{ matrix.os_name }}, ${{ matrix.arch }}, ${{ matrix.build_preset }}, ${{ matrix.toolchain }}
 
-    strategy:
-      fail-fast: false
-      matrix:
-        os_name: ['Linux']
-        arch: ['x86_64']
-        build_preset: ['Release']
-        toolchain: ['GNU']
-        clang_plugins: [false]
-        runner_labels: ['["blacksmith-16vcpu-ubuntu-2404"]']
-        container: [&ci_container '{"image":"ghcr.io/ladybirdbrowser/ladybird-ci:2026.11.21","options":"--ulimit core=1"}']
+        strategy:
+            fail-fast: false
+            matrix:
+                os_name: ["Linux"]
+                arch: ["x86_64"]
+                build_preset: ["Release"]
+                toolchain: ["GNU"]
+                clang_plugins: [false]
+                runner_labels: ['["blacksmith-16vcpu-ubuntu-2404"]']
+                container:
+                    [
+                        &ci_container '{"image":"ghcr.io/ladybirdbrowser/ladybird-ci:2026.11.21","options":"--ulimit core=1"}',
+                    ]
 
-        include:
-          - os_name: 'Linux'
-            arch: 'x86_64'
-            build_preset: 'Sanitizer'
-            toolchain: 'Clang'
-            clang_plugins: true
-            runner_labels: '["blacksmith-16vcpu-ubuntu-2404"]'
-            container: *ci_container
+                include:
+                    - os_name: "Linux"
+                      arch: "x86_64"
+                      build_preset: "Sanitizer"
+                      toolchain: "Clang"
+                      clang_plugins: true
+                      runner_labels: '["blacksmith-16vcpu-ubuntu-2404"]'
+                      container: *ci_container
 
-          - os_name: 'Linux'
-            arch: 'arm64'
-            build_preset: 'Release'
-            toolchain: 'Clang'
+                    - os_name: "Linux"
+                      arch: "arm64"
+                      build_preset: "Release"
+                      toolchain: "Clang"
+                      clang_plugins: false
+                      runner_labels: '["blacksmith-16vcpu-ubuntu-2404-arm"]'
+                      container: *ci_container
+
+                    - os_name: "Linux"
+                      arch: "x86_64"
+                      build_preset: "Fuzzers"
+                      toolchain: "Clang"
+                      clang_plugins: false
+                      runner_labels: '["blacksmith-16vcpu-ubuntu-2404"]'
+                      container: *ci_container
+
+                    - os_name: "Linux"
+                      arch: "x86_64"
+                      build_preset: "All_Debug"
+                      toolchain: "Clang"
+                      clang_plugins: false
+                      runner_labels: '["blacksmith-16vcpu-ubuntu-2404"]'
+                      container: *ci_container
+
+                    - os_name: "Linux"
+                      arch: "x86_64"
+                      build_preset: "Release"
+                      toolchain: "Clang"
+                      clang_plugins: false
+                      runner_labels: '["blacksmith-16vcpu-ubuntu-2404"]'
+                      container: *ci_container
+
+                    - os_name: "Windows"
+                      arch: "x86_64"
+                      build_preset: "Sanitizer"
+                      toolchain: "ClangCL"
+                      clang_plugins: false
+                      runner_labels: '["blacksmith-16vcpu-windows-2025"]'
+                      container: "null"
+
+        secrets:
+            VCPKG_CACHE_SAS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && secrets.VCPKG_CACHE_SAS || '' }}
+        uses: ./.github/workflows/build-and-test.yml
+        with:
+            toolchain: ${{ matrix.toolchain }}
+            os_name: ${{ matrix.os_name }}
+            runner_labels: ${{ matrix.runner_labels }}
+            arch: ${{ matrix.arch }}
+            build_preset: ${{ matrix.build_preset }}
+            clang_plugins: ${{ matrix.clang_plugins }}
+            container: ${{ matrix.container }}
+
+    # The macOS Sanitizer build has a 2nd consumer: the macOS AX tests run against the app bundle the Sanitizer build
+    # packages. We put it outside the matrix to make those tests wait for this build alone, not for the slowest job in it.
+    macOS-Sanitizer:
+        if: github.repository == 'LadybirdBrowser/ladybird'
+        name: "macOS, arm64, Sanitizer, Clang"
+        secrets:
+            VCPKG_CACHE_SAS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && secrets.VCPKG_CACHE_SAS || '' }}
+        uses: ./.github/workflows/build-and-test.yml
+        with:
+            toolchain: "Clang"
+            os_name: "macOS"
+            runner_labels: '["blacksmith-12vcpu-macos-26"]'
+            arch: "arm64"
+            build_preset: "Sanitizer"
             clang_plugins: false
-            runner_labels: '["blacksmith-16vcpu-ubuntu-2404-arm"]'
-            container: *ci_container
 
-          - os_name: 'Linux'
-            arch: 'x86_64'
-            build_preset: 'Fuzzers'
-            toolchain: 'Clang'
+    # The macOS AX tests need an unlocked GUI session that Accessibility can be granted in, and Blacksmith's macOS runners
+    # boot with one. A few of them still boot screen-locked, though — and on one of those, the AX preflight fails at once
+    # with an error naming the runner, so a rerun of the job gets a fresh one. The job's name leaves the runner out, so
+    # that a change of runner doesn't rename the check.
+    macOS-Accessibility:
+        needs: macOS-Sanitizer
+        name: macOS, arm64, AX testing
+        uses: ./.github/workflows/macos-accessibility-tests.yml
+        with:
+            runner_labels: '["blacksmith-12vcpu-macos-26"]'
+            artifact_name: ladybird-app-bundle-macOS-arm64-Sanitizer
+
+    Fork-Linux:
+        if: github.repository != 'LadybirdBrowser/ladybird'
+        name: Fork Linux Release
+        permissions:
+            contents: read
+        uses: ./.github/workflows/build-and-test.yml
+        with:
+            toolchain: "Clang"
+            os_name: "Linux"
+            runner_labels: '["ubuntu-24.04"]'
+            arch: "x86_64"
+            build_preset: "Release"
             clang_plugins: false
-            runner_labels: '["blacksmith-16vcpu-ubuntu-2404"]'
-            container: *ci_container
+            parallel_jobs: 4
+            container: '{"image":"ghcr.io/ladybirdbrowser/ladybird-ci:2026.11.21","options":"--ulimit core=1"}'
 
-          - os_name: 'Linux'
-            arch: 'x86_64'
-            build_preset: 'All_Debug'
-            toolchain: 'Clang'
-            clang_plugins: false
-            runner_labels: '["blacksmith-16vcpu-ubuntu-2404"]'
-            container: *ci_container
-
-          - os_name: 'Linux'
-            arch: 'x86_64'
-            build_preset: 'Release'
-            toolchain: 'Clang'
-            clang_plugins: false
-            runner_labels: '["blacksmith-16vcpu-ubuntu-2404"]'
-            container: *ci_container
-
-          - os_name: 'Windows'
-            arch: 'x86_64'
-            build_preset: 'Sanitizer'
-            toolchain: 'ClangCL'
-            clang_plugins: false
-            runner_labels: '["blacksmith-16vcpu-windows-2025"]'
-            container: 'null'
-
-    secrets:
-      VCPKG_CACHE_SAS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && secrets.VCPKG_CACHE_SAS || '' }}
-    uses: ./.github/workflows/build-and-test.yml
-    with:
-      toolchain: ${{ matrix.toolchain }}
-      os_name: ${{ matrix.os_name }}
-      runner_labels: ${{ matrix.runner_labels }}
-      arch: ${{ matrix.arch }}
-      build_preset: ${{ matrix.build_preset }}
-      clang_plugins: ${{ matrix.clang_plugins }}
-      container: ${{ matrix.container }}
-
-  # The macOS Sanitizer build has a 2nd consumer: the macOS AX tests run against the app bundle the Sanitizer build
-  # packages. We put it outside the matrix to make those tests wait for this build alone, not for the slowest job in it.
-  macOS-Sanitizer:
-    if: github.repository == 'LadybirdBrowser/ladybird'
-    name: 'macOS, arm64, Sanitizer, Clang'
-    secrets:
-      VCPKG_CACHE_SAS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && secrets.VCPKG_CACHE_SAS || '' }}
-    uses: ./.github/workflows/build-and-test.yml
-    with:
-      toolchain: 'Clang'
-      os_name: 'macOS'
-      runner_labels: '["blacksmith-12vcpu-macos-26"]'
-      arch: 'arm64'
-      build_preset: 'Sanitizer'
-      clang_plugins: false
-
-  # The macOS AX tests need an unlocked GUI session that Accessibility can be granted in, and Blacksmith's macOS runners
-  # boot with one. A few of them still boot screen-locked, though — and on one of those, the AX preflight fails at once
-  # with an error naming the runner, so a rerun of the job gets a fresh one. The job's name leaves the runner out, so
-  # that a change of runner doesn't rename the check.
-  macOS-Accessibility:
-    needs: macOS-Sanitizer
-    name: macOS, arm64, AX testing
-    uses: ./.github/workflows/macos-accessibility-tests.yml
-    with:
-      runner_labels: '["blacksmith-12vcpu-macos-26"]'
-      artifact_name: ladybird-app-bundle-macOS-arm64-Sanitizer
+    Private-MCP:
+        if: github.repository != 'LadybirdBrowser/ladybird'
+        name: Private MCP integration
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@v6
+              with:
+                  node-version: "24"
+                  cache: npm
+                  cache-dependency-path: Tools/PrivateMcpDot/package-lock.json
+            - uses: actions/setup-python@v7
+              with:
+                  python-version: "3.12"
+            - name: Install connector dependencies
+              run: npm --prefix Tools/PrivateMcpDot ci --ignore-scripts
+            - name: Node integration tests
+              run: npm --prefix Tools/PrivateMcpDot test
+            - name: Install viewer dependencies
+              run: python3 -m pip install -r Tools/PrivateMcpDot/requirements-viewer.txt
+            - name: Install display readiness test dependencies
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils
+            - name: Python integration tests
+              working-directory: Tools/PrivateMcpDot
+              run: python3 -B -m unittest discover -s test -p 'test_*.py'
+            - name: Install isolated sidecar dependencies
+              run: npm --prefix Tools/UnkernelSandboxMCP ci --ignore-scripts
+            - name: Sidecar isolation tests
+              run: npm --prefix Tools/UnkernelSandboxMCP test
+            - name: Packaging and checksum regression tests
+              run: python3 -B -m unittest Meta.test_ladybird_app_packaging Meta.test_publish_linux_release

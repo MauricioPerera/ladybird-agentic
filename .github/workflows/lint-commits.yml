@@ -1,13 +1,17 @@
 name: Lint Commit Messages
 
-on: [pull_request_target]
+on: [pull_request]
+
+permissions:
+  contents: read
+  pull-requests: read
 
 # Make sure to update Meta/lint-commit.sh to match this script when adding new checks!
 # (… but don't accept overlong 'fixup!' commit descriptions.)
 
 jobs:
   lint:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ github.repository == 'LadybirdBrowser/ladybird' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     if: github.repository == 'LadybirdBrowser/ladybird'
 
     steps:

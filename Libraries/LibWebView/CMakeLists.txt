@@ -5,6 +5,7 @@ set(SOURCES
     AppMode/AppManifest.cpp
     AppMode/AppModeServer.cpp
     Application.cpp
+    HumanApprovalSession.cpp
     ApplyHistoryStep.cpp
     AudioServerActivity.cpp
     AudioServerControlClient.cpp
@@ -56,6 +57,7 @@ set(SOURCES
     ImageDecoderManager.cpp
     LingeringIndicator.cpp
     LocalFileRoot.cpp
+    MCPAgentPermissions.cpp
     MCPContentShield.cpp
     MediaSessionCoordinator.cpp
     NavigationLoader.cpp

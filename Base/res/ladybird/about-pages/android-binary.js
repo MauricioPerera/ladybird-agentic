@@ -4,8 +4,7 @@
  */
 
 export function requireFormat(condition, message) {
-    if (!condition)
-        throw new Error(message);
+    if (!condition) throw new Error(message);
 }
 
 export class BinaryReader {
@@ -16,8 +15,14 @@ export class BinaryReader {
     }
 
     check(offset, length) {
-        requireFormat(Number.isSafeInteger(offset) && Number.isSafeInteger(length) && offset >= 0
-            && length >= 0 && offset + length <= this.bytes.length, "Truncated or invalid " + this.format + ".");
+        requireFormat(
+            Number.isSafeInteger(offset) &&
+                Number.isSafeInteger(length) &&
+                offset >= 0 &&
+                length >= 0 &&
+                offset + length <= this.bytes.length,
+            "Truncated or invalid " + this.format + "."
+        );
     }
 
     u8(offset) {
@@ -65,8 +70,10 @@ export function stringPool(chunk, limits = { count: 8192, units: 4096 }) {
     const stringsStart = data.u32(20);
     const stylesStart = data.u32(24);
     const stringsEnd = stylesStart || size;
-    requireFormat(count <= limits.count && headerSize + 4 * count <= stringsStart && stringsStart <= stringsEnd,
-        "Invalid Android resource string bounds.");
+    requireFormat(
+        count <= limits.count && headerSize + 4 * count <= stringsStart && stringsStart <= stringsEnd,
+        "Invalid Android resource string bounds."
+    );
     const strings = data.chunk(stringsStart, stringsEnd - stringsStart);
     const cache = new Map();
 
@@ -76,15 +83,15 @@ export function stringPool(chunk, limits = { count: 8192, units: 4096 }) {
             return first < 0x80 ? [first, offset + 1] : [((first & 0x7f) << 8) | strings.u8(offset + 1), offset + 2];
         }
         const first = strings.u16(offset);
-        return first < 0x8000 ? [first, offset + 2] : [(first & 0x7fff) * 0x10000 + strings.u16(offset + 2), offset + 4];
+        return first < 0x8000
+            ? [first, offset + 2]
+            : [(first & 0x7fff) * 0x10000 + strings.u16(offset + 2), offset + 4];
     }
 
     return index => {
-        if (index === NO_STRING)
-            return null;
+        if (index === NO_STRING) return null;
         requireFormat(index < count, "An Android resource string index is invalid.");
-        if (cache.has(index))
-            return cache.get(index);
+        if (cache.has(index)) return cache.get(index);
         const offset = data.u32(headerSize + 4 * index);
         const [units, afterLength] = readLength(offset);
         const [length, start] = useUtf8 ? readLength(afterLength) : [units * 2, afterLength];

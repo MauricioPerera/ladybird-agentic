@@ -66,8 +66,7 @@ struct SessionTest {
                 browser_transport = TRY(IPC::Transport::from_socket(TRY(Core::LocalSocket::connect(endpoint))));
 #endif
             }
-            return process;
-        }, move(browser_executable_paths)));
+            return process; }, move(browser_executable_paths)));
         weak_client = client->make_weak_ptr<WebDriver::Client>();
         return WebDriver::Session::create(client, JsonObject {}, Web::WebDriver::SessionFlags::Http);
     }

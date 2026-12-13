@@ -21,8 +21,8 @@
 #include <stdlib.h>
 
 #if defined(AK_OS_WINDOWS)
-#    include <windows.h>
 #    include <dpapi.h>
+#    include <windows.h>
 #endif
 
 namespace WebView {

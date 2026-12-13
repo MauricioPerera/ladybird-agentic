@@ -288,6 +288,7 @@ void ViewImplementation::request_permission_prompt(PermissionPromptRequest reque
 
     Vector<PermissionPromptCallback> waiters;
     waiters.append(move(on_outcome));
+    request.prompt_id = m_next_permission_prompt_id++;
     m_pending_permission_prompts.append({ request, move(waiters) });
 
     // Tests have no user to ask: They get the answer a test set up, and "Allow while visiting the site" otherwise.
@@ -326,8 +327,28 @@ void ViewImplementation::settle_permission_prompt(PermissionPromptRequest const&
         return;
 
     auto pending = m_pending_permission_prompts.take(*index);
+    Application::the().human_site_permission_finished(view_id(), pending.request.prompt_id, outcome == Web::Permissions::PromptOutcome::AllowAlways);
     for (auto& waiter : pending.waiters)
         waiter(outcome);
+}
+
+Optional<PermissionPromptRequest> ViewImplementation::pending_notification_prompt() const
+{
+    for (auto const& pending : m_pending_permission_prompts)
+        if (pending.request.name == Web::Permissions::PermissionName::Notifications && pending.request.kind == PermissionPromptKind::Question)
+            return pending.request;
+    return {};
+}
+
+void ViewImplementation::cancel_permission_prompt(u64 id)
+{
+    auto found = m_pending_permission_prompts.find_first_index_if([&](auto const& pending) { return pending.request.prompt_id == id; });
+    if (!found.has_value())
+        return;
+    auto request = m_pending_permission_prompts[*found].request;
+    if (on_cancel_permission_prompt)
+        on_cancel_permission_prompt(request);
+    settle_permission_prompt(request, Web::Permissions::PromptOutcome::Ignored);
 }
 
 void ViewImplementation::ignore_pending_permission_prompts()
@@ -906,6 +927,57 @@ void ViewImplementation::set_mcp_access_allowed(bool allowed)
     set_mcp_access_mode(allowed ? MCPAccessMode::Full : MCPAccessMode::Blocked);
 }
 
+MCPPopupAccessState ViewImplementation::mcp_popup_access_state() const
+{
+    MCPPopupAccessState state;
+    state.container_id = container_id();
+    if (!is_mcp_access_allowed() || owner_view_id().has_value() || !Application::is_initialized())
+        return state;
+    auto& app = Application::the();
+    if (app.is_view_mcp_secret_tainted(view_id()))
+        return state;
+    auto caps = app.effective_tab_capabilities(*this);
+    bool webmcp_only = !caps.has(MCPCapability::ReadDOM) && caps.has(MCPCapability::ReadWebMCP);
+    if (caps.is_blocked() || app.check_mcp_read_allowed(view_id(), "inherit popup access"sv, webmcp_only).has_value()
+        || static_cast<MCP::MCPDelegate const&>(app).list_allowed_tabs().size() >= app.mcp_security_policy().max_tabs)
+        return state;
+    if (caps.pin_origin && (!m_mcp_pinned_origin.has_value() || m_mcp_pinned_origin->is_opaque()))
+        return state;
+    state.opener_tab_id = view_id();
+    state.access_mode = mcp_access_mode();
+    state.capability_ceiling = caps;
+    if (caps.pin_origin)
+        state.pinned_origin = m_mcp_pinned_origin;
+    return state;
+}
+
+void ViewImplementation::initialize_mcp_popup_access(MCPPopupAccessState const& state)
+{
+    // Metadata only: there is no page to receive observer commands yet.
+    VERIFY(!has_traversable());
+    if (is_private() == IsPrivate::Yes || owner_view_id().has_value()
+        || state.container_id != container_id() || !state.opener_tab_id.has_value()
+        || state.access_mode == MCPAccessMode::Blocked || !state.capability_ceiling.has_value()
+        || state.capability_ceiling->is_blocked())
+        return;
+    if (state.capability_ceiling->pin_origin && (!state.pinned_origin.has_value() || state.pinned_origin->is_opaque()))
+        return;
+    m_mcp_opener_tab_id = state.opener_tab_id;
+    m_mcp_access_mode = state.access_mode;
+    m_mcp_capability_ceiling = state.capability_ceiling;
+    m_mcp_pinned_origin = state.pinned_origin;
+}
+
+void ViewImplementation::activate_mcp_popup_access()
+{
+    VERIFY(has_traversable());
+    // Check the destination against the inherited pin before enabling observers.
+    auto previous_mode = m_mcp_access_mode;
+    update_displayed_url();
+    if (m_mcp_access_mode == previous_mode)
+        did_change_mcp_access_state();
+}
+
 void ViewImplementation::set_mcp_access_mode(MCPAccessMode mode)
 {
     if (m_is_private == IsPrivate::Yes || url().scheme() == "resource"sv || (url().scheme() == "about"sv && url() != URL::about_blank()))
@@ -921,17 +993,35 @@ void ViewImplementation::set_mcp_access_mode(MCPAccessMode mode)
     else
         m_mcp_pinned_origin.clear();
 
-    if (mode != MCPAccessMode::Full && Application::is_initialized())
+    did_change_mcp_access_state();
+}
+
+void ViewImplementation::did_change_mcp_access_state()
+{
+    update_mcp_network_body_observer();
+
+    if (m_mcp_access_mode != MCPAccessMode::Full && Application::is_initialized())
         Application::the().did_restrict_mcp_network_access_for_view(view_id());
 
-    if (mode != MCPAccessMode::Blocked) {
+    if (m_mcp_access_mode != MCPAccessMode::Blocked) {
         page().async_start_sending_console_output(true, true);
         if (Application::is_initialized())
             Application::the().notify_mcp_audit_observers();
     } else if (Application::is_initialized()) {
         Application::the().did_revoke_mcp_access_for_view(view_id());
     }
+    if (Application::is_initialized())
+        Application::the().did_change_mcp_tab_metadata({}, view_id());
     did_change_state();
+}
+
+void ViewImplementation::update_mcp_network_body_observer()
+{
+    if (!has_traversable() || !page().is_open())
+        return;
+    bool enabled = Application::is_initialized()
+        && !Application::the().check_mcp_read_allowed(view_id(), "observe network response bodies"sv).has_value();
+    page().async_set_has_mcp_client(enabled);
 }
 
 URL::Origin ViewImplementation::permission_origin() const
@@ -4497,6 +4587,7 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
         if (previous_page->is_open()) {
             Application::the().update_compositor_context_visibility(previous_page->compositor_context_id(), Web::HTML::VisibilityState::Hidden);
             previous_page->async_set_has_devtools_client(false);
+            previous_page->async_set_has_mcp_client(false);
         }
 
         auto pending_webdriver_commands = move(m_pending_webdriver_commands);
@@ -4542,6 +4633,7 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
     // DevTools inspects the page that displays the tab, and no other. A client that took the console's messages or
     // errors takes those of this page too.
     page.async_set_has_devtools_client(m_devtools_connected);
+    update_mcp_network_body_observer();
     bool want_console_messages = m_devtools_takes_console_messages || is_mcp_access_allowed();
     bool want_console_errors = m_devtools_takes_console_errors || is_mcp_access_allowed();
     if (want_console_messages || want_console_errors)
@@ -4754,6 +4846,11 @@ void ViewImplementation::did_close_browsing_context(Badge<WebContentPage>)
         webdriver_bidi->navigable_destroyed(traversable());
 
     auto window_handle = move(m_window_handle);
+
+    // Preserve the source-bound history receipt before removing native routing.
+    // A headless frontend may retain this closed object until much later.
+    if (Application::is_initialized())
+        Application::the().will_close_mcp_view({}, view_id());
 
     // Headless views retain their closed children. Remove the view from routing immediately so a command racing
     // with the close cannot reach the closed page.

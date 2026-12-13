@@ -122,6 +122,7 @@ PermissionPromptPopover::PermissionPromptPopover(QWidget* parent, WebView::Permi
     layout->addSpacing(8);
     auto add_button = [&](char const* name, QString const& text, Web::Permissions::PromptOutcome outcome) {
         auto* button = new QPushButton(text, &card());
+        m_answer_buttons.append(button);
         button->setObjectName(name);
         // NB: The platform style lays out a push button by a frame of its own rather than by the button, which would
         //     make it overlap its neighbors.
@@ -155,6 +156,31 @@ void PermissionPromptPopover::update_chrome_style(QPalette const& palette)
     setPalette(palette);
     setStyleSheet(ChromeStyle::permission_prompt_style_sheet(palette));
     update_icon();
+}
+
+void PermissionPromptPopover::set_review_identity(QString const& profile, QString const& origin)
+{
+    if (!m_review_identity) {
+        m_review_identity = new QLabel(&card());
+        m_review_identity->setObjectName("LadybirdPermissionPromptScopeIdentity");
+        m_review_identity->setTextFormat(Qt::PlainText);
+        m_review_identity->setWordWrap(true);
+        card().layout()->addWidget(m_review_identity);
+    }
+    m_review_identity->setText(QString("Profile: %1\nOrigin: %2").arg(profile, origin));
+    // Reuse the native popover's layout sequence: fit the changed inner card
+    // before the outer window, otherwise wrapped text retains its old height.
+    card().layout()->activate();
+    // A label added to an already visible card can retain its one-line minimum
+    // while the layout caches that height. Size the wrapped identity first.
+    m_review_identity->setMinimumHeight(m_review_identity->heightForWidth(m_review_identity->width()));
+    card().layout()->invalidate();
+    card().layout()->activate();
+    auto required_height = card().layout()->totalHeightForWidth(card().width());
+    if (required_height >= 0)
+        card().setMinimumHeight(required_height);
+    layout()->activate();
+    adjustSize();
 }
 
 void PermissionPromptPopover::update_icon()

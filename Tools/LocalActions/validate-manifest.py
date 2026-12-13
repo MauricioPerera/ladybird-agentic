@@ -27,7 +27,10 @@ try:
             raise ValueError("The archive commit ID does not match the requested SHA")
         if not member.isfile() or member.size > 256 * 1024:
             raise ValueError("The manifest must be a regular file of at most 256 KiB")
-        with archive.extractfile(member) as manifest:
+        manifest = archive.extractfile(member)
+        if manifest is None:
+            raise ValueError("Manifest contents are missing from the archive")
+        with manifest:
             data = json.load(manifest, parse_constant=reject_constant)
     if not isinstance(data, dict):
         raise ValueError("Manifest must be a JSON object")

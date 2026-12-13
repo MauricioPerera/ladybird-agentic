@@ -25,8 +25,7 @@ class DexCursor {
             const byte = this.byte();
             requireFormat(shift < 28 || byte < 16, "Invalid DEX ULEB128 integer.");
             value += (byte & 0x7f) * 2 ** shift;
-            if (byte < 0x80)
-                return value;
+            if (byte < 0x80) return value;
         }
         throw new Error("Invalid DEX ULEB128 integer.");
     }
@@ -48,37 +47,32 @@ class DexCursor {
         const header = this.byte();
         const tag = header & 0x1f;
         const argument = header >> 5;
-        if (tag === 0x1e && argument === 0 && isReferenceType(type))
-            return null;
-        if (tag === 0x1f && argument <= 1 && type === "Z")
-            return argument;
+        if (tag === 0x1e && argument === 0 && isReferenceType(type)) return null;
+        if (tag === 0x1f && argument <= 1 && type === "Z") return argument;
 
         if ((tag === 0x06 && type === "J") || (tag === 0x11 && type === "D")) {
             let value = 0n;
-            for (let i = 0; i <= argument; ++i)
-                value |= BigInt(this.byte()) << BigInt(8 * i);
-            if (tag === 0x11)
-                return BigInt.asIntN(64, value << BigInt(8 * (7 - argument)));
+            for (let i = 0; i <= argument; ++i) value |= BigInt(this.byte()) << BigInt(8 * i);
+            if (tag === 0x11) return BigInt.asIntN(64, value << BigInt(8 * (7 - argument)));
             return BigInt.asIntN(8 * (argument + 1), value);
         }
 
         if (tag === 0x10 && type === "F" && argument <= 3) {
             let bits = 0;
-            for (let i = 0; i <= argument; ++i)
-                bits |= this.byte() << (8 * (3 - argument + i));
+            for (let i = 0; i <= argument; ++i) bits |= this.byte() << (8 * (3 - argument + i));
             return bits;
         }
 
         const typeForTag = { 0x00: "B", 0x02: "S", 0x03: "C", 0x04: "I", 0x17: "Ljava/lang/String;" };
         const maxArgument = { 0x00: 0, 0x02: 1, 0x03: 1, 0x04: 3, 0x17: 3 };
-        requireFormat(typeForTag[tag] === type && argument <= maxArgument[tag], "Unsupported DEX static field constant.");
+        requireFormat(
+            typeForTag[tag] === type && argument <= maxArgument[tag],
+            "Unsupported DEX static field constant."
+        );
         let value = 0;
-        for (let i = 0; i <= argument; ++i)
-            value += this.byte() * 2 ** (8 * i);
-        if (tag === 0x17)
-            return stringAt(value);
-        if (tag === 0x03)
-            return value;
+        for (let i = 0; i <= argument; ++i) value += this.byte() * 2 ** (8 * i);
+        if (tag === 0x17) return stringAt(value);
+        if (tag === 0x03) return value;
         const shift = (3 - argument) * 8;
         return (value << shift) >> shift;
     }
@@ -119,11 +113,16 @@ export class DexFile {
         const header = this.reader;
         const magic = String.fromCharCode(...header.slice(0, 8));
         requireFormat(/^dex\n0(?:35|37|38|39|40)\0$/.test(magic), "Unsupported DEX version.");
-        requireFormat(header.u32(32) === bytes.length && header.u32(36) === 112 && header.u32(40) === 0x12345678,
-            "Invalid DEX header.");
+        requireFormat(
+            header.u32(32) === bytes.length && header.u32(36) === 112 && header.u32(40) === 0x12345678,
+            "Invalid DEX header."
+        );
         this.dataSize = header.u32(104);
         this.dataOffset = header.u32(108);
-        requireFormat(this.dataOffset >= 112 && this.dataOffset % 4 === 0 && this.dataSize > 0, "Invalid DEX data section.");
+        requireFormat(
+            this.dataOffset >= 112 && this.dataOffset % 4 === 0 && this.dataSize > 0,
+            "Invalid DEX data section."
+        );
         this.data = header.chunk(this.dataOffset, this.dataSize);
         this.stringIds = this.table(56, 4);
         this.typeIds = this.table(64, 4);
@@ -157,8 +156,10 @@ export class DexFile {
     }
 
     dataIndex(offset, alignment = 1) {
-        requireFormat(offset >= this.dataOffset && offset < this.dataOffset + this.dataSize && offset % alignment === 0,
-            "Invalid DEX data offset.");
+        requireFormat(
+            offset >= this.dataOffset && offset < this.dataOffset + this.dataSize && offset % alignment === 0,
+            "Invalid DEX data offset."
+        );
         return offset - this.dataOffset;
     }
 
@@ -183,14 +184,12 @@ export class DexFile {
     }
 
     typeList(offset) {
-        if (offset === 0)
-            return [];
+        if (offset === 0) return [];
         const list = this.dataIndex(offset, 4);
         const count = this.data.u32(list);
         requireFormat(count <= 32, "A DEX type list exceeds the supported size.");
         const types = [];
-        for (let i = 0; i < count; ++i)
-            types.push(this.type(this.data.u16(list + 4 + 2 * i)));
+        for (let i = 0; i < count; ++i) types.push(this.type(this.data.u16(list + 4 + 2 * i)));
         return types;
     }
 
@@ -228,11 +227,9 @@ export class DexFile {
                 this.classEntries.set(type, i);
             }
         }
-        if (this.classes.has(descriptor))
-            return this.classes.get(descriptor);
+        if (this.classes.has(descriptor)) return this.classes.get(descriptor);
         const index = this.classEntries.get(descriptor);
-        if (index === undefined)
-            return null;
+        if (index === undefined) return null;
 
         const entry = this.item(this.classDefs, index);
         const superIndex = entry.u32(8);
@@ -254,8 +251,10 @@ export class DexFile {
             const instanceCount = data.uleb128();
             const directCount = data.uleb128();
             const virtualCount = data.uleb128();
-            requireFormat(staticCount + instanceCount + directCount + virtualCount <= MAX_CLASS_MEMBERS,
-                "DEX class has too many members.");
+            requireFormat(
+                staticCount + instanceCount + directCount + virtualCount <= MAX_CLASS_MEMBERS,
+                "DEX class has too many members."
+            );
 
             definition.staticFields = this.readFields(data, descriptor, staticCount, true);
             definition.instanceFields = this.readFields(data, descriptor, instanceCount, false);
@@ -279,8 +278,7 @@ export class DexFile {
 
     runtimeAnnotation(owner, type, field = null) {
         const directory = this.classDefinition(owner)?.annotations;
-        if (!directory)
-            return null;
+        if (!directory) return null;
         const table = this.dataIndex(directory, 16);
         let set = this.data.u32(table);
         if (field) {
@@ -295,11 +293,9 @@ export class DexFile {
                 }
                 set = 0;
             }
-            if (!count)
-                set = 0;
+            if (!count) set = 0;
         }
-        if (!set)
-            return null;
+        if (!set) return null;
         const start = this.dataIndex(set, 4);
         const count = this.data.u32(start);
         requireFormat(count <= 4096, "Too many DEX annotations.");
@@ -308,27 +304,32 @@ export class DexFile {
         for (let index = 0; index < count; ++index) {
             const address = this.data.u32(start + 4 + 4 * index);
             const cursor = new DexCursor(this.data, this.dataIndex(address));
-            if (cursor.byte() !== 1 || this.type(cursor.uleb128()) !== type)
-                continue;
+            if (cursor.byte() !== 1 || this.type(cursor.uleb128()) !== type) continue;
             const elements = cursor.uleb128();
             requireFormat(elements <= 256 && declaration, "Invalid DEX runtime annotation.");
             const attributes = new Map();
             for (let i = 0; i < elements; ++i) {
                 const name = this.string(cursor.uleb128());
-                const method = [...declaration.methods.values()].find(method => method.name === name && !method.params.length);
+                const method = [...declaration.methods.values()].find(
+                    method => method.name === name && !method.params.length
+                );
                 requireFormat(method, "Unknown DEX annotation element.");
                 let value;
                 if (method.returnType.startsWith("[")) {
                     requireFormat(cursor.byte() === 0x1c, "Invalid DEX annotation array.");
                     const items = cursor.uleb128();
                     requireFormat(items <= 256, "Too many DEX annotation values.");
-                    value = Array.from({ length: items }, () => cursor.encodedScalar(method.returnType.slice(1), index => this.string(index)));
+                    value = Array.from({ length: items }, () =>
+                        cursor.encodedScalar(method.returnType.slice(1), index => this.string(index))
+                    );
                 } else if (method.returnType === "Ljava/lang/Class;") {
                     const header = cursor.byte();
-                    requireFormat((header & 31) === 0x18 && (header >>> 5) <= 3, "Invalid DEX annotation class reference.");
+                    requireFormat(
+                        (header & 31) === 0x18 && header >>> 5 <= 3,
+                        "Invalid DEX annotation class reference."
+                    );
                     let typeIndex = 0;
-                    for (let byte = 0; byte <= (header >>> 5); ++byte)
-                        typeIndex += cursor.byte() * 2 ** (8 * byte);
+                    for (let byte = 0; byte <= header >>> 5; ++byte) typeIndex += cursor.byte() * 2 ** (8 * byte);
                     value = this.type(typeIndex);
                 } else {
                     value = cursor.encodedScalar(method.returnType, index => this.string(index));
@@ -341,8 +342,7 @@ export class DexFile {
     }
 
     enclosure(descriptor) {
-        if (this.enclosures.has(descriptor))
-            return this.enclosures.get(descriptor);
+        if (this.enclosures.has(descriptor)) return this.enclosures.get(descriptor);
         const metadata = { name: undefined, parent: null, local: false };
         const directory = this.classDefinition(descriptor)?.annotations;
         const annotations = directory ? this.data.u32(this.dataIndex(directory, 4)) : 0;
@@ -367,14 +367,22 @@ export class DexFile {
                             cursor.encodedScalar("I");
                         }
                     }
-                } else if (type === "Ldalvik/annotation/EnclosingClass;" || type === "Ldalvik/annotation/EnclosingMethod;") {
-                    requireFormat(cursor.uleb128() === 1 && this.string(cursor.uleb128()) === "value", "Invalid DEX enclosure attribute.");
+                } else if (
+                    type === "Ldalvik/annotation/EnclosingClass;" ||
+                    type === "Ldalvik/annotation/EnclosingMethod;"
+                ) {
+                    requireFormat(
+                        cursor.uleb128() === 1 && this.string(cursor.uleb128()) === "value",
+                        "Invalid DEX enclosure attribute."
+                    );
                     const header = cursor.byte();
                     const method = type === "Ldalvik/annotation/EnclosingMethod;";
-                    requireFormat((header & 0x1f) === (method ? 0x1a : 0x18) && (header >>> 5) < 4, "Invalid DEX enclosure reference.");
+                    requireFormat(
+                        (header & 0x1f) === (method ? 0x1a : 0x18) && header >>> 5 < 4,
+                        "Invalid DEX enclosure reference."
+                    );
                     let index = 0;
-                    for (let i = 0; i <= (header >>> 5); ++i)
-                        index += cursor.byte() * 2 ** (8 * i);
+                    for (let i = 0; i <= header >>> 5; ++i) index += cursor.byte() * 2 ** (8 * i);
                     metadata.parent = method ? this.method(index).owner : this.type(index);
                     metadata.local = method;
                 }
@@ -391,9 +399,13 @@ export class DexFile {
             index += cursor.uleb128();
             const accessFlags = cursor.uleb128();
             const field = this.field(index);
-            requireFormat(field.owner === descriptor && Boolean(accessFlags & 8) === isStatic && !fields.has(field.name + ':' + field.type),
-                "Invalid DEX field declaration.");
-            fields.set(field.name + ':' + field.type, { ...field, index, accessFlags });
+            requireFormat(
+                field.owner === descriptor &&
+                    Boolean(accessFlags & 8) === isStatic &&
+                    !fields.has(field.name + ":" + field.type),
+                "Invalid DEX field declaration."
+            );
+            fields.set(field.name + ":" + field.type, { ...field, index, accessFlags });
         }
         return fields;
     }
@@ -401,30 +413,39 @@ export class DexFile {
     staticValues({ staticFields, encodedValues }) {
         const values = new Map();
         for (const field of staticFields.values())
-            values.set(field.index, isReferenceType(field.type) ? null : ((field.type === "J" || field.type === "D") ? 0n : 0));
-        if (encodedValues === 0)
-            return values;
+            values.set(
+                field.index,
+                isReferenceType(field.type) ? null : field.type === "J" || field.type === "D" ? 0n : 0
+            );
+        if (encodedValues === 0) return values;
         const cursor = new DexCursor(this.data, this.dataIndex(encodedValues));
         let remaining = cursor.uleb128();
         requireFormat(remaining <= staticFields.size, "Invalid DEX static field values.");
         for (const field of staticFields.values()) {
-            if (remaining === 0)
-                break;
-            values.set(field.index, cursor.encodedScalar(field.type, stringIndex => this.string(stringIndex)));
+            if (remaining === 0) break;
+            values.set(
+                field.index,
+                cursor.encodedScalar(field.type, stringIndex => this.string(stringIndex))
+            );
             --remaining;
         }
         return values;
     }
 
     code(method) {
-        requireFormat((method.accessFlags & 0x500) === 0 && method.codeOffset !== 0, "Unsupported DEX method flags for " + method.owner + "." + signatureOf(method) + ".");
+        requireFormat(
+            (method.accessFlags & 0x500) === 0 && method.codeOffset !== 0,
+            "Unsupported DEX method flags for " + method.owner + "." + signatureOf(method) + "."
+        );
         const offset = this.dataIndex(method.codeOffset, 4);
         const registers = this.data.u16(offset);
         const inputs = this.data.u16(offset + 2);
         const units = this.data.u32(offset + 12);
         const tries = this.data.u16(offset + 6);
-        requireFormat(registers >= inputs && registers <= 256 && units <= 8192 && tries <= 512,
-            "Unsupported DEX code size in " + method.owner + "." + signatureOf(method) + ".");
+        requireFormat(
+            registers >= inputs && registers <= 256 && units <= 8192 && tries <= 512,
+            "Unsupported DEX code size in " + method.owner + "." + signatureOf(method) + "."
+        );
         const code = this.data.chunk(offset + 16, units * 2);
         const tryRegions = tries === 0 ? [] : this.tryRegions(offset + 16 + (units + (units % 2)) * 2, tries, units);
         return { registers, inputs, code, tryRegions };
@@ -444,9 +465,11 @@ export class DexFile {
             const handlers = [];
             for (let j = 0; j < Math.abs(size); ++j)
                 handlers.push({ type: this.type(cursor.uleb128()), address: cursor.uleb128() });
-            if (size <= 0)
-                handlers.push({ type: null, address: cursor.uleb128() });
-            requireFormat(handlers.every(handler => handler.address < codeUnits), "Invalid DEX exception handler address.");
+            if (size <= 0) handlers.push({ type: null, address: cursor.uleb128() });
+            requireFormat(
+                handlers.every(handler => handler.address < codeUnits),
+                "Invalid DEX exception handler address."
+            );
             handlersByOffset.set(start, handlers);
         }
         const regions = [];
@@ -455,8 +478,10 @@ export class DexFile {
             const address = table.u32(i * 8);
             const end = address + table.u16(i * 8 + 4);
             const handlers = handlersByOffset.get(table.u16(i * 8 + 6));
-            requireFormat(address >= previousEnd && end > address && end <= codeUnits && handlers,
-                "Invalid DEX try region.");
+            requireFormat(
+                address >= previousEnd && end > address && end <= codeUnits && handlers,
+                "Invalid DEX try region."
+            );
             regions.push({ address, end, handlers });
             previousEnd = end;
         }

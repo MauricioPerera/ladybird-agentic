@@ -30,7 +30,9 @@ class VideoDecoder;
 
 #ifdef AK_OS_WINDOWS
 namespace WindowsMediaFoundation {
+
 class WindowsMediaFoundationVideoEncoder;
+
 }
 #endif
 

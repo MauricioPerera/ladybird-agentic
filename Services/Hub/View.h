@@ -44,6 +44,9 @@ public:
     void push_state_to_ui();
 
     void did_get_answer(u64 answer_id, bool answer);
+    void did_get_human_approval_result(u64 id, StringView nonce, JsonObject);
+    void did_get_human_approval_frame(StringView lease, JsonObject binding, JsonObject metadata, ByteBuffer);
+    void did_get_mcp_approval_answer(u64 answer_id, StringView request_id, StringView browser_generation, bool answer);
     void did_get_permission_answer(u64 answer_id, Web::Permissions::PromptOutcome);
 
     Gfx::IntSize screen_size() const;
@@ -98,6 +101,15 @@ private:
 
     // What the view waits to hear from the user, through the UI.
     HashMap<u64, Function<void(bool)>> m_pending_answers;
+    HashMap<u64, JsonObject> m_pending_mcp_approval_bindings;
+    struct HumanCommand {
+        String nonce;
+        Function<void(JsonObject)> callback;
+        RefPtr<Core::Timer> timer;
+    };
+    HashMap<u64, HumanCommand> m_pending_human_commands;
+    u64 m_next_human_command_id { 1 };
+    bool m_human_ui_tearing_down { false };
     HashMap<u64, WebView::PermissionPromptCallback> m_pending_permission_answers;
     u64 m_next_answer_id { 1 };
 };

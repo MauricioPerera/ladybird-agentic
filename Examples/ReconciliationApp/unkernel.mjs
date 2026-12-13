@@ -11,12 +11,17 @@ const program = await readFile(new URL("reconcile.awk", import.meta.url), "utf8"
 const command = 'awk -f /mnt/artifacts/inline/reconcile.awk "$1" "$2" > /mnt/out/conciliacion.json';
 
 function knownLineage(lineage, runId, expectedInputs) {
-    if (lineage?.run_id !== runId || !Array.isArray(lineage.inputs) ||
-        lineage.inputs.length !== expectedInputs.length)
+    if (lineage?.run_id !== runId || !Array.isArray(lineage.inputs) || lineage.inputs.length !== expectedInputs.length)
         return false;
-    return expectedInputs.every(expected =>
-        lineage.inputs.filter(actual => actual.artifact_id === expected.artifact_id &&
-            actual.inline_path === expected.inline_path && actual.sha256 === expected.sha256).length === 1);
+    return expectedInputs.every(
+        expected =>
+            lineage.inputs.filter(
+                actual =>
+                    actual.artifact_id === expected.artifact_id &&
+                    actual.inline_path === expected.inline_path &&
+                    actual.sha256 === expected.sha256
+            ).length === 1
+    );
 }
 
 export async function reconcile(orders, payments, artifactBus, { signal } = {}) {
@@ -32,10 +37,15 @@ export async function reconcile(orders, payments, artifactBus, { signal } = {}) 
         env.LADYBIRD_MCP_SESSION_ID = artifactBus.sessionId || "";
     }
     const child = spawn(process.execPath, ["--experimental-wasm-jspi", entry], {
-        env, signal, stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
+        env,
+        signal,
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
     });
     let spawnError;
-    child.on("error", error => { spawnError = error; });
+    child.on("error", error => {
+        spawnError = error;
+    });
     child.stdin.on("error", () => {});
     const stopped = new Promise(resolve => child.once("close", resolve));
     const timer = setTimeout(() => child.kill(), 45000);
@@ -48,7 +58,9 @@ export async function reconcile(orders, payments, artifactBus, { signal } = {}) 
         const { value, done } = await lines.next();
         signal?.throwIfAborted();
         if (done)
-            throw new Error(spawnError ? "No se pudo iniciar Unkernel MCP." : "Unkernel MCP terminó antes de responder.");
+            throw new Error(
+                spawnError ? "No se pudo iniciar Unkernel MCP." : "Unkernel MCP terminó antes de responder."
+            );
         const response = JSON.parse(value);
         if (response.id !== requestId || response.error)
             throw new Error("Unkernel MCP devolvió una respuesta inesperada.");
@@ -58,8 +70,7 @@ export async function reconcile(orders, payments, artifactBus, { signal } = {}) 
     async function call(name, args) {
         const result = await request("tools/call", { name, arguments: args });
         const data = JSON.parse(result.content[0].text);
-        if (result.isError)
-            throw new Error("Unkernel MCP rechazó la operación.");
+        if (result.isError) throw new Error("Unkernel MCP rechazó la operación.");
         return data;
     }
 
@@ -68,7 +79,10 @@ export async function reconcile(orders, payments, artifactBus, { signal } = {}) 
         child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
         const files = { "reconcile.awk": program };
         const programInput = { inline_path: inline + "reconcile.awk", sha256: artifactSha256(Buffer.from(program)) };
-        const roles = [["orders", orders, "pedidos.csv"], ["payments", payments, "pagos.csv"]];
+        const roles = [
+            ["orders", orders, "pedidos.csv"],
+            ["payments", payments, "pagos.csv"],
+        ];
         let inputs;
         let paths;
         if (fromBus) {
@@ -78,8 +92,12 @@ export async function reconcile(orders, payments, artifactBus, { signal } = {}) 
             paths = [];
             inputs = roles.map(([role, input]) => {
                 const file = byId.get(input.artifact_id);
-                if (file?.kind !== "download" || file.mime_type.split(";")[0] !== "text/csv" ||
-                    file.byte_length < 1 || file.byte_length > 65536)
+                if (
+                    file?.kind !== "download" ||
+                    file.mime_type.split(";")[0] !== "text/csv" ||
+                    file.byte_length < 1 ||
+                    file.byte_length > 65536
+                )
                     throw new Error("Selecciona dos artefactos de descarga CSV de hasta 64 KiB cada uno.");
                 paths.push(file.guest_path);
                 return { role, name: file.label, artifact_id: file.id, sha256: file.sha256 };
@@ -88,29 +106,51 @@ export async function reconcile(orders, payments, artifactBus, { signal } = {}) 
             paths = roles.map(([, , file]) => inline + file);
             inputs = roles.map(([role, input, file]) => {
                 files[file] = input.text;
-                return { role, name: input.name, inline_path: inline + file, sha256: artifactSha256(Buffer.from(input.text)) };
+                return {
+                    role,
+                    name: input.name,
+                    inline_path: inline + file,
+                    sha256: artifactSha256(Buffer.from(input.text)),
+                };
             });
         }
         const expected = [...inputs, programInput];
         const run = await call("sandbox_exec", {
-            cmd: "/bin/sh", args: ["-c", command, "conciliacion", ...paths],
-            files, timeout_ms: 15000, max_output_bytes: 4096,
+            cmd: "/bin/sh",
+            args: ["-c", command, "conciliacion", ...paths],
+            files,
+            timeout_ms: 15000,
+            max_output_bytes: 4096,
         });
         if (run.exit_code !== 0 || run.signal || run.truncated) {
             const issue = run.stderr.trim().split("\n")[0];
-            throw new Error(issue ? `El invitado rechazó la conciliación. ${issue}` : "La ejecución en Unkernel falló.");
+            throw new Error(
+                issue ? `El invitado rechazó la conciliación. ${issue}` : "La ejecución en Unkernel falló."
+            );
         }
 
         const result = await call("sandbox_read_output", { path: output, max_bytes: 1048576, include_lineage: true });
-        if (!run.sandbox_run_id || result.truncated || !knownLineage(result.sandbox_lineage, run.sandbox_run_id, expected))
+        if (
+            !run.sandbox_run_id ||
+            result.truncated ||
+            !knownLineage(result.sandbox_lineage, run.sandbox_run_id, expected)
+        )
             throw new Error("El informe no coincide con la ejecución o sus archivos de entrada.");
         const { rows, counts } = JSON.parse(result.content);
         const result_sha256 = artifactSha256(Buffer.from(result.content, "utf8"));
         let published;
         if (fromBus) {
-            published = await call("sandbox_publish_output", { path: output, label: output, mime_type: "application/json" });
-            if (!published.artifact_id || published.sandbox_runtime !== "unkernel" || published.sha256 !== result_sha256 ||
-                !knownLineage(published.sandbox_lineage, run.sandbox_run_id, expected))
+            published = await call("sandbox_publish_output", {
+                path: output,
+                label: output,
+                mime_type: "application/json",
+            });
+            if (
+                !published.artifact_id ||
+                published.sandbox_runtime !== "unkernel" ||
+                published.sha256 !== result_sha256 ||
+                !knownLineage(published.sandbox_lineage, run.sandbox_run_id, expected)
+            )
                 throw new Error("Ladybird no confirmó el informe con su procedencia.");
         }
         return {
@@ -121,7 +161,8 @@ export async function reconcile(orders, payments, artifactBus, { signal } = {}) 
             result_path: result.guest_path,
             result_sha256,
             ...(published ? { report_artifact_id: published.artifact_id } : {}),
-            rows, counts,
+            rows,
+            counts,
         };
     } finally {
         child.stdin.end();
