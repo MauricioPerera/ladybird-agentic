@@ -95,7 +95,7 @@ class DeferredApprovalSurface:
     def __init__(self, origin):
         self.origin = origin
         self.lock = threading.RLock()
-        self.relay = None
+        self.relay: Optional["ApprovalRelay"] = None
         buffer = io.BytesIO()
         Image.new("RGB", (800, 600), (28, 31, 40)).save(buffer, "PNG")
         self.neutral = buffer.getvalue()
@@ -104,6 +104,21 @@ class DeferredApprovalSurface:
         with self.lock:
             relay = self.relay
         return relay.surface.capture() if relay else (self.neutral, None)
+
+    def review_progress(self):
+        with self.lock:
+            relay = self.relay
+        if relay is None:
+            return {"stage": "waiting"}
+        with relay.lock:
+            if relay.closed.is_set():
+                return {"stage": "closed"}
+            if relay.binding is None or relay.expires is None:
+                return {"stage": "waiting"}
+            return {
+                "stage": "reviewing" if relay.surface.png and relay.surface.scope else "updating",
+                "remaining_ms": max(0, relay.expires - relay.clock_ms()),
+            }
 
     def click(self, point, size, frame_scope, count=1):
         with self.lock:
@@ -360,6 +375,7 @@ class NativeHumanReviews:
             if selected["url"] != entry["url"] or (entry["scope"] == "browser" and not selected.get("is_active")):
                 raise ValueError("Review document changed before claim")
             relay = self.module.ApprovalRelay(self.transport_factory(), guard.actor, human_authorized=guard)
+            relay.on_status_changed = self.view.notify_changed
             relay.start()
             relay.arm(
                 tab_id=entry["tab"],

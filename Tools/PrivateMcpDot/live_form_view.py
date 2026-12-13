@@ -153,14 +153,32 @@ try {
   });
 
   let events;
+  let nativeProgress;
+  let nativeDeadline;
+  let countdown;
+  function renderNativeProgress() {
+    const remaining = nativeDeadline === undefined ? undefined : Math.max(0, Math.ceil((nativeDeadline - performance.now()) / 1000));
+    status.textContent = nativeProgress === 'waiting'
+      ? 'Esperando que Dot invoque la operación. El diálogo todavía no está abierto.'
+      : (remaining === 0 ? 'Se agotó el tiempo de revisión. Esperando el resultado nativo.'
+        : (nativeProgress === 'reviewing' ? 'Revisá el diálogo nativo y sus botones.' : 'Actualizando el diálogo nativo.')) + (remaining === undefined ? '' : ` Quedan ${remaining} s para decidir.`);
+    if (remaining > 0) countdown = setTimeout(renderNativeProgress, 250);
+  }
   function update(data) {
     rfb.viewOnly = data.state !== 'ready';
     uploadAllowed = data.upload === true;
     attach.hidden = !uploadAllowed;
     attach.disabled = !uploadAllowed || uploading;
-    status.textContent = data.native
-      ? (data.state === 'ready' ? 'Esperando el diálogo nativo de la operación indicada. Solo sus botones están habilitados.' : 'Esperando el enlace autorizado de la operación.')
-      : (data.state === 'ready' ? 'Control activo de esta pestaña.' : 'Dot está preparando la pestaña.');
+    clearTimeout(countdown);
+    if (data.native && data.state === 'ready') {
+      nativeProgress = data.progress?.stage ?? 'waiting';
+      nativeDeadline = Number.isSafeInteger(data.progress?.remaining_ms) && data.progress.remaining_ms >= 0
+        ? performance.now() + data.progress.remaining_ms : undefined;
+      renderNativeProgress();
+    } else {
+      status.textContent = data.native ? 'Esperando el enlace autorizado de la operación.'
+        : (data.state === 'ready' ? 'Control activo de esta pestaña.' : 'Dot está preparando la pestaña.');
+    }
     if (!['writing', 'ready'].includes(data.state)) rfb.disconnect();
   }
   rfb.addEventListener('connect', () => {
@@ -175,6 +193,7 @@ try {
     }).catch(() => rfb.disconnect());
   });
   rfb.addEventListener('disconnect', () => {
+    clearTimeout(countdown);
     connected = false;
     if (events) events.close();
     status.textContent = 'El visor quedó cerrado.';
@@ -482,6 +501,8 @@ class ReviewView:
                     state = dict(
                         state=self.phase(item), upload=self.can_upload(item), native=bool(item.get("native_approval"))
                     )
+                    if state["native"]:
+                        state["progress"] = item["framebuffer"].surface.review_progress()
                     if state != previous:
                         handler.wfile.write(b"event: review\ndata: " + json.dumps(state).encode() + b"\n\n")
                         handler.wfile.flush()

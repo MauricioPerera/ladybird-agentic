@@ -366,6 +366,8 @@ class GlueContract(unittest.TestCase):
 
     def test_original_rfb_uses_only_published_cache_and_old_frame_scope_cannot_click(self):
         self.claim()
+        surface = self.item["framebuffer"].surface
+        self.assertEqual(surface.review_progress(), {"stage": "waiting"})
         relay = self.relay
         expected, expires = relay.expected, relay.expires
         assert expected is not None and expires is not None
@@ -393,6 +395,9 @@ class GlueContract(unittest.TestCase):
             png,
         )
         relay.on_event(dict(seq=2, state="paired", lease_id="native-lease", expires_at_ms=expires, binding=binding))
+        progress = surface.review_progress()
+        self.assertEqual(progress["stage"], "updating")
+        self.assertTrue(0 < progress["remaining_ms"] <= 60000)
         relay.on_event(
             dict(
                 seq=3,
@@ -410,6 +415,9 @@ class GlueContract(unittest.TestCase):
             )
         )
         self.assertTrue(relay.frame_published.wait(2))
+        progress = surface.review_progress()
+        self.assertEqual(progress["stage"], "reviewing")
+        self.assertEqual(set(progress), {"stage", "remaining_ms"})
         session = object.__new__(tab_review_rfb.TabSession)
         framebuffer = object.__new__(tab_review_rfb.TabFramebuffer)
         framebuffer.size = (800, 600)

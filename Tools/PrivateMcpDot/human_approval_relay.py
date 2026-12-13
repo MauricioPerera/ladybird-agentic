@@ -522,6 +522,7 @@ class ApprovalRelay:
         self.revision = 0
         self.min_serial = 0
         self.request_frame = False
+        self.on_status_changed = lambda: None
         self.attempted = False
         self.pending_inputs = []
         self.continuation_scope = None
@@ -694,6 +695,11 @@ class ApprovalRelay:
             return False
         return True
 
+    def notify_status_changed(self):
+        # Observational only. Never hold the native lock while waking the
+        # existing viewer (its SSE snapshot reads the relay under that lock).
+        self.on_status_changed()
+
     def on_event(self, event):
         terminal = None
         detail = None
@@ -770,6 +776,8 @@ class ApprovalRelay:
                     terminal = "channel-closed"
         if terminal:
             self._finish(terminal, detail=detail)
+        else:
+            self.notify_status_changed()
 
     def _frames(self):
         while True:
@@ -842,6 +850,7 @@ class ApprovalRelay:
                         self.frame_published.set()
                         if self._pending_input_ready():
                             queued_input = self._reserve_pending_input()
+                self.notify_status_changed()
                 if queued_input is not None:
                     scope, point, fields = queued_input
                     # These are distinct, ordered keystroke intents from the

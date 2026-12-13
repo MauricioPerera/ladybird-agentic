@@ -119,3 +119,104 @@ test("ordinary tab review keeps its existing authentication flow", async () => {
     );
     assert.equal(view.form.hidden, true);
 });
+
+async function progressPortal(script = source) {
+    const calls = [];
+    const timers = new Map();
+    let now = 0;
+    let timerId = 0;
+    let rfb;
+    let events;
+    const nodes = Object.fromEntries(
+        ["#status", "#finish", "#screen", "#attach", "#files", "#notice"].map(key => [key, { addEventListener() {} }])
+    );
+    class RFB {
+        constructor() {
+            this.listeners = {};
+            rfb = this;
+        }
+        addEventListener(name, callback) {
+            this.listeners[name] = callback;
+        }
+        disconnect() {
+            this.listeners.disconnect();
+        }
+    }
+    class Events {
+        constructor() {
+            events = this;
+        }
+        addEventListener(_name, callback) {
+            this.receive = callback;
+        }
+        close() {}
+    }
+    const context = {
+        document: { querySelector: selector => nodes[selector] },
+        location: {
+            hash: "",
+            pathname: "/ladybird/linkedin-view/",
+            href: "https://fixture.invalid/ladybird/linkedin-view/",
+        },
+        history: { replaceState() {} },
+        URL,
+        fetch: async path => {
+            calls.push(path);
+            return { ok: true, json: async () => ({}) };
+        },
+        fakeModule: { default: RFB },
+        EventSource: Events,
+        performance: { now: () => now },
+        setTimeout(callback) {
+            timers.set(++timerId, callback);
+            return timerId;
+        },
+        clearTimeout(id) {
+            timers.delete(id);
+        },
+    };
+    const injected = script.replace("await import('./client/core/rfb.js')", "fakeModule");
+    await vm.runInNewContext("(async () => {\n" + injected + "\n})()", context);
+    rfb.listeners.connect();
+    await new Promise(resolve => setImmediate(resolve));
+    return {
+        nodes,
+        calls,
+        rfb,
+        timers,
+        update(progress) {
+            events.receive({ data: JSON.stringify({ state: "ready", native: true, progress }) });
+        },
+        tick(ms) {
+            now += ms;
+            const callbacks = [...timers.values()];
+            timers.clear();
+            for (const callback of callbacks) callback();
+        },
+    };
+}
+
+test("native progress distinguishes preparation, readable pixels and frame updates", async () => {
+    const view = await progressPortal();
+    view.update({ stage: "waiting" });
+    assert.match(view.nodes["#status"].textContent, /todavía no está abierto/);
+    view.update({ stage: "reviewing", remaining_ms: 60000 });
+    assert.match(view.nodes["#status"].textContent, /Revisá el diálogo nativo.*60 s/);
+    view.tick(1100);
+    assert.match(view.nodes["#status"].textContent, /59 s/);
+    view.update({ stage: "updating", remaining_ms: 50000 });
+    assert.match(view.nodes["#status"].textContent, /Actualizando.*50 s/);
+    assert.deepEqual(view.calls, ["access", "connected"]); // Local display, never status polling.
+});
+
+test("the local countdown never approves, retries or extends a native decision", async () => {
+    const view = await progressPortal();
+    view.update({ stage: "reviewing", remaining_ms: 5000 });
+    view.tick(5001);
+    assert.match(view.nodes["#status"].textContent, /Se agotó el tiempo.*0 s/);
+    assert.equal(view.timers.size, 0);
+    assert.deepEqual(view.calls, ["access", "connected"]);
+    view.rfb.disconnect();
+    assert.equal(view.nodes["#status"].textContent, "El visor quedó cerrado.");
+    assert.equal(view.timers.size, 0);
+});

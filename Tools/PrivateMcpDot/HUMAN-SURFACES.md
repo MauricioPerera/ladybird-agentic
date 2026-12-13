@@ -120,6 +120,15 @@ ni se convierte un rechazo en aprobación.
 
 ## Evidencia exigida
 
+El visor distingue la preparación (todavía no hay diálogo), la actualización
+de la imagen y la revisión activa. Recibe esos estados por el SSE de la misma
+vista, a partir del binding y la caché nativos ya validados. Muestra el tiempo
+restante del plazo nativo mediante un reloj local de presentación: no consulta
+periódicamente al servidor, no amplía la lease y no decide ni reintenta acciones.
+Los cambios de página consumen el mismo plazo; que el visor siga conectado no
+significa que continúe la preparación. El resultado de la herramienta, no el
+cierre del canvas ni el contador, acredita el eco exacto.
+
 Los tests de Qt cubren widgets reales y los del broker/relay declaran sus dobles.
 No equivalen a una prueba de extremo a extremo. Antes de activar se necesitan
 compilación, controles de la PR exacta, pruebas del navegador y una validación
