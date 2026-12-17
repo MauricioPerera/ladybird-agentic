@@ -1,0 +1,33 @@
+# Run once as a separate project after the operator supplies the current reference.
+services:
+  approve:
+    image: docker.io/library/python@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217
+    network_mode: none
+    read_only: true
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      LB_PAIRING: "${LB_PAIRING:?Use the 16 character request reference shown on the operator screen}"
+    volumes:
+      - existing:/state
+    command:
+      - python3
+      - -IBc
+      - |
+        import os, re, sqlite3, time
+        ref=os.environ["LB_PAIRING"]
+        if not re.fullmatch("[a-f0-9]{16}",ref):
+            raise ValueError("Invalid request reference")
+        path="/state/ladybird-auth/identity.sqlite"
+        owner=os.stat(path)
+        os.setgroups([])
+        os.setgid(owner.st_gid)
+        os.setuid(owner.st_uid)
+        with sqlite3.connect("file:"+path+"?mode=rw",uri=True) as db:
+            db.execute("INSERT OR REPLACE INTO demo_totp_pairing VALUES (1,?,?)",(ref,int(time.time())+300))
+        print("Approved for five minutes")
+volumes:
+  existing:
+    external: true
+    name: "${LB_VOLUME:-ladybird-agentic_data}"
