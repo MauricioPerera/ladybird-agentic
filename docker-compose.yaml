@@ -1,0 +1,54 @@
+services:
+  ladybird:
+    image: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+    platform: linux/amd64
+    restart: unless-stopped
+    stop_grace_period: 45s
+    shm_size: 512m
+    environment:
+      LB_DOMAIN: "${LB_DOMAIN:?Set the public DNS hostname of this server}"
+      LB_FOLIO: "${LB_FOLIO:-}"
+      LB_PAIRING: "${LB_PAIRING:-}"
+      DEBIAN_FRONTEND: noninteractive
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - data:/data
+      - keys:/root/browser-keys
+      - keys:/run/keys-browser:ro
+    command:
+      - /bin/bash
+      - -euc
+      - |
+        revision=e40cf58bdb1b48a66489eab264e4bd42834ebc66
+        if ! command -v git >/dev/null; then
+          apt-get -o Acquire::Retries=3 update -qq
+          apt-get -o Acquire::Retries=3 install -y --no-install-recommends git ca-certificates >/dev/null
+        fi
+        if [ ! -e /src/.git ]; then
+          git init -q /src
+          git -C /src remote add origin https://github.com/MauricioPerera/ladybird-agentic.git
+        fi
+        cd /src
+        if ! git cat-file -e "$$revision^{commit}" 2>/dev/null; then
+          git fetch -q --depth=1 --filter=blob:none origin "$$revision"
+        fi
+        git sparse-checkout set Tools/Hostinger Tools/PrivateMcpDot
+        git checkout -q --detach "$$revision"
+        test "$$(git rev-parse HEAD)" = "$$revision"
+        exec bash Tools/Hostinger/boot.sh
+    healthcheck:
+      test: ["CMD", "bash", "/src/Tools/Hostinger/health.sh"]
+      start_period: 15m
+      interval: 30s
+      timeout: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+volumes:
+  data:
+  keys:
