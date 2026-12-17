@@ -1,0 +1,1088 @@
+{
+  "codex-webhook": {
+    "browser-permissions-router.ts": [
+      "browser-permissions-router.ts",
+      "b76649fcd3eb56512d68afc11b9de16915fcc1a636c02cfc7ad04d464ae42df7"
+    ],
+    "browser-permissions.mjs": [
+      "browser-permissions.mjs",
+      "c24e777334602de16abf8f65563696db43e2925ccfac3a01f8bb78e9474d3582"
+    ],
+    "codex-acceptance.ts": [
+      "Deployment/sources/codex-webhook/codex-acceptance.ts",
+      "ca2650d9882e7c7a211147f35cd8865701363b0c3811a75c36b1fb38dd415f0d"
+    ],
+    "codex-agent-catalog.ts": [
+      "Deployment/sources/codex-webhook/codex-agent-catalog.ts",
+      "fac9198d7507d82e7ac0db11435b0d37a9bbc0cecc6c50055ce81445313c7cad"
+    ],
+    "codex-proxy.ts": [
+      "Deployment/sources/codex-webhook/codex-proxy.ts",
+      "02f0698de4bc05083ee15abdde549ac60e93ac9e5ff6cfd507193d2a37b0ebd4"
+    ],
+    "codex-tools.ts": [
+      "Deployment/sources/codex-webhook/codex-tools.ts",
+      "53ca263a0ddf2df7a6da5f067f367a9a2018fe18efd2a15682f48a612739965f"
+    ],
+    "codex-turn.ts": [
+      "Deployment/sources/codex-webhook/codex-turn.ts",
+      "b3f2311294694c1405066e7b4c3cb4a99bbd70b54a9c65dbe3cdeca5f72b06ff"
+    ],
+    "codex-webhook.ts": [
+      "Deployment/sources/codex-webhook/codex-webhook.ts",
+      "adbc671508fd9005ae77fe791ffc97443ab433455c9499f5fe97471532942ef6"
+    ],
+    "codex-worker.ts": [
+      "Deployment/sources/codex-webhook/codex-worker.ts",
+      "30ba8e90ac8b6ced7969017f971d0f839f8125a2634a40939c92979fe796966d"
+    ],
+    "connector-instructions.mjs": [
+      "connector-instructions.mjs",
+      "852bc10a9e1087e25d8f4d789ab72b171b63ee12a532659fa9c749199f703e9d"
+    ],
+    "demo-auth.ts": [
+      "Deployment/sources/codex-webhook/demo-auth.ts",
+      "6bddfb348adabd9d003fa26c1da6939840dc7be581e081d9b6f5f1966c9c42c5"
+    ],
+    "dot-attachment-forwarding.mjs": [
+      "dot-attachment-forwarding.mjs",
+      "a2eadf232caad578167caf9b97b6436a98d507e99bcc3ab05015861161979560"
+    ],
+    "dot-document-approval.ts": [
+      "dot-document-approval.ts",
+      "03dee19778409d829e319b33c166316d1e4152e3478d7032dc6a3ce887ed46ea"
+    ],
+    "dot-event-delivery.mjs": [
+      "dot-event-delivery.mjs",
+      "5a1f02d0915299c2861d19b9d30e2ee2ddb6df66b46e2584fa055d736d95faa2"
+    ],
+    "dot-forwarder.mjs": [
+      "Deployment/sources/codex-webhook/dot-forwarder.mjs",
+      "be15de5a159fb6401e1a89d39f5d1fb65863d6c4e47b905337e7da59a8e258d3"
+    ],
+    "dot-linkedin-publication.ts": [
+      "Deployment/sources/codex-webhook/dot-linkedin-publication.ts.in",
+      "946996b8f5861e73a0d707d4dbc45c259e091f6f717cdd26129da4d7af4479a2"
+    ],
+    "dot-native-tools.mjs": [
+      "dot-native-tools.mjs",
+      "8704d47bf2790c765cd41a4be9dedb294ef8f0c481d4514c572e99fb61bf67ed"
+    ],
+    "dot-pdf-event.ts": [
+      "dot-pdf-event.ts",
+      "85cc0fe67a1490f6946acab1f73fed9f44f9e25a01c1bf0ecd0e1808d776680d"
+    ],
+    "dot-self-pdf-forwarder.mjs": [
+      "dot-self-pdf-forwarder.mjs",
+      "58afcdcb568ac2bb6ac48d3fa4d2abaf452d988b9ee2e569f1d21954a2a23caf"
+    ],
+    "dot-tab-review.ts": [
+      "dot-tab-review.ts",
+      "b9dce1bc1a5430ff1971e03b0b024785796c1b9ed6b5facd1fb3a55d811ee1fb"
+    ],
+    "dot-totp-auth.mjs": [
+      "dot-totp-auth.mjs",
+      "23945b368e4fae013cd244320fa13c095720ef13986e640c1978704914a28c4c"
+    ],
+    "dot-whatsapp-directory.mjs": [
+      "dot-whatsapp-directory.mjs",
+      "376d78827ae85288be9b46c5b09e28baf0059847a9693e4456e7b7802915b8f5"
+    ],
+    "dot-whatsapp-profiles.mjs": [
+      "dot-whatsapp-profiles.mjs",
+      "314582fc88b492867acce04f125d9fa6cd2a978d1661604539965bb34c9bf515"
+    ],
+    "dot-whatsapp-tools.ts": [
+      "Deployment/sources/codex-webhook/dot-whatsapp-tools.ts",
+      "87ea883d95bd8b6f94737c91e409a9740a1977c7e298a0b5e2d91d942d8af97e"
+    ],
+    "event-authorization.ts": [
+      "event-authorization.ts",
+      "d9c444361f2a74dbd2a2f8d9792b012f1e8f00bece3d608b6ad000e3a2a34fe5"
+    ],
+    "event-delivery.ts": [
+      "event-delivery.ts",
+      "dfc4407d0a7c0abba16ec7198acba0a98f6c084ce33529a15b556e0c8a506399"
+    ],
+    "event-envelope.mjs": [
+      "event-envelope.mjs",
+      "2607a3f65f44955251b5e308e10d10c9dfd694b63cfbba463f7c4c41ca35bc1a"
+    ],
+    "event-queue-suspension.mjs": [
+      "event-queue-suspension.mjs",
+      "ea67ce32d03bc0be10a024e8c3e03018f30166b2ca1821bd7b33ba3b76eebf79"
+    ],
+    "event-routing.ts": [
+      "Deployment/sources/codex-webhook/event-routing.ts",
+      "76b65a5d01ce72a830ff6b21bbb3ceb51706f2da216a6b676c46cb5ce553d847"
+    ],
+    "human-session-auth.mjs": [
+      "human-session-auth.mjs",
+      "0266a6da0a33c15946c41fa4c318e31f61cb0a4c2350caf47ea307a4a614980d"
+    ],
+    "legacy-event-scopes.ts": [
+      "legacy-event-scopes.ts",
+      "3c3b358dce34f364ef0d991c44e72896007297507cd8e3a01db656ad5633d8c4"
+    ],
+    "mcp-events.ts": [
+      "Deployment/sources/codex-webhook/mcp-events.ts",
+      "74c09ae5e212368327b8abee714179f2cb71cb0e3969f601d2daee061a750261"
+    ],
+    "mcp-resource-http.mjs": [
+      "mcp-resource-http.mjs",
+      "3be99c46dcc9b3455c0c3c4980b273ef74607ff2c2faf9004b54f2f0110254aa"
+    ],
+    "native-resource-client.mjs": [
+      "native-resource-client.mjs",
+      "0046b2bc9265025f9f03b3a0cedb09ae083138bdfb55f9c45be895bd964f9ddb"
+    ],
+    "native-resource-events.mjs": [
+      "native-resource-events.mjs",
+      "5920873048e82c06b56bd4196726bb9eca8269f37e248ad35545259afe1775d0"
+    ],
+    "native-resource-relay.mjs": [
+      "native-resource-relay.mjs",
+      "0e6eb0630f799ee529fd58ec8d1d384c8b560e83e46a9114bcf10fd788c75771"
+    ],
+    "native-review-dispatch.mjs": [
+      "native-review-dispatch.mjs",
+      "e884506bdcfff7578a9ed4c5c525d661f02c351515620fcc8d3e0e5294945ca7"
+    ],
+    "native-tool-errors.mjs": [
+      "native-tool-errors.mjs",
+      "2f67e241ec4299e8dbb91e4f6203c09a29be0e66ccd86880ba4dc81e099f665e"
+    ],
+    "native-workflow-skills.mjs": [
+      "native-workflow-skills.mjs",
+      "9529e520bceab7d364e7e30e1f86ee084eb26a3285e35f6681cd7ee7ca2791c7"
+    ],
+    "package-lock.json": [
+      "Deployment/sources/codex-webhook/package-lock.json",
+      "284081bacb2c2028cfe7e2724e9ebf9f7835eff7ed60c6bcd429d8e0949a3cac"
+    ],
+    "package.json": [
+      "Deployment/sources/codex-webhook/package.json",
+      "b94334b35b9bdfe905836fa140a265e484ab402591fc6dc60c28812fd23c5039"
+    ],
+    "pdf-tool-result.mjs": [
+      "pdf-tool-result.mjs",
+      "ee6f748b2acf42c0ad2720c4dc70c0b06e7634e63c96692e343da5bebd56e552"
+    ],
+    "personal-inbox-id.mjs": [
+      "Deployment/sources/codex-webhook/personal-inbox-id.mjs.in",
+      "eb8cf26ae2429b1435e8061df0d1c23a344c327755cf3698c748d5b5a962f138"
+    ],
+    "published-attachment-access.mjs": [
+      "published-attachment-access.mjs",
+      "dc559516aca822ebc076c602a8feaa6a1a9ff29b122d3cfdd08dd9121bd80aaa"
+    ],
+    "published-attachment-router.ts": [
+      "published-attachment-router.ts",
+      "144c6d214703e021c4f15628da7a0e306df2d55fd00fc6180ce53893ccd041a3"
+    ],
+    "renew-codex-subscription.mjs": [
+      "Deployment/sources/codex-webhook/renew-codex-subscription.mjs",
+      "70593ef007d3b25771bae51f1eaae4b80ca93ab56dee450e8d2e91afd2b62b02"
+    ],
+    "resource-event-contract.mjs": [
+      "resource-event-contract.mjs",
+      "6c3b140d1b7686859aa4ac9cdbf741a8bc1e275854f434dadf0b36db2ec8fff5"
+    ],
+    "resource-event-source.mjs": [
+      "resource-event-source.mjs",
+      "2e38c14b50de672b2dda35f6e9585249e5c4451c5b37ce11151523ed44f09093"
+    ],
+    "review-http.mjs": [
+      "review-http.mjs",
+      "7db51c9eaf40f796a2414c5bd74c51a4533b8dc36ba4012eb3abec92ecce720a"
+    ],
+    "selected-chat-event.mjs": [
+      "selected-chat-event.mjs",
+      "c0c83cbd9f840b6e9d6a54e47513afabd885fb9d4dce6cb307240414c27b9a7f"
+    ],
+    "server.ts": [
+      "Deployment/sources/codex-webhook/server.ts",
+      "2ddec5b0e9cf678eede3e5b65a6adcb59b3dca4248efbcced6a7c9fbe21dc1cd"
+    ],
+    "tsconfig.json": [
+      "Deployment/sources/codex-webhook/tsconfig.json",
+      "39d3bd270848c76c00c8ba799e9b5f21a02eb5866ae285b6e1c65370cbf7f99a"
+    ],
+    "whatsapp-attachment-events.js": [
+      "whatsapp-attachment-events.js",
+      "7689eec36ce54fee0d01ef3b04067e9b29e34d480ced3238075dbb7410a0bcd3"
+    ],
+    "whatsapp-chat-events.js": [
+      "whatsapp-chat-events.js",
+      "69e02b3939077ff055c50c174395288f7a74c88a0342e95affef1101f9fd0030"
+    ],
+    "whatsapp-pdf-identity.js": [
+      "whatsapp-pdf-identity.js",
+      "028b47f4ead175cf5b9b379958152f9340fc195e481e0817da18e4dc073e030c"
+    ],
+    "whatsapp-selected-chats.js": [
+      "whatsapp-selected-chats.js",
+      "97517bd6241f60b7db44d53a2254a0e9c695b3f282947d86ee9edd47ae095b60"
+    ],
+    "whatsapp-self-pdfs.js": [
+      "whatsapp-self-pdfs.js",
+      "52bbda7b8ed9ad22bbbd2b024a8d0666b2e386302a04ff721995151e863ecf63"
+    ],
+    "whatsapp-self-signal.js": [
+      "whatsapp-self-signal.js",
+      "1b4f5513d2c4c852d7b185ddbdc88d591fca29e8b04a2b497b4c1a9c042578b2"
+    ]
+  },
+  "ladybird-dot-forwarder": {
+    "agent_permission_policy.py": [
+      "agent_permission_policy.py",
+      "9074c26de55dd2d7be60ad394e2a74fa89fb91fc688b8ed1d9eaec5e2c41fcbd"
+    ],
+    "attachment_archive.py": [
+      "attachment_archive.py",
+      "fe41db36a29042bc88e7a013845e8f60162317ad1c60f63b281468cb88a6f69a"
+    ],
+    "bootstrap-browser-tabs.py": [
+      "bootstrap-browser-tabs.py",
+      "379d5aec0e4d7357890ebd069d53ed9d4abf61eaee7a6640e8bb8bc324e1e1f7"
+    ],
+    "browser-permissions-router.ts": [
+      "browser-permissions-router.ts",
+      "b76649fcd3eb56512d68afc11b9de16915fcc1a636c02cfc7ad04d464ae42df7"
+    ],
+    "browser-permissions.mjs": [
+      "browser-permissions.mjs",
+      "c24e777334602de16abf8f65563696db43e2925ccfac3a01f8bb78e9474d3582"
+    ],
+    "connector-instructions.mjs": [
+      "connector-instructions.mjs",
+      "852bc10a9e1087e25d8f4d789ab72b171b63ee12a532659fa9c749199f703e9d"
+    ],
+    "dot-attachment-forwarding.mjs": [
+      "Deployment/sources/ladybird-dot-forwarder/dot-attachment-forwarding.mjs",
+      "ae13eabe4636e6ffa800898eeb6abf87e98d1ca37eba26aed2f8de518c8a02a5"
+    ],
+    "dot-document-approval.ts": [
+      "dot-document-approval.ts",
+      "03dee19778409d829e319b33c166316d1e4152e3478d7032dc6a3ce887ed46ea"
+    ],
+    "dot-event-delivery.mjs": [
+      "dot-event-delivery.mjs",
+      "5a1f02d0915299c2861d19b9d30e2ee2ddb6df66b46e2584fa055d736d95faa2"
+    ],
+    "dot-forwarder.mjs": [
+      "Deployment/sources/ladybird-dot-forwarder/dot-forwarder.mjs",
+      "f781fe5b1a3ecfb425de0a7b7dade09b5f450531712fe7f3a422af6cd3805d5a"
+    ],
+    "dot-native-tools.mjs": [
+      "dot-native-tools.mjs",
+      "8704d47bf2790c765cd41a4be9dedb294ef8f0c481d4514c572e99fb61bf67ed"
+    ],
+    "dot-pdf-event.ts": [
+      "dot-pdf-event.ts",
+      "85cc0fe67a1490f6946acab1f73fed9f44f9e25a01c1bf0ecd0e1808d776680d"
+    ],
+    "dot-self-pdf-forwarder.mjs": [
+      "dot-self-pdf-forwarder.mjs",
+      "58afcdcb568ac2bb6ac48d3fa4d2abaf452d988b9ee2e569f1d21954a2a23caf"
+    ],
+    "dot-tab-review.ts": [
+      "dot-tab-review.ts",
+      "b9dce1bc1a5430ff1971e03b0b024785796c1b9ed6b5facd1fb3a55d811ee1fb"
+    ],
+    "dot-totp-auth.mjs": [
+      "dot-totp-auth.mjs",
+      "23945b368e4fae013cd244320fa13c095720ef13986e640c1978704914a28c4c"
+    ],
+    "dot-whatsapp-directory.mjs": [
+      "Deployment/sources/ladybird-dot-forwarder/dot-whatsapp-directory.mjs",
+      "adc0edce656507565c83d8020c1f98a90b2553765649c1d7f49e19b11c6fce47"
+    ],
+    "dot-whatsapp-profiles.mjs": [
+      "dot-whatsapp-profiles.mjs",
+      "314582fc88b492867acce04f125d9fa6cd2a978d1661604539965bb34c9bf515"
+    ],
+    "dot-whatsapp-tools.ts": [
+      "dot-whatsapp-tools.ts",
+      "9888c370a547afc2988d689cd4c45a577faec1206c88748705f68d22bff17603"
+    ],
+    "event-authorization.ts": [
+      "event-authorization.ts",
+      "d9c444361f2a74dbd2a2f8d9792b012f1e8f00bece3d608b6ad000e3a2a34fe5"
+    ],
+    "event-delivery.ts": [
+      "event-delivery.ts",
+      "dfc4407d0a7c0abba16ec7198acba0a98f6c084ce33529a15b556e0c8a506399"
+    ],
+    "event-envelope.mjs": [
+      "event-envelope.mjs",
+      "2607a3f65f44955251b5e308e10d10c9dfd694b63cfbba463f7c4c41ca35bc1a"
+    ],
+    "event-queue-suspension.mjs": [
+      "event-queue-suspension.mjs",
+      "ea67ce32d03bc0be10a024e8c3e03018f30166b2ca1821bd7b33ba3b76eebf79"
+    ],
+    "event-routing.ts": [
+      "event-routing.ts",
+      "d81a54970bf7578a982eecfa5b61954a6ea4b92884353504d4f3e1195be3ec01"
+    ],
+    "generic_tab_review.py": [
+      "Deployment/sources/shared/generic_tab_review.py",
+      "329b8fcfb3b7f498ff7a8fb1193e88480d0eee332e4a6d29b6713ff2749379af"
+    ],
+    "human-session-auth.mjs": [
+      "human-session-auth.mjs",
+      "0266a6da0a33c15946c41fa4c318e31f61cb0a4c2350caf47ea307a4a614980d"
+    ],
+    "human_approval_relay.py": [
+      "human_approval_relay.py",
+      "824b629daeca3ee05d2724bb38e200bdec88f8cdc900643e59301134ff8b5fa7"
+    ],
+    "legacy-event-scopes.ts": [
+      "legacy-event-scopes.ts",
+      "3c3b358dce34f364ef0d991c44e72896007297507cd8e3a01db656ad5633d8c4"
+    ],
+    "linkedin_publication.py": [
+      "Deployment/sources/shared/linkedin_publication.py.in",
+      "6b4eba214fc44f7b8263400bad8417d3bdc091aa35d331497432c80a7da8fd4b"
+    ],
+    "linkedin_tab_surface.py": [
+      "Deployment/sources/shared/linkedin_tab_surface.py",
+      "89b7087a6b1950fd19c6bbcac416a983bb0ae1007fb63a304337c707cbcbb432"
+    ],
+    "live_form_view.py": [
+      "live_form_view.py",
+      "c4941ad5d3bdb6d7de9f9768c9ec4a8982d8203886bfb20dd6c9b717394a1f5d"
+    ],
+    "mcp-events.ts": [
+      "mcp-events.ts",
+      "7b28764204c0ffc2815526cd65275e4ffa6b927d8cd9110de139d58c8c43a4d9"
+    ],
+    "mcp-resource-http.mjs": [
+      "mcp-resource-http.mjs",
+      "3be99c46dcc9b3455c0c3c4980b273ef74607ff2c2faf9004b54f2f0110254aa"
+    ],
+    "native-resource-client.mjs": [
+      "native-resource-client.mjs",
+      "0046b2bc9265025f9f03b3a0cedb09ae083138bdfb55f9c45be895bd964f9ddb"
+    ],
+    "native-resource-events.mjs": [
+      "native-resource-events.mjs",
+      "5920873048e82c06b56bd4196726bb9eca8269f37e248ad35545259afe1775d0"
+    ],
+    "native-resource-relay.mjs": [
+      "native-resource-relay.mjs",
+      "0e6eb0630f799ee529fd58ec8d1d384c8b560e83e46a9114bcf10fd788c75771"
+    ],
+    "native-review-dispatch.mjs": [
+      "native-review-dispatch.mjs",
+      "e884506bdcfff7578a9ed4c5c525d661f02c351515620fcc8d3e0e5294945ca7"
+    ],
+    "native-tool-errors.mjs": [
+      "native-tool-errors.mjs",
+      "2f67e241ec4299e8dbb91e4f6203c09a29be0e66ccd86880ba4dc81e099f665e"
+    ],
+    "native-workflow-skills.mjs": [
+      "native-workflow-skills.mjs",
+      "9529e520bceab7d364e7e30e1f86ee084eb26a3285e35f6681cd7ee7ca2791c7"
+    ],
+    "native_human_glue.py": [
+      "native_human_glue.py",
+      "683c02664d9c8457020630963eb216f3439ac3a5f953fbb6ab6a6943a2a49531"
+    ],
+    "package-lock.json": [
+      "package-lock.json",
+      "0a886b793c78ad88e4c85cb19b630ea3a7788419090e5451d88cf296e9d0fef1"
+    ],
+    "package.json": [
+      "package.json",
+      "413b0bfe2214fca4f2b04d700d42c02293266c2924e2abc2178b0bfcc6e2291c"
+    ],
+    "pdf-tool-result.mjs": [
+      "pdf-tool-result.mjs",
+      "ee6f748b2acf42c0ad2720c4dc70c0b06e7634e63c96692e343da5bebd56e552"
+    ],
+    "personal-inbox-id.mjs": [
+      "Deployment/sources/codex-webhook/personal-inbox-id.mjs.in",
+      "eb8cf26ae2429b1435e8061df0d1c23a344c327755cf3698c748d5b5a962f138"
+    ],
+    "personal.mjs": [
+      "Deployment/sources/ladybird-dot-forwarder/personal.mjs",
+      "ab431824d44cd590905bb10ebb370dce28ae64850702e434735d804d7797fb80"
+    ],
+    "prepare-dot-subscription.py": [
+      "prepare-dot-subscription.py",
+      "fa3db66d3fc2e6bab213c43814e892eb40acb7d74750ce5c8545b5cf27ac7418"
+    ],
+    "published-attachment-access.mjs": [
+      "published-attachment-access.mjs",
+      "dc559516aca822ebc076c602a8feaa6a1a9ff29b122d3cfdd08dd9121bd80aaa"
+    ],
+    "published-attachment-router.ts": [
+      "published-attachment-router.ts",
+      "144c6d214703e021c4f15628da7a0e306df2d55fd00fc6180ce53893ccd041a3"
+    ],
+    "resource-event-contract.mjs": [
+      "resource-event-contract.mjs",
+      "6c3b140d1b7686859aa4ac9cdbf741a8bc1e275854f434dadf0b36db2ec8fff5"
+    ],
+    "resource-event-source.mjs": [
+      "resource-event-source.mjs",
+      "2e38c14b50de672b2dda35f6e9585249e5c4451c5b37ce11151523ed44f09093"
+    ],
+    "review-http.mjs": [
+      "review-http.mjs",
+      "7db51c9eaf40f796a2414c5bd74c51a4533b8dc36ba4012eb3abec92ecce720a"
+    ],
+    "review_websockify.py": [
+      "review_websockify.py",
+      "e5958e3b82e350bfd171fad2d925a4e3b8c5da7f1ae59c9fdb08dcc87516cf38"
+    ],
+    "selected-chat-event.mjs": [
+      "selected-chat-event.mjs",
+      "c0c83cbd9f840b6e9d6a54e47513afabd885fb9d4dce6cb307240414c27b9a7f"
+    ],
+    "start-browser": [
+      "Deployment/sources/shared/start-browser",
+      "9ba82c6ca44ac1950dd848e92975bb450ad807fcb020dc9787e5d4b7d0daa262"
+    ],
+    "start-display": [
+      "Deployment/sources/shared/start-display.in",
+      "913b7d39e551d3eb89c0ad3270c8b7e298113fbfd6e8b92e30110f7a8f0ba3f2"
+    ],
+    "tab_review_bridge.py": [
+      "Deployment/sources/shared/tab_review_bridge.py",
+      "e03db9f9ed88c0a95a4dc5d5e4dcdccb54f48f07e1b9d4f5455179cf2f342236"
+    ],
+    "tab_review_rfb.py": [
+      "tab_review_rfb.py",
+      "dc157b706333ffdfa456d0590ee40801319a8a91c24723490e96d9f2bf79b788"
+    ],
+    "whatsapp-attachment-events.js": [
+      "Deployment/sources/ladybird-dot-forwarder/whatsapp-attachment-events.js",
+      "7c1ba0e721a830e7b113b20351d8c0a39ed3a2b955eb8392a8eddd7fc2b333ab"
+    ],
+    "whatsapp-chat-events.js": [
+      "whatsapp-chat-events.js",
+      "69e02b3939077ff055c50c174395288f7a74c88a0342e95affef1101f9fd0030"
+    ],
+    "whatsapp-pdf-identity.js": [
+      "whatsapp-pdf-identity.js",
+      "028b47f4ead175cf5b9b379958152f9340fc195e481e0817da18e4dc073e030c"
+    ],
+    "whatsapp-read-mcp.py": [
+      "Deployment/sources/shared/whatsapp-read-mcp.py.in",
+      "e7c0fceaa7c4aa1a0db6f2b072272db265d0a5cfbf5e4561ba52c5f1cd6a338a"
+    ],
+    "whatsapp-selected-chats.js": [
+      "whatsapp-selected-chats.js",
+      "97517bd6241f60b7db44d53a2254a0e9c695b3f282947d86ee9edd47ae095b60"
+    ],
+    "whatsapp-self-pdfs.js": [
+      "whatsapp-self-pdfs.js",
+      "52bbda7b8ed9ad22bbbd2b024a8d0666b2e386302a04ff721995151e863ecf63"
+    ],
+    "whatsapp-self-signal.js": [
+      "whatsapp-self-signal.js",
+      "1b4f5513d2c4c852d7b185ddbdc88d591fca29e8b04a2b497b4c1a9c042578b2"
+    ],
+    "whatsapp_document_policy.py": [
+      "Deployment/sources/shared/whatsapp_document_policy.py",
+      "4f2380ffcb17f18d06dcc7f52dac968df4d62a29a6f1dbf687f58bd0a916e2be"
+    ],
+    "whatsapp_pairing_view.py": [
+      "whatsapp_pairing_view.py",
+      "36c8b69df20b7767342c4e16c575d51050b0824d9bce3e0a3cb2c67d3d46bf0b"
+    ]
+  },
+  "ladybird-folio-bridge": {
+    "bridge.py": [
+      "Deployment/sources/ladybird-folio-bridge/bridge.py.in",
+      "a95bc9ab9f5d5a0a24fb4ef3a9cd083662472466f1c0439cd5bca79d217d0c9c"
+    ],
+    "migracion.py": [
+      "Deployment/sources/ladybird-folio-bridge/migracion.py",
+      "fe448e108b83ff777d81db7d371b5f9e15b094112fcda56629fd29cf13330a86"
+    ],
+    "personal.py": [
+      "Deployment/sources/ladybird-folio-bridge/personal.py",
+      "c9b1ec3bbecd365bf57fb490ec80d1186158a9724e20fae15fbacf479e3e6d0d"
+    ]
+  },
+  "ladybird-private-browser": {
+    "agent_permission_policy.py": [
+      "agent_permission_policy.py",
+      "9074c26de55dd2d7be60ad394e2a74fa89fb91fc688b8ed1d9eaec5e2c41fcbd"
+    ],
+    "attachment_archive.py": [
+      "attachment_archive.py",
+      "fe41db36a29042bc88e7a013845e8f60162317ad1c60f63b281468cb88a6f69a"
+    ],
+    "bootstrap-browser-tabs.py": [
+      "bootstrap-browser-tabs.py",
+      "379d5aec0e4d7357890ebd069d53ed9d4abf61eaee7a6640e8bb8bc324e1e1f7"
+    ],
+    "browser-permissions-router.ts": [
+      "browser-permissions-router.ts",
+      "b76649fcd3eb56512d68afc11b9de16915fcc1a636c02cfc7ad04d464ae42df7"
+    ],
+    "browser-permissions.mjs": [
+      "browser-permissions.mjs",
+      "c24e777334602de16abf8f65563696db43e2925ccfac3a01f8bb78e9474d3582"
+    ],
+    "connector-instructions.mjs": [
+      "connector-instructions.mjs",
+      "852bc10a9e1087e25d8f4d789ab72b171b63ee12a532659fa9c749199f703e9d"
+    ],
+    "dot-attachment-forwarding.mjs": [
+      "Deployment/sources/ladybird-dot-forwarder/dot-attachment-forwarding.mjs",
+      "ae13eabe4636e6ffa800898eeb6abf87e98d1ca37eba26aed2f8de518c8a02a5"
+    ],
+    "dot-document-approval.ts": [
+      "dot-document-approval.ts",
+      "03dee19778409d829e319b33c166316d1e4152e3478d7032dc6a3ce887ed46ea"
+    ],
+    "dot-event-delivery.mjs": [
+      "dot-event-delivery.mjs",
+      "5a1f02d0915299c2861d19b9d30e2ee2ddb6df66b46e2584fa055d736d95faa2"
+    ],
+    "dot-forwarder.mjs": [
+      "Deployment/sources/ladybird-private-browser/dot-forwarder.mjs",
+      "29d6a3db27cfa4d074ae9338df54c9ce9ca5448ac5b8fcf3d51ce4bb384b96d8"
+    ],
+    "dot-native-tools.mjs": [
+      "dot-native-tools.mjs",
+      "8704d47bf2790c765cd41a4be9dedb294ef8f0c481d4514c572e99fb61bf67ed"
+    ],
+    "dot-pdf-event.ts": [
+      "dot-pdf-event.ts",
+      "85cc0fe67a1490f6946acab1f73fed9f44f9e25a01c1bf0ecd0e1808d776680d"
+    ],
+    "dot-self-pdf-forwarder.mjs": [
+      "dot-self-pdf-forwarder.mjs",
+      "58afcdcb568ac2bb6ac48d3fa4d2abaf452d988b9ee2e569f1d21954a2a23caf"
+    ],
+    "dot-tab-review.ts": [
+      "dot-tab-review.ts",
+      "b9dce1bc1a5430ff1971e03b0b024785796c1b9ed6b5facd1fb3a55d811ee1fb"
+    ],
+    "dot-totp-auth.mjs": [
+      "dot-totp-auth.mjs",
+      "23945b368e4fae013cd244320fa13c095720ef13986e640c1978704914a28c4c"
+    ],
+    "dot-whatsapp-directory.mjs": [
+      "Deployment/sources/ladybird-private-browser/dot-whatsapp-directory.mjs",
+      "33cb5cd0512341426d1975cc31c5fb5a8f35e44dac35a80b34090999181bcb69"
+    ],
+    "dot-whatsapp-profiles.mjs": [
+      "dot-whatsapp-profiles.mjs",
+      "314582fc88b492867acce04f125d9fa6cd2a978d1661604539965bb34c9bf515"
+    ],
+    "dot-whatsapp-tools.ts": [
+      "dot-whatsapp-tools.ts",
+      "9888c370a547afc2988d689cd4c45a577faec1206c88748705f68d22bff17603"
+    ],
+    "event-authorization.ts": [
+      "event-authorization.ts",
+      "d9c444361f2a74dbd2a2f8d9792b012f1e8f00bece3d608b6ad000e3a2a34fe5"
+    ],
+    "event-delivery.ts": [
+      "event-delivery.ts",
+      "dfc4407d0a7c0abba16ec7198acba0a98f6c084ce33529a15b556e0c8a506399"
+    ],
+    "event-envelope.mjs": [
+      "event-envelope.mjs",
+      "2607a3f65f44955251b5e308e10d10c9dfd694b63cfbba463f7c4c41ca35bc1a"
+    ],
+    "event-queue-suspension.mjs": [
+      "event-queue-suspension.mjs",
+      "ea67ce32d03bc0be10a024e8c3e03018f30166b2ca1821bd7b33ba3b76eebf79"
+    ],
+    "event-routing.ts": [
+      "event-routing.ts",
+      "d81a54970bf7578a982eecfa5b61954a6ea4b92884353504d4f3e1195be3ec01"
+    ],
+    "generic_tab_review.py": [
+      "Deployment/sources/shared/generic_tab_review.py",
+      "329b8fcfb3b7f498ff7a8fb1193e88480d0eee332e4a6d29b6713ff2749379af"
+    ],
+    "human-session-auth.mjs": [
+      "human-session-auth.mjs",
+      "0266a6da0a33c15946c41fa4c318e31f61cb0a4c2350caf47ea307a4a614980d"
+    ],
+    "human_approval_relay.py": [
+      "human_approval_relay.py",
+      "824b629daeca3ee05d2724bb38e200bdec88f8cdc900643e59301134ff8b5fa7"
+    ],
+    "legacy-event-scopes.ts": [
+      "legacy-event-scopes.ts",
+      "3c3b358dce34f364ef0d991c44e72896007297507cd8e3a01db656ad5633d8c4"
+    ],
+    "linkedin_publication.py": [
+      "Deployment/sources/shared/linkedin_publication.py.in",
+      "6b4eba214fc44f7b8263400bad8417d3bdc091aa35d331497432c80a7da8fd4b"
+    ],
+    "linkedin_tab_surface.py": [
+      "Deployment/sources/shared/linkedin_tab_surface.py",
+      "89b7087a6b1950fd19c6bbcac416a983bb0ae1007fb63a304337c707cbcbb432"
+    ],
+    "live_form_view.py": [
+      "live_form_view.py",
+      "c4941ad5d3bdb6d7de9f9768c9ec4a8982d8203886bfb20dd6c9b717394a1f5d"
+    ],
+    "mcp-events.ts": [
+      "mcp-events.ts",
+      "7b28764204c0ffc2815526cd65275e4ffa6b927d8cd9110de139d58c8c43a4d9"
+    ],
+    "mcp-resource-http.mjs": [
+      "mcp-resource-http.mjs",
+      "3be99c46dcc9b3455c0c3c4980b273ef74607ff2c2faf9004b54f2f0110254aa"
+    ],
+    "native-resource-client.mjs": [
+      "native-resource-client.mjs",
+      "0046b2bc9265025f9f03b3a0cedb09ae083138bdfb55f9c45be895bd964f9ddb"
+    ],
+    "native-resource-events.mjs": [
+      "native-resource-events.mjs",
+      "5920873048e82c06b56bd4196726bb9eca8269f37e248ad35545259afe1775d0"
+    ],
+    "native-resource-relay.mjs": [
+      "native-resource-relay.mjs",
+      "0e6eb0630f799ee529fd58ec8d1d384c8b560e83e46a9114bcf10fd788c75771"
+    ],
+    "native-review-dispatch.mjs": [
+      "native-review-dispatch.mjs",
+      "e884506bdcfff7578a9ed4c5c525d661f02c351515620fcc8d3e0e5294945ca7"
+    ],
+    "native-tool-errors.mjs": [
+      "native-tool-errors.mjs",
+      "2f67e241ec4299e8dbb91e4f6203c09a29be0e66ccd86880ba4dc81e099f665e"
+    ],
+    "native-workflow-skills.mjs": [
+      "native-workflow-skills.mjs",
+      "9529e520bceab7d364e7e30e1f86ee084eb26a3285e35f6681cd7ee7ca2791c7"
+    ],
+    "native_human_glue.py": [
+      "native_human_glue.py",
+      "683c02664d9c8457020630963eb216f3439ac3a5f953fbb6ab6a6943a2a49531"
+    ],
+    "package-lock.json": [
+      "package-lock.json",
+      "0a886b793c78ad88e4c85cb19b630ea3a7788419090e5451d88cf296e9d0fef1"
+    ],
+    "package.json": [
+      "package.json",
+      "413b0bfe2214fca4f2b04d700d42c02293266c2924e2abc2178b0bfcc6e2291c"
+    ],
+    "pdf-tool-result.mjs": [
+      "pdf-tool-result.mjs",
+      "ee6f748b2acf42c0ad2720c4dc70c0b06e7634e63c96692e343da5bebd56e552"
+    ],
+    "personal-inbox-id.mjs": [
+      "Deployment/sources/ladybird-private-browser/personal-inbox-id.mjs",
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "personal.mjs": [
+      "Deployment/sources/ladybird-private-browser/personal.mjs",
+      "c67ddfa40ae5d5bdcf779b1119401d39092597934c7b3129c992bde9415fc9aa"
+    ],
+    "prepare-dot-subscription.py": [
+      "prepare-dot-subscription.py",
+      "fa3db66d3fc2e6bab213c43814e892eb40acb7d74750ce5c8545b5cf27ac7418"
+    ],
+    "published-attachment-access.mjs": [
+      "published-attachment-access.mjs",
+      "dc559516aca822ebc076c602a8feaa6a1a9ff29b122d3cfdd08dd9121bd80aaa"
+    ],
+    "published-attachment-router.ts": [
+      "published-attachment-router.ts",
+      "144c6d214703e021c4f15628da7a0e306df2d55fd00fc6180ce53893ccd041a3"
+    ],
+    "resource-event-contract.mjs": [
+      "resource-event-contract.mjs",
+      "6c3b140d1b7686859aa4ac9cdbf741a8bc1e275854f434dadf0b36db2ec8fff5"
+    ],
+    "resource-event-source.mjs": [
+      "resource-event-source.mjs",
+      "2e38c14b50de672b2dda35f6e9585249e5c4451c5b37ce11151523ed44f09093"
+    ],
+    "review-http.mjs": [
+      "review-http.mjs",
+      "7db51c9eaf40f796a2414c5bd74c51a4533b8dc36ba4012eb3abec92ecce720a"
+    ],
+    "review_websockify.py": [
+      "review_websockify.py",
+      "e5958e3b82e350bfd171fad2d925a4e3b8c5da7f1ae59c9fdb08dcc87516cf38"
+    ],
+    "selected-chat-event.mjs": [
+      "selected-chat-event.mjs",
+      "c0c83cbd9f840b6e9d6a54e47513afabd885fb9d4dce6cb307240414c27b9a7f"
+    ],
+    "start-browser": [
+      "Deployment/sources/shared/start-browser",
+      "9ba82c6ca44ac1950dd848e92975bb450ad807fcb020dc9787e5d4b7d0daa262"
+    ],
+    "start-display": [
+      "Deployment/sources/shared/start-display.in",
+      "913b7d39e551d3eb89c0ad3270c8b7e298113fbfd6e8b92e30110f7a8f0ba3f2"
+    ],
+    "tab_review_bridge.py": [
+      "Deployment/sources/shared/tab_review_bridge.py",
+      "e03db9f9ed88c0a95a4dc5d5e4dcdccb54f48f07e1b9d4f5455179cf2f342236"
+    ],
+    "tab_review_rfb.py": [
+      "tab_review_rfb.py",
+      "dc157b706333ffdfa456d0590ee40801319a8a91c24723490e96d9f2bf79b788"
+    ],
+    "whatsapp-attachment-events.js": [
+      "Deployment/sources/ladybird-dot-forwarder/whatsapp-attachment-events.js",
+      "7c1ba0e721a830e7b113b20351d8c0a39ed3a2b955eb8392a8eddd7fc2b333ab"
+    ],
+    "whatsapp-chat-events.js": [
+      "whatsapp-chat-events.js",
+      "69e02b3939077ff055c50c174395288f7a74c88a0342e95affef1101f9fd0030"
+    ],
+    "whatsapp-pdf-identity.js": [
+      "whatsapp-pdf-identity.js",
+      "028b47f4ead175cf5b9b379958152f9340fc195e481e0817da18e4dc073e030c"
+    ],
+    "whatsapp-read-mcp.py": [
+      "Deployment/sources/shared/whatsapp-read-mcp.py.in",
+      "e7c0fceaa7c4aa1a0db6f2b072272db265d0a5cfbf5e4561ba52c5f1cd6a338a"
+    ],
+    "whatsapp-selected-chats.js": [
+      "whatsapp-selected-chats.js",
+      "97517bd6241f60b7db44d53a2254a0e9c695b3f282947d86ee9edd47ae095b60"
+    ],
+    "whatsapp-self-pdfs.js": [
+      "whatsapp-self-pdfs.js",
+      "52bbda7b8ed9ad22bbbd2b024a8d0666b2e386302a04ff721995151e863ecf63"
+    ],
+    "whatsapp-self-signal.js": [
+      "whatsapp-self-signal.js",
+      "1b4f5513d2c4c852d7b185ddbdc88d591fca29e8b04a2b497b4c1a9c042578b2"
+    ],
+    "whatsapp_document_policy.py": [
+      "Deployment/sources/shared/whatsapp_document_policy.py",
+      "4f2380ffcb17f18d06dcc7f52dac968df4d62a29a6f1dbf687f58bd0a916e2be"
+    ],
+    "whatsapp_pairing_view.py": [
+      "whatsapp_pairing_view.py",
+      "36c8b69df20b7767342c4e16c575d51050b0824d9bce3e0a3cb2c67d3d46bf0b"
+    ]
+  },
+  "ladybird-private-mcp-gateway": {
+    "agent_permission_policy.py": [
+      "agent_permission_policy.py",
+      "9074c26de55dd2d7be60ad394e2a74fa89fb91fc688b8ed1d9eaec5e2c41fcbd"
+    ],
+    "attachment_archive.py": [
+      "attachment_archive.py",
+      "fe41db36a29042bc88e7a013845e8f60162317ad1c60f63b281468cb88a6f69a"
+    ],
+    "bootstrap-browser-tabs.py": [
+      "bootstrap-browser-tabs.py",
+      "379d5aec0e4d7357890ebd069d53ed9d4abf61eaee7a6640e8bb8bc324e1e1f7"
+    ],
+    "browser-permissions-router.ts": [
+      "browser-permissions-router.ts",
+      "b76649fcd3eb56512d68afc11b9de16915fcc1a636c02cfc7ad04d464ae42df7"
+    ],
+    "browser-permissions.mjs": [
+      "browser-permissions.mjs",
+      "c24e777334602de16abf8f65563696db43e2925ccfac3a01f8bb78e9474d3582"
+    ],
+    "connector-instructions.mjs": [
+      "connector-instructions.mjs",
+      "852bc10a9e1087e25d8f4d789ab72b171b63ee12a532659fa9c749199f703e9d"
+    ],
+    "dot-attachment-forwarding.mjs": [
+      "Deployment/sources/ladybird-dot-forwarder/dot-attachment-forwarding.mjs",
+      "ae13eabe4636e6ffa800898eeb6abf87e98d1ca37eba26aed2f8de518c8a02a5"
+    ],
+    "dot-document-approval.ts": [
+      "dot-document-approval.ts",
+      "03dee19778409d829e319b33c166316d1e4152e3478d7032dc6a3ce887ed46ea"
+    ],
+    "dot-event-delivery.mjs": [
+      "dot-event-delivery.mjs",
+      "5a1f02d0915299c2861d19b9d30e2ee2ddb6df66b46e2584fa055d736d95faa2"
+    ],
+    "dot-forwarder.mjs": [
+      "Deployment/sources/ladybird-private-browser/dot-forwarder.mjs",
+      "29d6a3db27cfa4d074ae9338df54c9ce9ca5448ac5b8fcf3d51ce4bb384b96d8"
+    ],
+    "dot-native-tools.mjs": [
+      "dot-native-tools.mjs",
+      "8704d47bf2790c765cd41a4be9dedb294ef8f0c481d4514c572e99fb61bf67ed"
+    ],
+    "dot-pdf-event.ts": [
+      "dot-pdf-event.ts",
+      "85cc0fe67a1490f6946acab1f73fed9f44f9e25a01c1bf0ecd0e1808d776680d"
+    ],
+    "dot-self-pdf-forwarder.mjs": [
+      "dot-self-pdf-forwarder.mjs",
+      "58afcdcb568ac2bb6ac48d3fa4d2abaf452d988b9ee2e569f1d21954a2a23caf"
+    ],
+    "dot-tab-review.ts": [
+      "dot-tab-review.ts",
+      "b9dce1bc1a5430ff1971e03b0b024785796c1b9ed6b5facd1fb3a55d811ee1fb"
+    ],
+    "dot-totp-auth.mjs": [
+      "dot-totp-auth.mjs",
+      "23945b368e4fae013cd244320fa13c095720ef13986e640c1978704914a28c4c"
+    ],
+    "dot-whatsapp-directory.mjs": [
+      "Deployment/sources/ladybird-private-browser/dot-whatsapp-directory.mjs",
+      "33cb5cd0512341426d1975cc31c5fb5a8f35e44dac35a80b34090999181bcb69"
+    ],
+    "dot-whatsapp-profiles.mjs": [
+      "dot-whatsapp-profiles.mjs",
+      "314582fc88b492867acce04f125d9fa6cd2a978d1661604539965bb34c9bf515"
+    ],
+    "dot-whatsapp-tools.ts": [
+      "dot-whatsapp-tools.ts",
+      "9888c370a547afc2988d689cd4c45a577faec1206c88748705f68d22bff17603"
+    ],
+    "event-authorization.ts": [
+      "event-authorization.ts",
+      "d9c444361f2a74dbd2a2f8d9792b012f1e8f00bece3d608b6ad000e3a2a34fe5"
+    ],
+    "event-delivery.ts": [
+      "event-delivery.ts",
+      "dfc4407d0a7c0abba16ec7198acba0a98f6c084ce33529a15b556e0c8a506399"
+    ],
+    "event-envelope.mjs": [
+      "event-envelope.mjs",
+      "2607a3f65f44955251b5e308e10d10c9dfd694b63cfbba463f7c4c41ca35bc1a"
+    ],
+    "event-queue-suspension.mjs": [
+      "event-queue-suspension.mjs",
+      "ea67ce32d03bc0be10a024e8c3e03018f30166b2ca1821bd7b33ba3b76eebf79"
+    ],
+    "event-routing.ts": [
+      "event-routing.ts",
+      "d81a54970bf7578a982eecfa5b61954a6ea4b92884353504d4f3e1195be3ec01"
+    ],
+    "generic_tab_review.py": [
+      "Deployment/sources/shared/generic_tab_review.py",
+      "329b8fcfb3b7f498ff7a8fb1193e88480d0eee332e4a6d29b6713ff2749379af"
+    ],
+    "human-session-auth.mjs": [
+      "human-session-auth.mjs",
+      "0266a6da0a33c15946c41fa4c318e31f61cb0a4c2350caf47ea307a4a614980d"
+    ],
+    "human_approval_relay.py": [
+      "human_approval_relay.py",
+      "824b629daeca3ee05d2724bb38e200bdec88f8cdc900643e59301134ff8b5fa7"
+    ],
+    "legacy-event-scopes.ts": [
+      "legacy-event-scopes.ts",
+      "3c3b358dce34f364ef0d991c44e72896007297507cd8e3a01db656ad5633d8c4"
+    ],
+    "linkedin_publication.py": [
+      "Deployment/sources/shared/linkedin_publication.py.in",
+      "6b4eba214fc44f7b8263400bad8417d3bdc091aa35d331497432c80a7da8fd4b"
+    ],
+    "linkedin_tab_surface.py": [
+      "Deployment/sources/shared/linkedin_tab_surface.py",
+      "89b7087a6b1950fd19c6bbcac416a983bb0ae1007fb63a304337c707cbcbb432"
+    ],
+    "live_form_view.py": [
+      "live_form_view.py",
+      "c4941ad5d3bdb6d7de9f9768c9ec4a8982d8203886bfb20dd6c9b717394a1f5d"
+    ],
+    "mcp-events.ts": [
+      "mcp-events.ts",
+      "7b28764204c0ffc2815526cd65275e4ffa6b927d8cd9110de139d58c8c43a4d9"
+    ],
+    "mcp-resource-http.mjs": [
+      "mcp-resource-http.mjs",
+      "3be99c46dcc9b3455c0c3c4980b273ef74607ff2c2faf9004b54f2f0110254aa"
+    ],
+    "native-resource-client.mjs": [
+      "native-resource-client.mjs",
+      "0046b2bc9265025f9f03b3a0cedb09ae083138bdfb55f9c45be895bd964f9ddb"
+    ],
+    "native-resource-events.mjs": [
+      "native-resource-events.mjs",
+      "5920873048e82c06b56bd4196726bb9eca8269f37e248ad35545259afe1775d0"
+    ],
+    "native-resource-relay.mjs": [
+      "native-resource-relay.mjs",
+      "0e6eb0630f799ee529fd58ec8d1d384c8b560e83e46a9114bcf10fd788c75771"
+    ],
+    "native-review-dispatch.mjs": [
+      "native-review-dispatch.mjs",
+      "e884506bdcfff7578a9ed4c5c525d661f02c351515620fcc8d3e0e5294945ca7"
+    ],
+    "native-skills/ladybird-connector-guide/SKILL.md": [
+      "Deployment/sources/ladybird-private-mcp-gateway/native-skills/ladybird-connector-guide/SKILL.md",
+      "fae621a64c829be924f702589f9b4be460dec6daacc1f2a68c3362a4ca153daf"
+    ],
+    "native-skills/ladybird-connector-guide/references/native-tools.md": [
+      "Deployment/sources/ladybird-private-mcp-gateway/native-skills/ladybird-connector-guide/references/native-tools.md",
+      "59ea07aa6f344019e6bca266585a444344213d42efa6ba315df346acfe5d2661"
+    ],
+    "native-skills/linkedin-draft-native/SKILL.md": [
+      "Deployment/sources/ladybird-private-mcp-gateway/native-skills/linkedin-draft-native/SKILL.md",
+      "c9fa5bf8165bdb3180beb403b8f675b9081fa5e41bdc23c30e2c6fbfd6ca7fb2"
+    ],
+    "native-skills/linkedin-feed-native/SKILL.md": [
+      "Deployment/sources/ladybird-private-mcp-gateway/native-skills/linkedin-feed-native/SKILL.md",
+      "859b7a17317b1282e042e54c60e7b933162b920fdbdbae6f3a08476c7f58976d"
+    ],
+    "native-skills/linkedin-newsletter-metrics-native/SKILL.md": [
+      "Deployment/sources/ladybird-private-mcp-gateway/native-skills/linkedin-newsletter-metrics-native/SKILL.md",
+      "99ffdf519fb524284b2237ece1a307481919ee3bbe37d54c194206cd34c74ff8"
+    ],
+    "native-skills/linkedin-newsletter-ranking-native/SKILL.md": [
+      "Deployment/sources/ladybird-private-mcp-gateway/native-skills/linkedin-newsletter-ranking-native/SKILL.md",
+      "bf3942b4460bc54fafe952256ecc9f0d81b293196ed9c4a46c091c5667c13541"
+    ],
+    "native-skills/linkedin-profile-native/SKILL.md": [
+      "Deployment/sources/ladybird-private-mcp-gateway/native-skills/linkedin-profile-native/SKILL.md",
+      "23ec17406188e67fe77a63b47200d46314cc5748e5bf3916737d00db9aa8939c"
+    ],
+    "native-skills/linkedin-publish-native/SKILL.md": [
+      "Deployment/sources/ladybird-private-mcp-gateway/native-skills/linkedin-publish-native/SKILL.md",
+      "2e568290485f094188596e76ec54df2d0a3d49c876d7c31f3cce86a59c4beaa0"
+    ],
+    "native-skills/whatsapp-chats-native/SKILL.md": [
+      "native-skills/whatsapp-chats-native/SKILL.md",
+      "6c159ff724e7eee45f0997192ef7d9414c84e6ef3e7ba238e328a4b7f303d416"
+    ],
+    "native-skills/whatsapp-compose-native/SKILL.md": [
+      "Deployment/sources/ladybird-private-mcp-gateway/native-skills/whatsapp-compose-native/SKILL.md",
+      "1fa40e2106b407ca251ba40ca51096715da95429c975eba3a1b885ecb7b57cd8"
+    ],
+    "native-skills/whatsapp-files-native/SKILL.md": [
+      "native-skills/whatsapp-files-native/SKILL.md",
+      "93a437bbdb0af7f5605ba5a1aa96ef9f84b3d0a5d29566cff84b16e272f56ae5"
+    ],
+    "native-tool-errors.mjs": [
+      "native-tool-errors.mjs",
+      "2f67e241ec4299e8dbb91e4f6203c09a29be0e66ccd86880ba4dc81e099f665e"
+    ],
+    "native-workflow-skills.mjs": [
+      "native-workflow-skills.mjs",
+      "9529e520bceab7d364e7e30e1f86ee084eb26a3285e35f6681cd7ee7ca2791c7"
+    ],
+    "native_human_glue.py": [
+      "native_human_glue.py",
+      "683c02664d9c8457020630963eb216f3439ac3a5f953fbb6ab6a6943a2a49531"
+    ],
+    "package-lock.json": [
+      "package-lock.json",
+      "0a886b793c78ad88e4c85cb19b630ea3a7788419090e5451d88cf296e9d0fef1"
+    ],
+    "package.json": [
+      "package.json",
+      "413b0bfe2214fca4f2b04d700d42c02293266c2924e2abc2178b0bfcc6e2291c"
+    ],
+    "pdf-tool-result.mjs": [
+      "pdf-tool-result.mjs",
+      "ee6f748b2acf42c0ad2720c4dc70c0b06e7634e63c96692e343da5bebd56e552"
+    ],
+    "personal-inbox-id.mjs": [
+      "Deployment/sources/ladybird-private-browser/personal-inbox-id.mjs",
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "personal.mjs": [
+      "Deployment/sources/ladybird-private-browser/personal.mjs",
+      "c67ddfa40ae5d5bdcf779b1119401d39092597934c7b3129c992bde9415fc9aa"
+    ],
+    "prepare-dot-subscription.py": [
+      "prepare-dot-subscription.py",
+      "fa3db66d3fc2e6bab213c43814e892eb40acb7d74750ce5c8545b5cf27ac7418"
+    ],
+    "published-attachment-access.mjs": [
+      "published-attachment-access.mjs",
+      "dc559516aca822ebc076c602a8feaa6a1a9ff29b122d3cfdd08dd9121bd80aaa"
+    ],
+    "published-attachment-router.ts": [
+      "published-attachment-router.ts",
+      "144c6d214703e021c4f15628da7a0e306df2d55fd00fc6180ce53893ccd041a3"
+    ],
+    "resource-event-contract.mjs": [
+      "resource-event-contract.mjs",
+      "6c3b140d1b7686859aa4ac9cdbf741a8bc1e275854f434dadf0b36db2ec8fff5"
+    ],
+    "resource-event-source.mjs": [
+      "resource-event-source.mjs",
+      "2e38c14b50de672b2dda35f6e9585249e5c4451c5b37ce11151523ed44f09093"
+    ],
+    "review-http.mjs": [
+      "review-http.mjs",
+      "7db51c9eaf40f796a2414c5bd74c51a4533b8dc36ba4012eb3abec92ecce720a"
+    ],
+    "review_websockify.py": [
+      "review_websockify.py",
+      "e5958e3b82e350bfd171fad2d925a4e3b8c5da7f1ae59c9fdb08dcc87516cf38"
+    ],
+    "selected-chat-event.mjs": [
+      "selected-chat-event.mjs",
+      "c0c83cbd9f840b6e9d6a54e47513afabd885fb9d4dce6cb307240414c27b9a7f"
+    ],
+    "skills/bindings.json": [
+      "Deployment/sources/ladybird-private-mcp-gateway/skills/bindings.json",
+      "e5ecbbd466f7d165817d5931c3a80be92957d60a134346bdf486497b801ba2c6"
+    ],
+    "skills/documentos-whatsapp/SKILL.md": [
+      "Deployment/sources/ladybird-private-mcp-gateway/skills/documentos-whatsapp/SKILL.md",
+      "7bef0b60c027a470ee9e59f7d6112584a1189a67ca8a9da67c376a99199c0eab"
+    ],
+    "start-browser": [
+      "Deployment/sources/shared/start-browser",
+      "9ba82c6ca44ac1950dd848e92975bb450ad807fcb020dc9787e5d4b7d0daa262"
+    ],
+    "start-display": [
+      "Deployment/sources/shared/start-display.in",
+      "913b7d39e551d3eb89c0ad3270c8b7e298113fbfd6e8b92e30110f7a8f0ba3f2"
+    ],
+    "tab_review_bridge.py": [
+      "Deployment/sources/shared/tab_review_bridge.py",
+      "e03db9f9ed88c0a95a4dc5d5e4dcdccb54f48f07e1b9d4f5455179cf2f342236"
+    ],
+    "tab_review_rfb.py": [
+      "tab_review_rfb.py",
+      "dc157b706333ffdfa456d0590ee40801319a8a91c24723490e96d9f2bf79b788"
+    ],
+    "whatsapp-attachment-events.js": [
+      "Deployment/sources/ladybird-dot-forwarder/whatsapp-attachment-events.js",
+      "7c1ba0e721a830e7b113b20351d8c0a39ed3a2b955eb8392a8eddd7fc2b333ab"
+    ],
+    "whatsapp-chat-events.js": [
+      "whatsapp-chat-events.js",
+      "69e02b3939077ff055c50c174395288f7a74c88a0342e95affef1101f9fd0030"
+    ],
+    "whatsapp-pdf-identity.js": [
+      "whatsapp-pdf-identity.js",
+      "028b47f4ead175cf5b9b379958152f9340fc195e481e0817da18e4dc073e030c"
+    ],
+    "whatsapp-read-mcp.py": [
+      "Deployment/sources/shared/whatsapp-read-mcp.py.in",
+      "e7c0fceaa7c4aa1a0db6f2b072272db265d0a5cfbf5e4561ba52c5f1cd6a338a"
+    ],
+    "whatsapp-selected-chats.js": [
+      "whatsapp-selected-chats.js",
+      "97517bd6241f60b7db44d53a2254a0e9c695b3f282947d86ee9edd47ae095b60"
+    ],
+    "whatsapp-self-pdfs.js": [
+      "whatsapp-self-pdfs.js",
+      "52bbda7b8ed9ad22bbbd2b024a8d0666b2e386302a04ff721995151e863ecf63"
+    ],
+    "whatsapp-self-signal.js": [
+      "whatsapp-self-signal.js",
+      "1b4f5513d2c4c852d7b185ddbdc88d591fca29e8b04a2b497b4c1a9c042578b2"
+    ],
+    "whatsapp_document_policy.py": [
+      "Deployment/sources/shared/whatsapp_document_policy.py",
+      "4f2380ffcb17f18d06dcc7f52dac968df4d62a29a6f1dbf687f58bd0a916e2be"
+    ],
+    "whatsapp_pairing_view.py": [
+      "whatsapp_pairing_view.py",
+      "36c8b69df20b7767342c4e16c575d51050b0824d9bce3e0a3cb2c67d3d46bf0b"
+    ]
+  }
+}

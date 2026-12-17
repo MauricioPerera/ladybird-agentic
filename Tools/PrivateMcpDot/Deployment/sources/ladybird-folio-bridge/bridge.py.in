@@ -1,0 +1,107 @@
+import tempfile,subprocess,os,time,base64,secrets,hashlib,hmac,json,datetime as dt,requests,sqlite3,threading,sys,urllib.parse as u
+from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
+from pathlib import Path
+os.umask(0o077)
+roots={'folio':'@@FOLIO_ORIGIN@@'}
+headers={'User-Agent':'Mozilla/5.0 LadybirdFolio/1.0'}
+def read(name,default=None):
+ p=Path(name)
+ return json.loads(p.read_text()) if p.exists() else default
+def save(name,data):
+ t=Path(name+'.tmp')
+ t.write_text(json.dumps(data))
+ t.replace(name)
+def post(url,**kw):
+ r=requests.post(url,headers=headers,timeout=30,allow_redirects=False,**kw)
+ r.raise_for_status()
+ return r.json()
+def begin(k):
+ uri='http://127.0.0.1:16283/folio'
+ c=read(k+'.client')
+ if not c:
+  c=post(roots[k]+'/register',json=dict(redirect_uris=[uri],client_name='Ladybird Folio Personal',grant_types=['authorization_code','refresh_token'],response_types=['code'],token_endpoint_auth_method='none'))
+  save(k+'.client',c)
+ v=secrets.token_urlsafe(48)
+ state=secrets.token_urlsafe(32)
+ save(k+'.pending',dict(v=v,state=state,end=time.time()+1200))
+ print(roots[k]+'/authorize?'+u.urlencode(dict(client_id=c['client_id'],redirect_uri=uri,resource=roots[k]+'/mcp',response_type='code',scope='folio:read folio:write offline_access',state=state,code_challenge_method='S256',code_challenge=base64.urlsafe_b64encode(hashlib.sha256(v.encode()).digest()).decode().rstrip('='))))
+lock=threading.Lock()
+def token(k,query=None):
+ with lock:
+  c=read(k+'.client')
+  args=dict(client_id=c['client_id'],resource=roots[k]+'/mcp')
+  if query is not None:
+   p=read(k+'.pending')
+   if not p or time.time()>p['end'] or not secrets.compare_digest(p['state'],query['state'][0]):raise ValueError()
+   args.update(grant_type='authorization_code',code=query['code'][0],code_verifier=p['v'],redirect_uri=c['redirect_uris'][0])
+  else:
+   old=read(k+'.token')
+   if old['until']>time.time()+300:return old['access_token']
+   args.update(grant_type='refresh_token',refresh_token=old['refresh_token'])
+  t=post(roots[k]+'/token',data=args)
+  t['until']=time.time()+int(t.get('expires_in',3600))
+  if query is None:t.setdefault('refresh_token',args['refresh_token'])
+  save(k+'.token',t)
+  if query is not None:Path(k+'.pending').unlink()
+  return t['access_token']
+def rpc(k,method,params):
+ h={**headers,'Authorization':'Bearer '+token(k),'Accept':'application/json, text/event-stream','MCP-Protocol-Version':'2025-06-18'}
+ r=requests.post(roots[k]+'/mcp',headers=h,json=dict(jsonrpc='2.0',id=1,method=method,params=params),timeout=55,allow_redirects=False)
+ r.raise_for_status()
+ obj=next((json.loads(x[5:]) for x in r.text.splitlines() if x.startswith('data:')),None) if 'text/event-stream' in r.headers.get('Content-Type','') else r.json()
+ if 'error' in obj:raise ValueError('rpc '+str(obj['error'].get('code')))
+ return obj['result']
+def folio(name,**args):
+ r=rpc('folio','tools/call',dict(name='folio_'+name,arguments=args))
+ if r.get('isError'):raise ValueError('folio '+name)
+ return r.get('structuredContent') or json.loads(r['content'][0]['text'])
+def db():
+ d=sqlite3.connect('events.db',timeout=10)
+ d.execute('pragma secure_delete=on')
+ return d
+def transcribe(path):
+ with tempfile.TemporaryDirectory(dir='.') as folder:
+  wav=Path(folder)/'voice.wav'
+  subprocess.run(['ffmpeg','-nostdin','-v','error','-protocol_whitelist','pipe','-i','pipe:0','-map','0:a:0','-vn','-ac','1','-ar','16000','-t','1801',str(wav)],input=path.read_bytes(),capture_output=True,timeout=90,check=True)
+  if wav.stat().st_size>1800*32000+256:raise ValueError()
+  result=subprocess.run(['/usr/local/libexec/ladybird-private-ui/whisper-cli','-m','/usr/local/share/ladybird-private-mcp/ggml-base.bin','-f',str(wav),'-l','auto','-t','2','-ng','-np','-nt'],capture_output=True,check=True,timeout=1800)
+  text=result.stdout.decode('utf8').strip()
+  if not text:raise ValueError()
+  return text
+class Handler(BaseHTTPRequestHandler):
+ def log_message(self,*a):pass
+ def reply(self,n,m):
+  self.send_response(n)
+  self.send_header('Content-Type','application/json')
+  self.send_header('Cache-Control','no-store')
+  self.send_header('Referrer-Policy','no-referrer')
+  self.end_headers()
+  self.wfile.write(json.dumps(m).encode())
+ def do_POST(self):
+  import migracion
+  return migracion.mirror(self,sys.modules[__name__])
+ def do_GET(self):
+  url=u.urlparse(self.path)
+  k={'/folio':'folio'}.get(url.path)
+  if not k:return self.reply(404,{})
+  try:token(k,u.parse_qs(url.query))
+  except Exception as e:
+   print('auth',k,type(e).__name__,flush=True)
+   return self.reply(400,'No se pudo validar la solicitud.')
+  self.reply(200,k+' conectado. Puedes cerrar esta ventana.')
+
+def connect():
+ if len(sys.argv)>1:
+  if sys.argv[1]=='folio':return begin('folio')
+  if sys.argv[1]=='check':
+   c=folio('contract')
+   if not c.get('write') or not c.get('project','').startswith('proyectos/'):raise ValueError('Folio sin escritura')
+   print('Folio conectado a',c['project'])
+   return
+  raise SystemExit(2)
+ import personal,migracion
+ migracion.start(sys.modules[__name__])
+ personal.start(sys.modules[__name__])
+ ThreadingHTTPServer(('127.0.0.1',16283),Handler).serve_forever()
+
+if __name__=='__main__':connect()

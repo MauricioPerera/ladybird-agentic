@@ -1,0 +1,198 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Router, urlencoded } from "express";
+import type { Response } from "express";
+import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
+const base = "/ladybird/linkedin/";
+const idPattern = /^[A-Za-z0-9_-]{43}$/;
+const values = ["read_only", "approval", "full"] as const;
+const modeSchema = z.enum(values);
+const modeLabels = {
+    read_only: "Solo lectura",
+    approval: "Lectura y escritura con aprobación",
+    full: "Acceso completo",
+};
+const modeDescriptions = {
+    read_only: "Dot puede consultar la newsletter y sus estadísticas.",
+    approval: "Dot prepara la edición en Ladybird. Tú la ves en vivo y pulsas Publicar en la misma pestaña.",
+    full: "Dot puede preparar y publicar una edición cuando se lo pidas.",
+};
+const css =
+    "body{font:1rem system-ui,sans-serif;max-width:46rem;margin:3rem auto;padding:0 1rem}" +
+    "fieldset{border:1px solid #bbb;margin:1rem 0;padding:1rem}label{display:block;margin:.75rem 0}" +
+    "label small{display:block;margin:.25rem 0 .75rem 1.5rem}" +
+    "button,input{font:inherit;padding:.45rem}button{cursor:pointer}";
+const cssHash = createHash("sha256").update(css).digest("base64");
+const escape = (value: string) => value.replace(/[&<>"']/g, char => {
+    const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+    return entities[char];
+});
+
+async function gateway(request: Record<string, unknown>) {
+    const credentials = process.env.CREDENTIALS_DIRECTORY;
+    if (!credentials) throw new Error("No se encontró la credencial del conector.");
+    const token = readFileSync(join(credentials, "ladybird-document-approval"), "ascii").trim();
+    if (!/^[a-f0-9]{64}$/.test(token)) throw new Error("La credencial del conector no es válida.");
+    const response = await fetch("http://127.0.0.1:7331/internal/linkedin-publication", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+        redirect: "error",
+        signal: AbortSignal.timeout(["prepare_whatsapp_self_message", "open_whatsapp_self_review"].includes(String(request.action)) ? 20_000 : 7_000),
+    });
+    if (response.status === 410) return undefined;
+    if (!response.ok && response.status !== 409) throw new Error("El conector de publicación no está disponible.");
+    return await response.json() as Record<string, unknown>;
+}
+
+function page(res: Response, title: string, body: string, status = 200) {
+    return res.set({
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; style-src 'sha256-" + cssHash +
+            "'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        "Referrer-Policy": "same-origin",
+        "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex, nofollow, noarchive",
+    }).status(status).type("html").send(
+        '<!doctype html><html lang="es"><meta charset="utf-8">' +
+        '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+        "<style>" + css + "</style><title>" + title + "</title><main><h1>" + title + "</h1>" + body + "</main></html>"
+    );
+}
+
+const target = "<p>LinkedIn · Personal · <strong>@@NEWSLETTER_NAME@@</strong></p>";
+const otpField = '<label>Código de Google Authenticator <input name="otp" type="text" ' +
+    'inputmode="numeric" autocomplete="one-time-code" maxlength="12" required></label>';
+
+function verificationNotice(result: string) {
+    if (result === "locked") return "Demasiados intentos. Espera unos minutos.";
+    if (result === "inactive") return "Primero vincula Google Authenticator con el conector de Dot.";
+    return "Código incorrecto, vencido o utilizado. Prueba con el siguiente código de la app.";
+}
+
+export function linkedinPublicationRouter(origin: string, verify: (code: unknown) => string) {
+    const router = Router();
+    const title = "Permisos de LinkedIn";
+    router.all(base + "approve/:id", (_req, res) =>
+        page(res, "Borradores de LinkedIn", "<p>Pide a Dot un enlace para revisar la pestaña en vivo de Ladybird.</p>", 410)
+    );
+    router.all(base + "permissions/:id", urlencoded({ extended: false, limit: "1kb" }), async (req, res) => {
+        const id = req.params.id;
+        if (!req.secure || typeof id !== "string" || !idPattern.test(id) ||
+            !["GET", "HEAD", "POST"].includes(req.method)) {
+            return page(res, title, "<p>Enlace no disponible.</p>", 404);
+        }
+        if (req.method === "POST" && req.get("Origin") !== origin) {
+            return page(res, title, "<p>Abre el enlace desde Dot.</p>", 403);
+        }
+
+        function render(row: Record<string, unknown>, notice = "", status = 200) {
+            const message = notice ? '<p role="status">' + escape(notice) + "</p>" : "";
+            const field = values.map(mode =>
+                '<label><input type="radio" name="mode" value="' + mode + '" required' +
+                (row.mode === mode ? " checked" : "") + "> " + modeLabels[mode] +
+                "<small>" + modeDescriptions[mode] + "</small></label>"
+            ).join("");
+            return page(res, title, target + message + '<form method="post" action="' + base + 'permissions/' + id +
+                '"><fieldset><legend>Permiso para Dot</legend>' + field + "</fieldset>" + otpField +
+                '<button type="submit">Guardar permiso</button></form>', status);
+        }
+
+        try {
+            const row = await gateway({ action: "settings_view", id });
+            if (!row) return page(res, title, "<p>El enlace venció o ya se utilizó. Pide otro desde Dot.</p>", 410);
+            if (req.method !== "POST") return render(row);
+            const mode = modeSchema.safeParse(req.body?.mode);
+            if (!mode.success) return render(row, "Selecciona un permiso válido.", 400);
+            const otp = verify(req.body?.otp);
+            if (otp !== "accepted") return render(row, verificationNotice(otp), otp === "locked" ? 429 : 403);
+            const result = await gateway({ action: "settings_save", id, mode: mode.data });
+            if (!result) return page(res, title, "<p>El enlace venció. Pide otro desde Dot.</p>", 410);
+            if (typeof result.error === "string") return render(row, result.error, 409);
+            return page(res, title, target + "<p>Permiso guardado: <strong>" +
+                modeLabels[modeSchema.parse(result.mode)] + "</strong>.</p>");
+        } catch {
+            return page(res, title, "<p>El conector de publicación no está disponible en este momento.</p>", 503);
+        }
+    });
+    return router;
+}
+
+export function registerLinkedInPublicationTools(
+    mcp: McpServer,
+    accountIdFromAuth: (auth: AuthInfo) => string | undefined,
+    permissions?: { current: (profile: string, url: string) => unknown; request: (profile: string, url: string) => unknown }
+) {
+    const id = z.string().regex(idPattern);
+    const fail = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
+    async function call(auth: AuthInfo | undefined, request: Record<string, unknown>) {
+        if (!auth || !accountIdFromAuth(auth)) return fail("Se requiere la cuenta autorizada.");
+        try {
+            let result = await gateway(request);
+            if (request.action === "prepare" && result?.status === "preparing" && !result.review_url &&
+                typeof result.draft_id === "string") {
+                const draftId = result.draft_id;
+                const deadline = Date.now() + 24_000;
+                while (result.status === "preparing" && !result.review_url && Date.now() < deadline) {
+                    await sleep(900);
+                    const latest = await gateway({ action: "status", id: draftId });
+                    if (!latest) break;
+                    result = latest;
+                }
+            }
+            if (!result) return fail("La solicitud no está disponible.");
+            if (typeof result.error === "string") return fail(result.error);
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
+        } catch {
+            return fail(["prepare_whatsapp_self_message", "open_whatsapp_self_review"].includes(String(request.action))
+                ? "El conector de revisión de WhatsApp no está disponible."
+                : "El conector de publicación de LinkedIn no está disponible.");
+        }
+    }
+
+
+
+    mcp.registerTool("open_whatsapp_self_review", {
+        description: "Abre la vista interactiva privada de una sola pestaña para el chat de WhatsApp del usuario consigo mismo en Personal. " +
+            "Úsala cuando el usuario quiera adjuntar un archivo desde su PC o controlar ese chat en la vista. " +
+            "Devuelve review_url para que el usuario elija el archivo, vea la vista previa de WhatsApp y pulse Enviar por sí mismo. " +
+            "Entrégale el enlace y no lo abras en su lugar. Esta herramienta no escribe ni envía mensajes.",
+        inputSchema: {},
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    }, (_args, ctx) => call(ctx.authInfo, { action: "open_whatsapp_self_review" }));
+
+
+
+
+    mcp.registerTool("manage_linkedin_publishing", {
+        description: "Consulta el permiso actual para @@NEWSLETTER_NAME@@ en Personal. " +
+            "Cuando el usuario pida cambiarlo, usa settingsLink=true y entrégale el enlace HTTPS para que " +
+            "él elija el modo y confirme con Google Authenticator. No solicites ni leas sus códigos.",
+        inputSchema: { settingsLink: z.boolean().optional() },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    }, (args, ctx) => {
+        if (!ctx.authInfo || !accountIdFromAuth(ctx.authInfo)) return fail("Se requiere la cuenta autorizada.");
+        if (!permissions) return call(ctx.authInfo, { action: args.settingsLink ? "settings_link" : "policy" });
+        try {
+            const result = args.settingsLink ? permissions.request("personal", "https://www.linkedin.com/")
+                : permissions.current("personal", "https://www.linkedin.com/");
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
+        } catch { return fail("Los permisos no están disponibles."); }
+    });
+
+
+
+    mcp.registerTool("get_linkedin_edition_status", {
+        description: "Consulta el estado de una edición preparada. Devuelve review_url si la vista en vivo espera al usuario. " +
+            "Si ya fue abierta, continúa en la misma página de revisión. " +
+            "Usa article_url únicamente si la publicación fue confirmada. " +
+            "Si es unconfirmed, verifica el estado con el usuario antes de volver a publicar.",
+        inputSchema: { draftId: id },
+        annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    }, (args, ctx) => call(ctx.authInfo, { action: "status", id: args.draftId }));
+}

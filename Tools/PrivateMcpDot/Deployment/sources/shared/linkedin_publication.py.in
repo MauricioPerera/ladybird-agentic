@@ -1,0 +1,503 @@
+import os
+import importlib.util
+from pathlib import Path
+"""Permissions and one-time publication requests for the Personal LinkedIn newsletter."""
+
+import hashlib
+import json
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from urllib.parse import urlsplit
+
+_policy_spec = importlib.util.spec_from_file_location("agent_permission_policy", Path(__file__).with_name("agent_permission_policy.py"))
+agent_permission_policy = importlib.util.module_from_spec(_policy_spec)
+_policy_spec.loader.exec_module(agent_permission_policy)
+
+INTERNAL_PATH = "/internal/linkedin-publication"
+PORTAL_PATH = "/ladybird/linkedin/"
+ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
+MODES = ("read_only", "approval", "full")
+NEWSLETTER = "@@NEWSLETTER_NAME@@"
+SETTINGS_TTL = 600
+DRAFT_TTL = 1800
+EDITOR_PATH = re.compile(r"/article/(?:new|edit/[0-9]{8,25})/?")
+TITLE_SELECTOR = "textarea.article-editor-headline__textarea"
+BODY_SELECTOR = '.ProseMirror[contenteditable="true"][role="textbox"]'
+CREATE_BUTTON = r"""
+return [...document.querySelectorAll('main button, main a')].filter(
+    e => e.getClientRects().length && !e.disabled && e.getAttribute('aria-disabled') !== 'true'
+    && /^(?:Crear edición|Create edition)$/i.test(e.innerText.trim())
+).map(e => e.id);
+"""
+SAVED_EDITOR_PATH = re.compile(r"/article/edit/[0-9]{8,25}/?")
+NEXT_SELECTOR = "button.article-editor-nav__publish"
+
+
+class PublicationError(Exception):
+    pass
+
+
+def valid_id(value):
+    return isinstance(value, str) and ID_PATTERN.fullmatch(value) is not None
+
+
+def linkedin_draft_url(value):
+    if not isinstance(value, str):
+        return None
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme != "https" or parsed.netloc != "www.linkedin.com" or parsed.query or parsed.fragment
+        or not SAVED_EDITOR_PATH.fullmatch(parsed.path)
+    ):
+        return None
+    return value
+
+
+def draft_text(value, minimum, maximum, single_line=False):
+    if not isinstance(value, str):
+        raise PublicationError("Indica el título y el texto de la edición.")
+    text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if (
+        not minimum <= len(text) <= maximum
+        or (single_line and "\n" in text)
+        or any((ord(char) < 32 and char != "\n") or 0xD800 <= ord(char) <= 0xDFFF for char in text)
+    ):
+        raise PublicationError("Usa un título de hasta 150 caracteres y texto plano de hasta 16 000 caracteres.")
+    return text
+
+
+class PublicationPolicy:
+    def __init__(self, path, origin):
+        self.origin = origin
+        self.lock = threading.Lock()
+        self.setup = None
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS linkedin_policy (
+                slot INTEGER PRIMARY KEY CHECK (slot = 1),
+                mode TEXT NOT NULL CHECK (mode IN ('read_only','approval','full')),
+                revision INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO linkedin_policy VALUES (1, 'read_only', 0);
+            CREATE TABLE IF NOT EXISTS linkedin_drafts (
+                id TEXT PRIMARY KEY,
+                approval_secret TEXT UNIQUE,
+                fingerprint TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                status TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                article_url TEXT,
+                editor_url TEXT,
+                reason TEXT
+            );
+            CREATE INDEX IF NOT EXISTS linkedin_draft_fingerprint ON linkedin_drafts(fingerprint);
+            UPDATE linkedin_drafts SET status = 'interrupted', body = '' WHERE status = 'preparing';
+            UPDATE linkedin_drafts SET status = 'unconfirmed', body = '' WHERE status = 'publishing';
+        """)
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(linkedin_drafts)")}
+        if "editor_url" not in columns:
+            with self.db:
+                self.db.execute("ALTER TABLE linkedin_drafts ADD COLUMN editor_url TEXT")
+
+    def current(self):
+        current = agent_permission_policy.permission("personal", "https://www.linkedin.com/article/new/")
+        if current is not None:
+            return {"mode": "read_only" if current["mode"] == "blocked" else current["mode"], "revision": current["revision"]}
+        return self.db.execute("SELECT mode, revision FROM linkedin_policy WHERE slot = 1").fetchone()
+
+    def settings(self, create=False):
+        now = int(time.time())
+        with self.lock:
+            row = self.current()
+            result = {"mode": row["mode"], "container_id": "personal", "newsletter": NEWSLETTER}
+            if create:
+                if self.setup is None or self.setup[1] <= now or self.setup[2] != row["revision"]:
+                    self.setup = (secrets.token_urlsafe(32), now + SETTINGS_TTL, row["revision"])
+                result["settings_url"] = f"{self.origin}{PORTAL_PATH}permissions/{self.setup[0]}"
+                result["expires_in_seconds"] = self.setup[1] - now
+            return result
+
+    def settings_portal(self, request_id, mode=None):
+        if os.environ.get("LADYBIRD_PERMISSIONS_FILE"):
+            return None
+        with self.lock:
+            row = self.current()
+            if (
+                self.setup is None
+                or not secrets.compare_digest(self.setup[0], request_id)
+                or self.setup[1] <= time.time()
+                or self.setup[2] != row["revision"]
+            ):
+                return None
+            if mode is None:
+                return {"mode": row["mode"], "newsletter": NEWSLETTER}
+            if mode not in MODES:
+                raise PublicationError("Selecciona un permiso válido.")
+            if row["mode"] != mode:
+                with self.db:
+                    self.db.execute("UPDATE linkedin_policy SET mode = ?, revision = revision + 1 WHERE slot = 1", (mode,))
+                    self.db.execute(
+                        "UPDATE linkedin_drafts SET status = 'cancelled', body = '' WHERE status IN ('draft','preparing')"
+                    )
+            self.setup = None
+            return {"mode": mode, "newsletter": NEWSLETTER, "saved": True}
+
+    def expire_drafts(self, now):
+        self.db.execute(
+            "UPDATE linkedin_drafts SET status = 'expired', body = '' WHERE status = 'draft' AND expires_at <= ?",
+            (now,),
+        )
+
+    def draft_result(self, row):
+        result = {
+            "draft_id": row["id"], "status": row["status"], "mode": row["mode"],
+            "newsletter": NEWSLETTER, "title": row["title"],
+        }
+        if row["reason"]:
+            result["reason"] = row["reason"]
+        if row["article_url"]:
+            result["article_url"] = row["article_url"]
+        return result
+
+    def prepare_draft(self, title, body):
+        title = draft_text(title, 1, 150, single_line=True)
+        body = draft_text(body, 1, 16000)
+        fingerprint = hashlib.sha256(json.dumps([title, body], ensure_ascii=False).encode()).hexdigest()
+        now = int(time.time())
+        with self.lock, self.db:
+            policy = self.current()
+            if policy["mode"] == "read_only":
+                raise PublicationError("LinkedIn está en Solo lectura. Cambia el permiso con Google Authenticator.")
+            self.expire_drafts(now)
+            same = self.db.execute("""
+                SELECT * FROM linkedin_drafts WHERE fingerprint = ? AND (
+                    status IN ('preparing','publishing','published','unconfirmed','submitted')
+                    OR (status IN ('draft','awaiting_review') AND revision = ?)
+                )
+                ORDER BY rowid DESC LIMIT 1
+            """, (fingerprint, policy["revision"])).fetchone()
+            if same is not None:
+                return self.draft_result(same)
+            pending = self.db.execute("SELECT COUNT(*) FROM linkedin_drafts WHERE status = 'draft'").fetchone()[0]
+            if pending >= 24:
+                raise PublicationError("Hay demasiados borradores pendientes. Espera a que venzan.")
+            draft_id = secrets.token_urlsafe(32)
+            self.db.execute("""
+                INSERT INTO linkedin_drafts
+                (id, fingerprint, mode, revision, title, body, status, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'draft', ?)
+            """, (draft_id, fingerprint, policy["mode"], policy["revision"], title, body, now + DRAFT_TTL))
+            return self.draft_result(self.db.execute("SELECT * FROM linkedin_drafts WHERE id = ?", (draft_id,)).fetchone())
+
+    def lookup(self, reference):
+        return self.db.execute("SELECT * FROM linkedin_drafts WHERE id = ?", (reference,)).fetchone()
+
+    def status(self, reference):
+        with self.lock, self.db:
+            self.expire_drafts(int(time.time()))
+            row = self.lookup(reference)
+            return self.draft_result(row) if row else None
+
+    def claim(self, reference, required_mode, review_body=None):
+        with self.lock, self.db:
+            self.expire_drafts(int(time.time()))
+            row = self.lookup(reference)
+            if row is None:
+                raise PublicationError("El enlace o borrador no está disponible.")
+            policy = self.current()
+            if policy["mode"] != required_mode or row["mode"] != required_mode or row["revision"] != policy["revision"]:
+                raise PublicationError("El permiso actual no autoriza esta publicación. Prepara un nuevo borrador.")
+            body = row["body"]
+            existing_editor = None
+            if required_mode == "approval" and row["status"] == "awaiting_review":
+                body = draft_text(review_body, 1, 16000)
+                fingerprint = hashlib.sha256(json.dumps([row["title"], body], ensure_ascii=False).encode()).hexdigest()
+                if fingerprint != row["fingerprint"]:
+                    raise PublicationError("El texto no corresponde al borrador solicitado.")
+                existing_editor = row["editor_url"]
+            elif row["status"] != "draft":
+                return self.draft_result(row), None
+            self.db.execute(
+                "UPDATE linkedin_drafts SET status = 'preparing', expires_at = ? WHERE id = ?",
+                (int(time.time()) + DRAFT_TTL, row["id"]),
+            )
+            result = self.draft_result(row)
+            result["status"] = "preparing"
+            return result, (row["id"], row["title"], body, existing_editor)
+
+    def check_preparing(self, draft_id, mode):
+        row = self.lookup(draft_id)
+        policy = self.current()
+        if (
+            row is None or row["status"] != "preparing" or row["mode"] != mode or policy["mode"] != mode
+            or row["revision"] != policy["revision"] or row["expires_at"] <= time.time()
+        ):
+            raise PublicationError("El permiso o el borrador cambió durante la preparación.")
+
+    def authorize_write(self, draft_id, mode):
+        with self.lock:
+            self.check_preparing(draft_id, mode)
+
+    def ready_review(self, draft_id, editor_url):
+        with self.lock, self.db:
+            self.check_preparing(draft_id, "approval")
+            self.db.execute(
+                "UPDATE linkedin_drafts SET status = 'awaiting_review', body = '', editor_url = ? WHERE id = ?",
+                (linkedin_draft_url(editor_url), draft_id),
+            )
+
+    def commit_publication(self, draft_id, click):
+        with self.lock:
+            self.check_preparing(draft_id, "full")
+            with self.db:
+                self.db.execute("UPDATE linkedin_drafts SET status = 'publishing' WHERE id = ?", (draft_id,))
+            click()
+
+    def finish(self, draft_id, *, article_url=None, editor_url=None, reason=None):
+        with self.lock, self.db:
+            row = self.lookup(draft_id)
+            if row["status"] not in ("preparing", "publishing"):
+                return
+            if row["status"] == "publishing":
+                status = "published" if article_url else "unconfirmed"
+            else:
+                status = "awaiting_review" if row["mode"] == "approval" and linkedin_draft_url(editor_url) else "failed"
+            self.db.execute(
+                "UPDATE linkedin_drafts SET status = ?, body = '', article_url = ?, editor_url = ?, reason = ? WHERE id = ?",
+                (status, article_url, editor_url, reason, draft_id),
+            )
+
+
+EDITOR_STATE = r"""
+const editorButtons = [...document.querySelectorAll('button,[role="button"]')].filter(
+    e => e.getClientRects().length && !e.disabled && e.getAttribute('aria-disabled') !== 'true'
+);
+const identity = editorButtons.find(e => e.innerText.trim().split('\n').map(s => s.trim()).join('\n') ===
+    "@@AUTHOR@@\n@@NEWSLETTER_NAME@@");
+const title = document.querySelector('textarea.article-editor-headline__textarea');
+const body = document.querySelector('.ProseMirror[contenteditable="true"][role="textbox"]');
+const next = editorButtons.find(e => e.matches('button.article-editor-nav__publish') &&
+    /^(?:siguiente|next)$/i.test(e.innerText.trim()));
+const dialogs = [...document.querySelectorAll('[role=dialog]')].filter(e => e.getClientRects().length);
+const publish = editorButtons.filter(e => dialogs.some(dialog => dialog.contains(e)) &&
+    /^(?:publicar|publish)$/i.test(e.innerText.trim()));
+return {
+    identity: !!identity, title: title?.value, body: body?.innerText,
+    maxlength: title?.maxLength, next: !!next, publish: publish.length === 1,
+};
+"""
+PUBLISH_SELECTOR = (
+    '//*[@role="dialog"]//button[not(@disabled) and not(@aria-disabled="true") and '
+    '(normalize-space(.)="Publicar" or normalize-space(.)="Publish")]'
+)
+
+
+def canonical_text(text):
+    return "\n".join(line.strip() for line in text.replace("\u00a0", " ").splitlines() if line.strip())
+
+
+def write_edition(
+    browser, newsletter_url, feed_url, title, body, authorize, commit, catalog_script, article_url,
+    *, live_review=None, existing_editor=None,
+):
+    same_editor = None
+    if live_review and linkedin_draft_url(existing_editor):
+        same_editor = next(
+            (tab for tab in browser.tabs() if linkedin_draft_url(tab.get("url"))
+             and tab["url"].rstrip("/") == existing_editor.rstrip("/")), None
+        )
+    tab_id = same_editor["id"] if same_editor else browser.linkedin_feed_tab()["id"]
+    if not same_editor and not browser.markdown(tab_id, 'main,[role="main"]', limit=500):
+        raise PublicationError("La pestaña de LinkedIn sigue cargando.")
+    host = urlsplit(newsletter_url).netloc
+    newsletter_path = urlsplit(newsletter_url).path.rstrip("/")
+    known_tab_ids = {tab["id"] for tab in browser.tabs()}
+    editor_id = tab_id
+    verified_url = None
+
+    def tab_path(target):
+        tab = next((view for view in browser.tabs() if view["id"] == target), None)
+        if tab is None:
+            return ""
+        address = urlsplit(tab["url"])
+        return address.path if (address.scheme, address.netloc) == ("https", host) else ""
+
+    def inspect(target, path_ok, script):
+        path = tab_path(target)
+        if not path_ok(path):
+            return None
+        prefix = (
+            f"if (location.origin !== {json.dumps('https://' + host)} || "
+            f"location.pathname !== {json.dumps(path)}) return null;\n"
+        )
+        return browser.call("eval_js", tab_id=target, script=prefix + script).get("value")
+
+    def wait_for(check, seconds):
+        stop = min(time.monotonic() + seconds, browser.deadline - 3)
+        while time.monotonic() < stop:
+            time.sleep(0.4)
+            data = check()
+            if data:
+                return data
+        return None
+
+    def author_panel():
+        data = inspect(tab_id, lambda path: path.rstrip("/") == newsletter_path, catalog_script)
+        return isinstance(data, dict) and data.get("title") == NEWSLETTER and data.get("authorPanel") is True
+
+    def editor_state(target):
+        data = inspect(target, lambda path: EDITOR_PATH.fullmatch(path), EDITOR_STATE)
+        return data if isinstance(data, dict) and data.get("identity") is True else None
+
+    def new_editor():
+        views = [tab_id] + [tab["id"] for tab in browser.tabs() if tab["id"] not in known_tab_ids]
+        for target in views:
+            info = editor_state(target)
+            if info and isinstance(info.get("title"), str) and isinstance(info.get("body"), str):
+                return target, info
+
+    def matching_editor():
+        state = editor_state(editor_id)
+        if state and state["title"] == title and isinstance(state.get("body"), str):
+            if canonical_text(state["body"]) == canonical_text(body):
+                return state
+
+    def ready_to_publish():
+        state = matching_editor()
+        return state if state and state["publish"] else None
+
+    def saved_editor():
+        path = tab_path(editor_id)
+        state = editor_state(editor_id)
+        if state and state["title"] == title and SAVED_EDITOR_PATH.fullmatch(path):
+            return "https://" + host + path
+
+    def published_page():
+        path = tab_path(editor_id)
+        link = article_url(path)
+        if not link:
+            return None
+        actual_title = inspect(editor_id, lambda current: current == path,
+                               "return document.querySelector('h1.reader-article-header__title')?.innerText.trim();")
+        return link if actual_title == title else None
+
+    def editor_empty():
+        target, state = new_editor() or (None, None)
+        if target is None:
+            return None
+        if state["title"].strip() or state["body"].strip():
+            raise PublicationError("LinkedIn abrió un editor con un borrador existente.")
+        return target, state
+
+    def reveal_editor_controls():
+        close_menu = r"""
+const button = document.querySelector('button.global-nav__a11y-menu-close');
+if (!button) return false;
+const rect = button.getBoundingClientRect();
+const center = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+return !!center && button.contains(center) && rect.width > 0 && rect.height > 0;
+"""
+        if inspect(editor_id, lambda path: EDITOR_PATH.fullmatch(path), close_menu):
+            browser.call("click", tab_id=editor_id, selector="button.global-nav__a11y-menu-close")
+
+    try:
+        if live_review and existing_editor and linkedin_draft_url(existing_editor):
+            if not same_editor:
+                browser.call("navigate", tab_id=tab_id, url=existing_editor, wait_for_load=False)
+            if not wait_for(matching_editor, 15):
+                raise PublicationError("El editor existente cambió. Prepara una nueva edición con el texto que quieres revisar.")
+            reveal_editor_controls()
+            live_review(editor_id, True, existing_editor)
+            return existing_editor
+
+        browser.call("navigate", tab_id=tab_id, url=newsletter_url, wait_for_load=False)
+        if not wait_for(author_panel, 12):
+            raise PublicationError("LinkedIn no confirmó el panel de autor de la newsletter.")
+        buttons = inspect(tab_id, lambda path: path.rstrip("/") == newsletter_path, CREATE_BUTTON)
+        if (
+            not isinstance(buttons, list) or len(buttons) != 1 or not isinstance(buttons[0], str)
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,80}", buttons[0])
+        ):
+            raise PublicationError("LinkedIn no mostró un botón inequívoco para crear una edición.")
+        authorize()
+        browser.call("click", tab_id=tab_id, selector="#" + buttons[0])
+        opened = wait_for(editor_empty, 15)
+        if not opened:
+            raise PublicationError("LinkedIn no abrió un editor vacío de la newsletter.")
+        editor_id, state = opened
+        if isinstance(state.get("maxlength"), int) and 0 < state["maxlength"] < len(title):
+            raise PublicationError("El título supera el límite que admite LinkedIn.")
+        if live_review:
+            live_review(editor_id, False, None)
+            browser.deadline = time.monotonic() + 85
+        authorize()
+        browser.call("type_text", tab_id=editor_id, selector=TITLE_SELECTOR, text=title, clear=True)
+        browser.call("press_key", tab_id=editor_id, key="Tab")
+        editor_url = wait_for(saved_editor, 5)
+        if not editor_url and not live_review:
+            state = editor_state(editor_id)
+            if not state or state["title"] != title or state.get("body", "").strip():
+                raise PublicationError("LinkedIn cambió de editor antes de guardar el título.")
+            authorize()
+            browser.call("type_text", tab_id=editor_id, selector=BODY_SELECTOR, text=body[:80], clear=True)
+            editor_url = wait_for(saved_editor, 12)
+        if not editor_url and not live_review:
+            raise PublicationError("LinkedIn no confirmó el enlace del editor guardado.")
+        authorize()
+        browser.call("type_text", tab_id=editor_id, selector=BODY_SELECTOR, text=body, clear=True)
+        edited = wait_for(matching_editor, 5)
+        if live_review and not edited:
+            state = editor_state(editor_id)
+            if state and state["title"] == title:
+                authorize()
+                browser.call("type_text", tab_id=editor_id, selector=BODY_SELECTOR, text=body, clear=True)
+                edited = wait_for(matching_editor, 7)
+        if not edited:
+            raise PublicationError("El texto del editor no coincide con el borrador autorizado.")
+
+        if live_review:
+            reveal_editor_controls()
+            editor_url = saved_editor() or editor_url
+            live_review(editor_id, True, editor_url)
+            return editor_url
+
+        if not edited["next"]:
+            raise PublicationError("LinkedIn no habilitó el siguiente paso de publicación.")
+        browser.call("click", tab_id=editor_id, selector=NEXT_SELECTOR)
+        if not wait_for(ready_to_publish, 12):
+            raise PublicationError("No se pudo verificar el paso final de publicación.")
+        candidates = browser.call(
+            "find_elements", tab_id=editor_id, selector=PUBLISH_SELECTOR, strategy="xpath"
+        ).get("elements", [])
+        if len(candidates) != 1 or not isinstance(candidates[0].get("element_id"), str):
+            raise PublicationError("LinkedIn no mostró un botón de publicación inequívoco.")
+        element_id = candidates[0]["element_id"]
+
+        def publish():
+            if not ready_to_publish():
+                raise PublicationError("El texto o el destino cambió antes de publicar.")
+            browser.call("click", tab_id=editor_id, element_id=element_id)
+
+        commit(publish)
+        verified_url = wait_for(published_page, 20)
+        return verified_url
+    finally:
+        # Restore the feed only when this operation still controls the relevant view.
+        browser.deadline = time.monotonic() + 6
+        try:
+            if editor_id != tab_id and (EDITOR_PATH.fullmatch(tab_path(editor_id)) or verified_url):
+                browser.call("close_tab", tab_id=editor_id)
+            original = tab_path(tab_id)
+            if original.rstrip("/") == newsletter_path or EDITOR_PATH.fullmatch(original) or (
+                editor_id == tab_id and verified_url and article_url(original) == verified_url
+            ):
+                browser.call("navigate", tab_id=tab_id, url=feed_url, wait_for_load=False)
+        except Exception:
+            pass
