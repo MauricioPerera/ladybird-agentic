@@ -1,37 +1,71 @@
 ---
 type: 'Concept'
 title: 'Validación y mantenimiento de KDD'
-description: 'Reproducir los controles sin iniciar servicios o acceder a datos de usuarios.'
+description: 'Reproducir los controles sin iniciar servicios ni acceder a datos de usuarios.'
 tags: ['kdd', 'validacion']
 ---
 
 # Validación y mantenimiento de KDD
 
-Se usa el [modo 2 de KDD](https://github.com/MauricioPerera/KDD/blob/efd4a04f24264d510b2cca09373e52e4abed0cb5/README.md#L126-L149) para proyectos existentes. El validador es externo al navegador. El flujo manual de GitHub Actions **KDD Ladybird** usa la acción oficial de esa revisión. Los controles de integración de Ladybird conservan su propia configuración.
+El [modo 2 de KDD](https://github.com/MauricioPerera/KDD/blob/efd4a04f24264d510b2cca09373e52e4abed0cb5/README.md#L126-L149) permite documentar un proyecto existente. Este mapa usa el validador oficial de la revisión enlazada. Las pruebas caracterizan esa implementación, incluidas sus limitaciones. El [índice](./index.md) distingue los siete contratos.
 
 ## Preparación desde la raíz
 
-Se requieren Git y Python 3.11. Si el clon ya tiene los objetos indicados en [Hostinger](./architecture/hostinger.md) y un checkout de KDD en la revisión indicada, se puede pasar directamente a los controles. Para un clon nuevo ejecutá una vez estas instrucciones en una carpeta donde `../KDD-validator` esté libre.
+Usá Git, Python 3.11 y Node 24. En un clon de desarrollo de Ladybird que tenga el mapa, descargá una vez las revisiones que faltan. Los directorios nuevos deben estar libres. Si ya tenés esos repositorios y objetos, reutilizalos. Para otras ubicaciones, `KDD_REFERENCE` y `KDD_PIONEROS` admiten rutas absolutas a sus repositorios locales. Si cambia la ubicación del validador, ajustá también su ruta en los comandos.
 
 ```sh
 git fetch --no-tags https://github.com/MauricioPerera/ladybird-agentic.git 833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc 352147177a652172ce835a78b4c9c0ab4ce7ab1e
 git clone --no-checkout https://github.com/MauricioPerera/KDD.git ../KDD-validator
 git -C ../KDD-validator checkout --detach efd4a04f24264d510b2cca09373e52e4abed0cb5
+git init ../pioneros-ia
+git -C ../pioneros-ia fetch --no-tags --depth=1 https://github.com/MauricioPerera/pioneros-ia.git 04e39cddc91a8561c06c5094e38ae14946e94824
 ```
 
 ## Controles locales
 
+Ejecutá en orden y detenete ante el primer código distinto de cero. Para cada ejecución elegí un nombre de comprobante nuevo en los últimos dos comandos. El validador evita sobrescribir evidencia anterior.
+
 ```sh
+python -B -m unittest knowledge/checks/test_inventory.py
 python ../KDD-validator/scripts/validate_contracts.py knowledge/contracts
 python ../KDD-validator/scripts/validate_okf.py knowledge
-python ../KDD-validator/scripts/validate_test_commands.py knowledge/contracts .
+python ../KDD-validator/scripts/validate_test_commands.py knowledge/contracts . --oracle-receipt ../kdd-casos.json
+python -B knowledge/checks/test_inventory.py --receipt ../kdd-casos.json
 ```
 
-El último comando ejecuta las pruebas selladas de cada contrato. Para ver el detalle de los casos se puede ejecutar `python -B -m unittest discover -s .kdd/tests -v`. Las pruebas leen fuentes y objetos de Git. No inician servicios, abren perfiles ni envían mensajes.
+El [inventario](./contracts/verificacion.md) es una lista revisada independiente de los contratos encontrados. Revisa las páginas, la correspondencia entre tarea, prueba y alcance, las huellas y los métodos obligatorios. El ejecutor oficial `python-unittest` recibe el módulo explícito de cada contrato y rechaza archivos ausentes, omitidos o con cero casos. El último comando coteja los identificadores efectivos por contrato. La huella de método del comprobante identifica la ejecución. La aprobación del contenido de la prueba se revisa en Git y por su sello.
 
-## Cuando cambia una implementación
+El flujo manual **KDD Ladybird** comprueba el inventario antes de ejecutar la acción oficial con las pruebas activas. El comprobante detallado se genera con los comandos locales. El flujo se lanza a demanda. Los cambios en otras ramas no lo activan automáticamente.
 
-1. Ubicá el nodo desde el [índice](./index.md) y leé el contrato y la fuente del componente correspondiente. Confirmá qué revisión se usa y si hay modificaciones externas.
-2. Contrastá la lógica anterior con la nueva, actualizá los enlaces fijados y documentá las diferencias. Conservá el historial en Git. Si cambió una prueba, revisá su motivo y calculá la huella con `python ../KDD-validator/scripts/validate_contracts.py --hash RUTA`. Registrar la huella sin revisar el cambio invalida el propósito del sello.
-3. Ejecutá los tres controles. Para cambios funcionales usá además las pruebas nativas de cada componente. Un informe de estructura válido no prueba el estado de un VPS ni la recepción de un evento real.
-4. Para reportar un incidente indicá revisión, etapa, resultado y límites de la evidencia. Omití mensajes, datos personales, secretos, enlaces firmados y contenido del perfil.
+Las pruebas usan objetos Git, Node y SQLite en memoria. Ejecutan partes concretas de las variantes fijadas con entradas de prueba. No arrancan el navegador, acceden a una cuenta ni envían mensajes. Para verificar una instalación se requiere evidencia separada del despliegue, el receptor y la acción del agente. Consultá [la cadena de entrega](./architecture/whatsapp.md).
+
+## Entrar desde una rama de despliegue o del conector
+
+El punto de entrada común está en `main` del fork `MauricioPerera/ladybird-agentic`. Si la rama operativa carece de este directorio, verificá que `origin` sea ese fork, actualizá `origin/main` y leé el índice sin cambiar de rama. Anotá la revisión candidata antes de pasar al checkout de desarrollo.
+
+```sh
+git rev-parse HEAD
+git fetch --no-tags origin main:refs/remotes/origin/main
+git show origin/main:knowledge/index.md
+git show origin/main:knowledge/validacion.md
+```
+
+Desde el checkout de desarrollo con el índice actualizado, importá el commit candidato si falta y usá su SHA completo en lugar de `SHA_CANDIDATO`. Elegí una sola fila según el componente y la revisión del [mapa de despliegue](./architecture/hostinger.md).
+
+| Componente | Base | Comando |
+| --- | --- | --- |
+| Bibliotecas, herramientas, pruebas, ejemplos y configuración de Ladybird | `833a4029` | `python -B knowledge/checks/test_sources.py --compare native SHA_CANDIDATO` |
+| Conector de referencia | `d990ad9f` | `python -B knowledge/checks/test_sources.py --compare private SHA_CANDIDATO` |
+| Variantes del conector | `3699b5bd` | `python -B knowledge/checks/test_sources.py --compare variants SHA_CANDIDATO` |
+| Conector y herramientas de Hostinger | `e40cf58b` | `python -B knowledge/checks/test_sources.py --compare services SHA_CANDIDATO` |
+| Los anteriores más la entrada Compose | `35214717` | `python -B knowledge/checks/test_sources.py --compare compose SHA_CANDIDATO` |
+
+El comando compara objetos de Git en las rutas indicadas. Devuelve 0 si son iguales y 1 con las rutas diferentes si hay deriva. Una revisión ausente o una lectura fallida también detiene el proceso. Los cambios locales sin confirmar quedan fuera de esta comparación. El catálogo compara además el archivo C++ del árbol de trabajo con la fuente fijada. Compará por separado cualquier transformación de Pioneros o del proveedor que se aplique a esos objetos.
+
+## Mantener el mapa
+
+1. Ubicá el nodo, el contrato y las rutas efectivas. Leé el código de la revisión candidata. Cuando el comportamiento cambie, documentá su efecto y revisá los casos que deben distinguir el antes y el después.
+2. Usá enlaces Markdown en línea, con ruta relativa a un nodo y ancla de título simple, o GitHub con propietario, repositorio aprobado, tipo `blob`, `tree` o `commit` y SHA completo. Para líneas de código usá `#L10` o `#L10-L20`. El control comprueba destinos y rangos. La correspondencia con símbolos se comprueba en el catálogo y en los casos que cotejan fragmentos de fuente. Revisá manualmente la semántica de las demás citas.
+3. Mantené `knowledge/checks/test_inventory.py` bajo revisión independiente. Para retirar una obligación identificá qué requisito se retira y por qué. Revisá los casos relacionados, sus metas y `touch_only` antes de aprobar un cambio del registro. Un cambio coordinado de pruebas, registro y sellos requiere revisión humana del diff.
+4. Tras revisar una prueba cambiada, calculá la huella con `python ../KDD-validator/scripts/validate_contracts.py --hash RUTA` y actualizá su contrato. Ejecutá todos los controles desde el principio. Un cambio funcional requiere también las pruebas propias del componente.
+5. Al informar un incidente indicá revisión, etapa, resultado y límite de la evidencia. Excluí contenido privado, secretos y enlaces firmados.

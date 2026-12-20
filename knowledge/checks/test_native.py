@@ -1,0 +1,347 @@
+"""Verify the native architecture against the pinned Ladybird revision offline."""
+from functools import cache
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+REV = "833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc"
+BLOB = f"https://github.com/MauricioPerera/ladybird-agentic/blob/{REV}/"
+APP = "Libraries/LibWebView/Application.cpp"
+MCP = "Libraries/LibMCP/MCPServer.cpp"
+WEBMCP_TEST = "Tests/LibWebView/test-webmcp-approval.mjs"
+FLOW_STORE = "Libraries/LibWebView/Automation/FlowStore.cpp"
+APP_MODE = "Libraries/LibWebView/AppMode/"
+LOCAL_ACTIONS = "Tools/LocalActions/"
+
+
+@cache
+def pinned(path):
+    return subprocess.check_output(
+        ["git", "-c", "protocol.allow=never", "show", f"{REV}:{path}"],
+        cwd=ROOT,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"},
+        timeout=10,
+    ).decode("utf-8")
+
+
+class NativeArchitecture(unittest.TestCase):
+    def section(self, name, title):
+        document = (ROOT / "knowledge" / "architecture" / f"{name}.md").read_text(encoding="utf-8")
+        sections = re.split(r"(?m)^## (.+)\n", document)
+        headings = sections[1::2]
+        self.assertEqual(headings.count(title), 1, f"{name}.md: {title}")
+        return sections[2 * headings.index(title) + 2]
+
+    def claim(self, section, sentence):
+        matches = [paragraph for paragraph in section.split("\n\n") if sentence in paragraph]
+        self.assertEqual(len(matches), 1, sentence)
+        return matches[0]
+
+    def evidence(self, paragraph, path, first, last, *ordered_fragments):
+        lines = pinned(path).splitlines()
+        self.assertTrue(1 <= first <= last <= len(lines), (path, first, last))
+        anchor = f"#L{first}" if first == last else f"#L{first}-L{last}"
+        url = f"{BLOB}{path}{anchor}"
+        self.assertIn(f"]({url})", paragraph)
+        cited = "\n".join(lines[first - 1:last])
+        cursor = 0
+        for fragment in ordered_fragments:
+            position = cited.find(fragment, cursor)
+            self.assertNotEqual(position, -1, f"{url}: {fragment}")
+            cursor = position + len(fragment)
+
+    def test_login_reports_submission_navigation_and_quarantine(self):
+        section = self.section("navegador", "Resultado al usar una credencial")
+        paragraph = self.claim(section, "La espera de navegación está activa por defecto.")
+        self.claim(section, "Si vence el plazo de cuatro segundos, la llamada puede terminar con éxito MCP y `navigated: false`.")
+        self.claim(section, "Confirmá el inicio de sesión con una señal propia del sitio")
+        self.evidence(paragraph, APP, 17181, 17221,
+                      "sRes.el.click();", "return { submitted: true",
+                      'out.set("navigated"sv, navigated);',
+                      'out.set("quarantined"sv, is_view_mcp_secret_tainted(tab_id));',
+                      "return mcp_ok_json")
+        self.evidence(paragraph, MCP, 3077, 3082,
+                      'get_bool("wait_for_navigation"sv).value_or(true)')
+        self.evidence(paragraph, APP, 17230, 17256,
+                      "on_complete(build_login_result(true));",
+                      "on_complete(build_login_result(false));", "listener.on_load_finish",
+                      "AK::Duration::from_seconds(4)", 'mcp_error_result("Navigation timeout"sv)')
+        catalog = self.section("catalogo", "Credenciales")
+        self.claim(catalog, "Intenta enviar el acceso con la credencial vinculada y devuelve `submitted`, `navigated` y `quarantined`. La autenticación se confirma con una señal del sitio.")
+
+    def test_session_delete_cleans_shared_state_and_unsubscribe_removes_one_uri(self):
+        section = self.section("navegador", "Cierre de sesión y suscripciones nativas")
+        paragraph = self.claim(section, "`DELETE /mcp` termina la sesión compartida del servidor. Cierra todos los flujos SSE, borra las suscripciones y rota `Mcp-Session-Id`.")
+        self.claim(section, "Si el cliente presenta el ID anterior, recibe HTTP 404.")
+        self.claim(section, "La aplicación cancela las aprobaciones y las ejecuciones MCP de flujos, limpia las reglas de red y la colección de artefactos, cierra las pestañas efímeras y elimina sus contenedores.")
+        self.evidence(paragraph, MCP, 1869, 1875,
+                      "Method::DELETE", "close_all_sse_streams()", "m_subscribed_resources.clear()",
+                      "on_mcp_session_closed()", "m_session_id = generate_random_uuid()")
+        self.evidence(paragraph, APP, 7849, 7857,
+                      "cancel_all_mcp_approvals()", "m_flow_runner->cancel_mcp_runs",
+                      "clear_mcp_network_intercept_rules()", "destroy_all_ephemeral_containers()",
+                      "m_mcp_tab_artifacts.clear()")
+        self.evidence(paragraph, MCP, 1689, 1695,
+                      'find_header(request, "Mcp-Session-Id"sv)', "m_server->session_id()",
+                      'send_http_text_error(404, "Invalid or expired Mcp-Session-Id"')
+        other = self.claim(section, "`resources/unsubscribe` retira la URI indicada del conjunto compartido y mantiene las demás suscripciones.")
+        self.claim(section, "Cerrar una conexión SSE quita esa conexión.")
+        self.evidence(other, MCP, 1531, 1540, "close();", "weak_server->remove_connection(*weak_self);")
+        self.evidence(other, MCP, 2076, 2091,
+                      'method == "resources/unsubscribe"sv', "m_subscribed_resources.remove(*normalized)")
+
+    def test_artifact_clear_scope_capacity_and_transport_limits(self):
+        section = self.section("artefactos", "Recorrido de un archivo")
+        paragraph = self.claim(section, "`clear_tab_artifacts` borra toda la colección compartida del navegador y todos sus tokens de previsualización si se omite `artifact_id` o se envía `null` o una cadena vacía.")
+        self.claim(section, "Con un ID no vacío borra las coincidencias y sus tokens, y devuelve los contadores `cleared` y `remaining`.")
+        self.evidence(paragraph, MCP, 3170, 3178,
+                      'arguments.has("artifact_id"sv) && !arguments.get("artifact_id"sv)->is_null()',
+                      'arguments.get_string("artifact_id"sv)', "delegate.clear_tab_artifacts")
+        self.evidence(paragraph, APP, 15053, 15078,
+                      "artifact_id.has_value() && !artifact_id->is_empty()",
+                      ".id == *artifact_id", "entry.artifact_id == *artifact_id",
+                      "} else {", "m_mcp_tab_artifacts.clear()", "m_mcp_preview_tokens.clear()",
+                      'out.set("cleared"sv', 'out.set("remaining"sv')
+        limits = self.claim(section, "el navegador retira los más antiguos para mantener la colección dentro de 64 entradas y 32 MiB en total.")
+        self.claim(section, "se recorta el texto a 2 MiB sin cortar un carácter UTF-8 y se rechaza un binario de más de 8 MiB.")
+        self.claim(section, "La publicación HTTP al bus está limitada a 3 MiB por artefacto.")
+        self.evidence(limits, APP, 12652, 12655,
+                      "MAX_MCP_TAB_ARTIFACTS = 64", "MAX_MCP_TAB_ARTIFACT_BYTES = 2 * 1024 * 1024",
+                      "MAX_MCP_TAB_BINARY_ARTIFACT_BYTES = 8 * 1024 * 1024",
+                      "MAX_MCP_TAB_ARTIFACTS_TOTAL_BYTES = 32 * 1024 * 1024")
+        self.evidence(limits, APP, 14792, 14834,
+                      "Utf8View utf8_view", "end_offset > MAX_MCP_TAB_ARTIFACT_BYTES",
+                      "truncated = true", "byte_length > max_allowed_bytes",
+                      "m_mcp_tab_artifacts.take_first()")
+        self.evidence(limits, APP, 15821, 15859,
+                      "MAX_PUBLISH_BYTES = 3 * 1024 * 1024", "bytes.size() > MAX_PUBLISH_BYTES",
+                      ".http_status = 413")
+        catalog = self.section("catalogo", "Artefactos y descargas")
+        self.claim(catalog, "Un ID omitido, nulo o vacío borra toda la colección y sus tokens.")
+
+    def test_migration_reopens_url_intersects_permissions_and_closes_source_by_default(self):
+        section = self.section("navegador", "Abrir o migrar una pestaña")
+        initial = self.claim(section, "`open_tab` sin `container_id` usa un contenedor efímero si no hay una lista de contenedores admitidos.")
+        self.claim(section, "usa el primer contenedor de la lista cuya política no esté bloqueada y devuelve un error si todos lo están.")
+        self.evidence(initial, APP, 7977, 7987,
+                      "use_ephemeral_default && policy.allowed_containers.is_empty()",
+                      "ensure_mcp_ephemeral_container_id()", "mcp_resolve_container_against_policy")
+        self.evidence(initial, "Libraries/LibWebView/Vault/VaultTypes.cpp", 442, 465,
+                      "for (auto const& candidate : policy.allowed_containers)",
+                      'mcp_container_policy_mode(candidate, policy) != "blocked"sv',
+                      "return candidate;", "No non-blocked allowed container available")
+        migration = self.claim(section, "`migrate_tab_container` abre otra vista en el destino y carga allí la URL original.")
+        self.claim(section, "cuando hay una política de destino, aplica su intersección. Si la intersección queda bloqueada, la operación se rechaza.")
+        self.claim(section, "El valor predeterminado de `close_source_tab` es `true`. Consultá `source_tab_closed`, seguí con `new_tab_id`")
+        self.evidence(migration, MCP, 2305, 2320,
+                      'get_bool("close_source_tab"sv).value_or(true)', "delegate.migrate_tab_container")
+        self.evidence(migration, APP, 8217, 8254,
+                      "source_caps = effective_tab_capabilities(*cur_source)", "source_caps.intersect(",
+                      "target_caps.is_blocked()", "auto new_view = open_automation_view",
+                      "new_view->set_mcp_capability_ceiling(target_caps)")
+        self.evidence(migration, APP, 8256, 8289,
+                      "if (close_source_tab)", "cur_source->force_close()",
+                      'obj.set("new_tab_id"sv, new_tab_id)', 'obj.set("source_tab_closed"sv, close_source_tab)')
+        self.evidence(migration, APP, 8291, 8315,
+                      "new_view->load_from_browser_ui(source_url", "wait_for_mcp_navigation(new_tab_id",
+                      "if (nav_res.is_error)")
+
+    def test_guest_prerequisites_and_mcp_error_layers(self):
+        section = self.section("catalogo", "Escritorio del huésped")
+        guest = self.claim(section, "Los cuatro controles se habilitan con un perfil temporal y la aplicación local `ladybird-unkernel` incluida con el navegador.")
+        self.claim(section, "la red debe estar en modo `Offline` y el manifiesto debe activar MCP en modo `WebMCPOnly`.")
+        self.claim(section, "El control queda deshabilitado si se bloquearon las capturas o se configuró el ocultamiento de medios en ellas.")
+        self.evidence(guest, APP, 914, 938,
+                      "temporary_profile && !app_manifest->is_remote()",
+                      'app_manifest->id == "ladybird-unkernel"sv',
+                      "app_manifest->permissions.network == AppNetworkPolicy::Offline",
+                      "app_manifest->mcp.enabled", "app_manifest->mcp.access == AppMCPAccess::WebMCPOnly",
+                      "bundled_path.value() == app_manifest->root_directory",
+                      "m_is_bundled_unkernel_desktop && !mcp_disable_screenshots && !mcp_redact_screenshot_media")
+        self.evidence(guest, MCP, 2198, 2211,
+                      "if (m_server->is_paused())", "unkernel_desktop_control_enabled()",
+                      "control_unkernel_desktop")
+        methods = self.section("catalogo", "Métodos que compara el servidor")
+        resources = self.claim(methods, "En WebMCP restringido, `resources/list` devuelve una lista vacía y los métodos de suscripción y lectura de recursos devuelven un error de política.")
+        self.evidence(resources, MCP, 2029, 2055,
+                      "JsonArray resources;", "if (!m_server->m_delegate.webmcp_only_mode())",
+                      'result.set("resources"sv, move(resources));', 'method == "resources/subscribe"sv',
+                      "if (m_server->m_delegate.webmcp_only_mode())", "send_json_rpc_error(id, -32003")
+        self.evidence(resources, MCP, 2094, 2120,
+                      'method == "resources/read"sv', "send_json_rpc_error(id, -32003",
+                      'method == "resources/directory/read"sv', "send_json_rpc_error(id, -32003")
+        errors = self.claim(methods, "En `tools/call`, parámetros iniciales inválidos producen un error JSON-RPC.")
+        self.claim(methods, "una pausa del agente o un bloqueo de la herramienta por el modo puede producir un resultado JSON-RPC con `isError: true`.")
+        self.claim(methods, "Comprobá además el resultado propio de la operación")
+        self.evidence(errors, MCP, 2146, 2165, "send_json_rpc_error(id, -32602", "dispatch_tool_call")
+        self.evidence(errors, MCP, 2175, 2211,
+                      'result.set("isError"sv, call_result.is_error);', "send_json_rpc_result",
+                      "if (m_server->is_paused())", ".is_error = true",
+                      "&& !is_webmcp_only_allowed_tool(tool_name)", ".is_error = true")
+
+    def test_webmcp_revalidates_document_and_approval_test_scope(self):
+        section = self.section("automatizacion", "Aprobación de herramientas WebMCP")
+        paragraph = self.claim(section, "El navegador trata `call_page_tool` como mutación aunque el sitio declare la herramienta de solo lectura.")
+        self.claim(section, "Si cambió el origen, la URL o el identificador del documento activo, aborta la llamada.")
+        self.evidence(paragraph, APP, 14019, 14033,
+                      "check_mcp_mutation_allowed", "disable_webmcp", "is_view_mcp_secret_tainted")
+        self.evidence(paragraph, APP, 14313, 14350,
+                      "request_mcp_user_approval", "if (m_mcp_paused)", "if (!approved)",
+                      "check_mcp_mutation_allowed", "is_view_mcp_secret_tainted",
+                      "find_allowed_mcp_view", "cur_origin != expected_origin",
+                      "active_document().id() != expected_document_id", "to_string() != expected_href",
+                      "execute_tool(move(tool_name), move(arguments), true")
+        test = self.claim(section, "El diálogo nativo queda fuera de esa prueba.")
+        self.evidence(test, WEBMCP_TEST, 5, 29,
+                      "const application = readFileSync", "const shim = application.match",
+                      "const document = { querySelectorAll", "runInContext(bootstrap, createContext")
+        self.evidence(test, WEBMCP_TEST, 71, 83,
+                      "assert.match(pageToolPolicy, /check_mcp_mutation_allowed/)",
+                      "assert.match(pageToolPolicy, /request_mcp_user_approval/)")
+
+    def test_pinned_webmcp_approval_javascript(self):
+        node = shutil.which("node")
+        if node is None:
+            self.fail("Node 24 required to run the pinned WebMCP approval cases.")
+        node_env = os.environ.copy()
+        node_env.pop("NODE_OPTIONS", None)
+        node_env.pop("NODE_PATH", None)
+        version = subprocess.check_output(
+            [node, "--version"], cwd=ROOT, env=node_env, timeout=10
+        ).decode().strip()
+        if not version.startswith("v24."):
+            self.fail("Node 24 required to run the pinned WebMCP approval cases.")
+        native = pinned(WEBMCP_TEST)
+        source_read = "const application = readFileSync("
+        self.assertEqual(native.count(source_read), 1)
+        start = native.index(source_read)
+        end = native.index("\n", start)
+        # Supply the pinned C++ as data through stdin without writing files.
+        script = native[:start] + f"const application = {json.dumps(pinned(APP))};" + native[end:]
+        result = subprocess.run(
+            [node, "--input-type=module", "-"], cwd=ROOT, env=node_env,
+            input=script.encode("utf-8"), capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode("utf-8", "replace"))
+
+    def test_flow_start_terminal_result_and_retention(self):
+        section = self.section("automatizacion", "Estado y retención de flujos")
+        paragraph = self.claim(section, "`run_flow` espera el resultado final por defecto (`wait: true`) y marca `isError` si el estado final difiere de `passed`.")
+        self.claim(section, "Con `wait: false` devuelve `started: true`, `run_id` y `status: running` al iniciar.")
+        self.claim(section, "Una consulta válida puede devolver el registro de un flujo fallido.")
+        self.evidence(paragraph, MCP, 2805, 2817, 'get_bool("wait"sv).value_or(true)', "delegate.run_flow")
+        self.evidence(paragraph, APP, 13477, 13522,
+                      "if (!wait)", "start_run(move(request), nullptr)", 'result.set("started"sv, true)',
+                      'result.set("run_id"sv, started.value())', 'result.set("status"sv, "running"sv)',
+                      'result.is_error = record.status != "passed"sv',
+                      "start_run(move(request), move(completion))")
+        self.evidence(paragraph, APP, 13546, 13580,
+                      '"Flow run not found"sv', "check_mcp_read_allowed", "is_view_mcp_secret_tainted",
+                      "mcp_ok_json", "!flow_runner().cancel_run(run_id)", '"Active flow run not found"sv')
+        retention = self.claim(section, "El historial conserva hasta 50 ejecuciones en memoria. Al desalojar un registro también se intentan borrar su JSON y sus capturas persistidos.")
+        self.evidence(retention, FLOW_STORE, 17, 17, "max_in_memory_runs = 50")
+        self.evidence(retention, FLOW_STORE, 251, 285,
+                      "run_file_path(run_id)", "FileSystem::remove(json_path",
+                      "remove_run_screenshots_from_disk(run_id)", "m_runs.size() > max_in_memory_runs",
+                      "remove_run_artifacts_from_disk(m_runs[i].run_id)", "m_runs.shrink(max_in_memory_runs)")
+
+    def test_extensions_install_disabled_require_enable_approval_and_manage_owned_flows(self):
+        section = self.section("automatizacion", "Activación y flujos de extensiones")
+        install = self.claim(section, "Instalar por MCP requiere `--mcp-allow-extension-install` y aprobación. La extensión queda desactivada y el resultado incluye `requires_enable_approval: true`.")
+        self.claim(section, "Habilitarla desde MCP requiere el mismo permiso y una aprobación adicional sobre la versión revisada.")
+        self.evidence(install, APP, 13594, 13628,
+                      "!m_browser_options.mcp_allow_extension_install",
+                      'request_mcp_user_approval_any_view("install_extension"_string',
+                      "if (!approved)", "ExtensionInstallState::Disabled",
+                      'result.set("requires_enable_approval"sv, true)')
+        self.evidence(install, APP, 13631, 13686,
+                      "if (!enabled || existing->enabled)", "!m_browser_options.mcp_allow_extension_install",
+                      'request_mcp_user_approval_any_view("enable_extension"_string', "if (!approved)",
+                      "current->updated_at_ms != expected_updated_at_ms", "!= expected_review",
+                      "update_enabled_state(extension_id, true")
+        flows = self.claim(section, "Si un ID ya pertenece a otro flujo, omite el flujo de la extensión y registra el error. Al desactivar o quitar la extensión retira sus flujos registrados.")
+        self.evidence(flows, "Libraries/LibWebView/Extensions/ExtensionManager.cpp", 75, 133,
+                      "!current.has_value() || !current->enabled", "m_flow_store.delete_flow(flow_id)",
+                      "!ext.enabled || ext.manifest.ladybird_flow_files.is_empty()",
+                      "!owned_by_ext && m_flow_store.get_flow(parsed_flow.id).has_value()",
+                      "collides with existing flow id", "continue;", "m_flow_store.save_flow")
+
+    def test_network_rules_expire_on_main_load_and_enforce_limits(self):
+        section = self.section("automatizacion", "Vigencia de las reglas de red")
+        paragraph = self.claim(section, "Para instalar una regla, se exige acceso MCP completo en la pestaña y su contenedor.")
+        self.claim(section, "Tras la aprobación, se comprueban de nuevo el permiso, el identificador del documento y la URL")
+        self.claim(section, "El límite es de 128 reglas activas en la aplicación. Sustituir el mismo ID dentro de la misma pestaña no consume otro lugar. El cuerpo admite hasta 2 MiB.")
+        self.evidence(paragraph, APP, 12962, 12994,
+                      "has_full_mcp_network_rule_access(*this, *view)",
+                      'get_string("body"sv); body.has_value() && body->bytes().size() > 2 * 1024 * 1024')
+        self.evidence(paragraph, APP, 12995, 13045,
+                      "request_mcp_approval_on_view", "check_mcp_mutation_allowed", "has_full_mcp_network_rule_access",
+                      "id() != expected_document_id || current_view->url().to_string() != expected_url",
+                      "if (scopes.is_empty())", 'existing.get_u64("tab_id"sv) == tab_id && existing.get_string("id"sv) == rule_id',
+                      "m_mcp_network_intercept_rules.size() >= 128 && !replaces_existing_rule")
+        load = self.claim(section, "El inicio de una carga principal retira las reglas de la vista.")
+        self.evidence(load, APP, 7533, 7541,
+                      "did_start_load_for_extensions", "if (view.owner_view_id().has_value())",
+                      "return;", "clear_mcp_network_intercept_rules_for_view(view.view_id())")
+        self.evidence(load, APP, 13080, 13102,
+                      "has_full_mcp_network_rule_access(*this, *view)", 'rule.get_u64("tab_id"sv) == tab_id')
+
+    def test_app_mode_storage_defaults_and_distinct_errors(self):
+        section = self.section("automatizacion", "App Mode")
+        modes = self.claim(section, 'Por defecto, el manifiesto activa MCP y WebMCP con `mcp.access: "full"`, y permite el almacenamiento con `permissions.storage: true`.')
+        self.claim(section, 'El modo `"webmcp-only"` exige que `mcp.allowWebMCP` esté activo.')
+        self.evidence(modes, APP_MODE + "AppManifest.h", 55, 71,
+                      "bool enabled { true }", "bool allow_webmcp { true }",
+                      "AppMCPAccess access { AppMCPAccess::Full }", "bool storage { true }")
+        self.evidence(modes, APP_MODE + "AppManifest.cpp", 211, 238,
+                      'get_bool("allowWebMCP"sv)', 'else if (*access == "webmcp-only"sv)',
+                      "mcp.access == AppMCPAccess::WebMCPOnly && !mcp.allow_webmcp")
+        storage = self.claim(section, "Las llamadas `kv.*` devuelven 403 si el manifiesto deniega el permiso y 503 si lo permite pero el almacén SQLite no está disponible.")
+        self.claim(section, "Las claves deben tener entre 1 y 256 bytes y excluir el byte NUL. Cada valor JSON serializado admite hasta 4 MiB y el listado devuelve hasta 10.000 claves.")
+        self.evidence(storage, APP_MODE + "AppModeServer.cpp", 3119, 3122,
+                      "config.manifest.permissions.storage && !config.disable_sql_database", "AppKVStore::create")
+        self.evidence(storage, APP_MODE + "AppModeServer.cpp", 1544, 1552,
+                      'starts_with("kv."sv)', "if (!manifest.permissions.storage)", "send_ipc_error(403",
+                      "if (!kv)", "send_ipc_error(503")
+        self.evidence(storage, APP_MODE + "AppKVStore.h", 40, 42, "MAX_KEY_LENGTH = 256",
+                      "MAX_VALUE_BYTES = 4 * 1024 * 1024", "MAX_LIST_KEYS = 10000")
+        self.evidence(storage, APP_MODE + "AppKVStore.cpp", 16, 21,
+                      "key.is_empty() || key.length() > MAX_KEY_LENGTH", r"return !key.contains('\0');")
+        self.evidence(storage, APP_MODE + "AppKVStore.cpp", 93, 102,
+                      "auto serialized = value.serialized()", "serialized.bytes().size() > MAX_VALUE_BYTES")
+        self.evidence(storage, APP_MODE + "AppKVStore.cpp", 127, 140,
+                      "if (result.size() >= MAX_LIST_KEYS)", "return {};", "result.append(")
+
+    def test_local_actions_uses_guest_for_manifest_and_host_for_github_statuses(self):
+        section = self.section("artefactos", "Antes de integrar")
+        guest = self.claim(section, "El host exporta el manifiesto del commit indicado.")
+        self.claim(section, "El huésped Unkernel compara el SHA del commit consignado en el archivo exportado con el solicitado y valida el manifiesto y escribe `run.json`.")
+        self.claim(section, "lo publica en el bus de artefactos de Ladybird y recibe un `artifact_id` para previsualizarlo.")
+        self.evidence(guest, LOCAL_ACTIONS + "local-actions.mjs", 245, 266,
+                      '"archive", "--format=tar", input.sha, "--", manifest', "input: archive")
+        self.evidence(guest, LOCAL_ACTIONS + "validate-manifest.py", 23, 44,
+                      'archive.pax_headers.get("comment") != job["sha"]', "not member.isfile()",
+                      "archive.extractfile(member)", 'open("/mnt/out/run.json"')
+        self.evidence(guest, LOCAL_ACTIONS + "run-check.mjs", 47, 77,
+                      "sandbox.exec", 'sandbox.readOutput("run.json")', "report.sha !== job.sha",
+                      'sandbox.publishOutput("run.json"', "artifact_id: published.artifact_id")
+        publish = self.claim(section, "la publicación se ejecuta en el host desde el mismo checkout de confianza de Local Actions")
+        self.claim(section, "El comando `publish` coteja el resultado guardado con el historial local para el SHA exacto y la revisión actual del verificador.")
+        self.claim(section, "Publica por separado los estados `ladybird/local-actions/manifest` y `ladybird/local-actions/reconciliation`.")
+        self.evidence(publish, LOCAL_ACTIONS + "local-actions.mjs", 325, 347,
+                      "context(repo, sha)", "findLatestRun(db, input)", "result.sha !== sha",
+                      "result.checker_revision !== row.checker_revision", "publishGitHubStatuses(github, result)")
+        self.evidence(publish, LOCAL_ACTIONS + "github-status.mjs", 50, 79,
+                      "const desired = checks.map", '"ladybird/local-actions/" + check',
+                      "page.sha !== sha", "created.context !== status.context")
+        self.assertIn('const checks = ["manifest", "reconciliation"];', pinned(LOCAL_ACTIONS + "github-status.mjs"))
+
+
+if __name__ == "__main__":
+    unittest.main()

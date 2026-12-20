@@ -1,18 +1,20 @@
 ---
 type: 'Task Contract'
 title: 'Integridad del mapa de conocimiento'
-description: 'Mantener accesibles los nodos y comprobar que las referencias técnicas existen en las revisiones citadas.'
+description: 'Comprobar los destinos locales y la existencia de las revisiones, rutas y rangos técnicos citados.'
 tags: ['kdd', 'trazabilidad', 'ladybird']
 task: ladybird_sources
-intent: 'Mantener accesibles los nodos y comprobar que las referencias técnicas existen en las revisiones citadas.'
+intent: 'Comprobar los destinos locales y la existencia de las revisiones, rutas y rangos técnicos citados.'
 target: knowledge/index.md
-signature: 'nodo OKF → revisión Git, ruta y rango de líneas'
-test_command: 'python -B -m unittest discover -s .kdd/tests -p test_sources.py'
+signature: 'nodo OKF → documento local o revisión Git, ruta y rango de líneas'
+test_command: 'python -m unittest knowledge/checks/test_sources.py'
+test_runner: python-unittest
+oracle_files: ['knowledge/checks/test_sources.py']
 budget:
   cyclomatic_max: 1
   nesting_max: 1
-tests: .kdd/tests/test_sources.py
-tests_sha256: '13823e7c95255e8922cff6c0b7291994db58d13893ec62cd5e95c41aa8799950'
+tests: knowledge/checks/test_sources.py
+tests_sha256: 'fa4be7fb290456810e7c7c0880ff63bbce6e67c0dd7e78f4b05d96025f07d73b'
 touch_only: ['knowledge/index.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']
@@ -20,31 +22,31 @@ forbids: ['runtime-changes', 'credentials', 'network-in-tests']
 
 ## Intent
 
-Mantener accesibles los nodos y comprobar que las referencias técnicas existen en las revisiones citadas. Consultá [el nodo de referencia](../index.md).
+Comprobar los destinos locales y la existencia de las revisiones, rutas y rangos técnicos citados. Consultá [index](../index.md).
 
 ## Interface
 
-nodo OKF → revisión Git, ruta y rango de líneas
+nodo OKF → documento local o revisión Git, ruta y rango de líneas
 
 ## Invariants
 
-El índice enlaza todos los nodos. Cada referencia de código fijada a Ladybird debe existir en su árbol.
+El índice enlaza cada nodo. Los enlaces técnicos usan SHA completos aprobados de Ladybird Agentic, Pioneros o KDD. Toda referencia se clasifica antes de aceptar su forma.
 
 ## Examples
 
-- Un cambio de nombre de nodo exige actualizar el índice.
-- Una cita que excede el final del archivo falla la prueba.
+- Mover un nodo obliga a cambiar el índice.
+- Una cita a una rama móvil, un commit desconocido o una línea fuera del archivo falla.
 
 ## Do / Don't
 
-Conservar las rutas de origen. Documentar las divergencias. Evitar cambios de implementación dentro de esta tarea documental.
+Documentá únicamente las rutas y los estados comprobados. Conservá el comportamiento de la aplicación y evitá exponer información de cuentas.
 
 ## Tests
 
-`python -B -m unittest discover -s .kdd/tests -p test_sources.py`
+`python -m unittest knowledge/checks/test_sources.py`
 
-La existencia de una ruta no acredita su semántica. Leer el archivo antes de cambiar una afirmación.
+El control lee los objetos Git sin red. Los símbolos del catálogo y las condiciones operativas tienen comprobaciones específicas en los demás contratos. Un destino válido por sí solo no acredita la conclusión de un párrafo.
 
 ## Constraints
 
-PARAR y reportar si falta una revisión, la prueba cambia sin revisión o el comportamiento observado difiere del documentado. Seguir el [procedimiento de validación](../validacion.md).
+PARAR y reportar si falta una revisión, cambia una prueba sin revisión o aparece una contradicción con el código. Seguí el [procedimiento de validación](../validacion.md).

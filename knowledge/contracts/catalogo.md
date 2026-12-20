@@ -1,18 +1,20 @@
 ---
 type: 'Task Contract'
 title: 'Catálogo y modos MCP'
-description: 'Rastrear cada esquema nativo hasta su declaración y comprobar el filtro de visibilidad.'
+description: 'Rastrear cada esquema y cada método nativo hasta su declaración y comprobar el filtro y el despacho.'
 tags: ['kdd', 'catalogo', 'ladybird']
 task: ladybird_catalog
-intent: 'Rastrear cada esquema nativo hasta su declaración y comprobar el filtro de visibilidad.'
+intent: 'Rastrear cada esquema y cada método nativo hasta su declaración y comprobar el filtro y el despacho.'
 target: knowledge/architecture/catalogo.md
 signature: 'build_tool_definitions(webmcp_only, unkernel_desktop_controls) → JsonArray'
-test_command: 'python -B -m unittest discover -s .kdd/tests -p test_catalog.py'
+test_command: 'python -m unittest knowledge/checks/test_catalog.py'
+test_runner: python-unittest
+oracle_files: ['knowledge/checks/test_catalog.py']
 budget:
   cyclomatic_max: 1
   nesting_max: 1
-tests: .kdd/tests/test_catalog.py
-tests_sha256: 'd50b26044f9c0fdd19aaa7830554f2b93f4dab7d1a8858dc5cc74a8ef790470a'
+tests: knowledge/checks/test_catalog.py
+tests_sha256: 'a9ce81ac5610e9fc3d46848f624b416c4abb2696e34db19ec60e9f8b61b8c8e3'
 touch_only: ['knowledge/architecture/catalogo.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']
@@ -20,7 +22,7 @@ forbids: ['runtime-changes', 'credentials', 'network-in-tests']
 
 ## Intent
 
-Rastrear cada esquema nativo hasta su declaración y comprobar el filtro de visibilidad. Consultá [el nodo de referencia](../architecture/catalogo.md).
+Rastrear cada esquema y cada método nativo hasta su declaración y comprobar el filtro y el despacho. Consultá [catalogo](../architecture/catalogo.md).
 
 ## Interface
 
@@ -28,23 +30,23 @@ build_tool_definitions(webmcp_only, unkernel_desktop_controls) → JsonArray
 
 ## Invariants
 
-Los 71 esquemas generales y los cuatro de control de huésped tienen entradas separadas. Los métodos de protocolo se enumeran aparte.
+Los modos general, WebMCP y WebMCP con control de huésped ofrecen respectivamente 71, 4 y 8 herramientas. El control del huésped requiere los prerrequisitos del delegado. La visibilidad se comprueba por separado del despacho.
 
 ## Examples
 
-- `list_tabs` se conserva con WebMCP restringido.
-- `get_guest_screen` figura en la sección del huésped.
+- `list_tabs` permanece disponible con WebMCP restringido.
+- `get_guest_screen` pertenece a la sección de huésped y su enlace apunta al esquema de ese nombre.
 
 ## Do / Don't
 
-Conservar las rutas de origen. Documentar las divergencias. Evitar cambios de implementación dentro de esta tarea documental.
+Documentá únicamente las rutas y los estados comprobados. Conservá el comportamiento de la aplicación y evitá exponer información de cuentas.
 
 ## Tests
 
-`python -B -m unittest discover -s .kdd/tests -p test_catalog.py`
+`python -m unittest knowledge/checks/test_catalog.py`
 
-Se inspecciona el fuente C++ del árbol de trabajo. Revisar cada cambio de nombre, filtro o línea de declaración contra su revisión.
+La prueba extrae el filtro del C++ fijado y compara nombres, grupos y ubicación de cada esquema y método. Contrasta las funciones de `HEAD` y del árbol de trabajo por separado. Para acreditar la ejecución nativa hace falta una prueba del binario.
 
 ## Constraints
 
-PARAR y reportar si falta una revisión, la prueba cambia sin revisión o el comportamiento observado difiere del documentado. Seguir el [procedimiento de validación](../validacion.md).
+PARAR y reportar si falta una revisión, cambia una prueba sin revisión o aparece una contradicción con el código. Seguí el [procedimiento de validación](../validacion.md).
