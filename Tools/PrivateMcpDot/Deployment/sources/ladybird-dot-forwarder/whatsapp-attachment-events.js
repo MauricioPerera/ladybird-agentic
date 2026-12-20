@@ -56,6 +56,8 @@ function observeWhatsAppAttachments(Msg, own, notify = () => {}) {
         }
         if (message.t * 1000 < Math.max(floor, watch.since)) return null;
         return {
+            contextRemote: remote,
+            contextId: message.id.id || messageId,
             messageId,
             watchId: watch.id,
             ...(multi?{remote,mid:message.id.id,scope:remote.endsWith('@g.us')?'group':'direct',sent:message.id.fromMe,

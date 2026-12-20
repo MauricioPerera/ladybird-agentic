@@ -1,7 +1,8 @@
 import http from 'node:http';
 import {readFileSync} from 'node:fs';
+import {audioDocument} from './audio-document.mjs';
 const key="Symbol.for('ladybird.folio.personal.v1')";
-export function install(since,media) {
+export function install(since,media,isAudioDocument=audioDocument) {
     const k=Symbol.for('ladybird.folio.personal.v1');
     const {Msg,Chat,Contact}=window.require('WAWebCollections');
     const me=window.require('WAWebUserPrefsMeUser');
@@ -9,7 +10,7 @@ export function install(since,media) {
     const account=id(me.getMaybeMePnUser?.())||id(me.getMaybeMeUser?.())||id(me.getMaybeMeLidUser?.());
     if(!account||!Msg?.on)return null;
     const own=new Set([account,id(me.getMaybeMeLidUser?.()),id(me.getMaybeMeUser?.())].filter(Boolean));
-    const version=JSON.stringify([3,account,since,media]);
+    const version=JSON.stringify([4,account,since,media]);
     if(globalThis[k]?.version===version)return globalThis[k].peek();
     globalThis[k]?.stop();
     const pending=new Map(),seen=new Set();
@@ -27,8 +28,10 @@ export function install(since,media) {
         const contact=find(Contact,author)??(!group?c?.contact:null);
         const title=c?.groupMetadata?.subject??c?.contact?.name??c?.name??c?.formattedTitle??'';
         const sender=contact?.name??contact?.pushname??m.notifyName??(!group?title:'');
-        const kind=({chat:'text',ptt:'audio',audio:'audio',image:'image',video:'video',document:'document',sticker:'sticker',location:'location',vcard:'contact'})[m.type]||'other';
-        const text=kind==='text'?m.body:m.caption;
+        const document=m.type==='document';
+        const kind=document && isAudioDocument(m.mimetype,m.filename) ? 'audio' :
+            ({chat:'text',ptt:'audio',audio:'audio',image:'image',video:'video',document:'document',sticker:'sticker',location:'location',vcard:'contact'})[m.type]||'other';
+        const text=kind==='text'?m.body:m.caption||(document&&typeof m.filename==='string'?m.filename.slice(0,240):'');
         const mid=m.id.id||id(m.id);
         if(!mid||kind==='text'&&!text)return;
         return {account,chat,self:own.has(chat)||!!c?.contact?.isMe||own.has(id(c?.contact?.id)),scope:group?'group':'direct',sent,id:mid,ts:m.t,author:id(author)||sender||'',title:String(title),sender:String(sender),kind,text:typeof text==='string'?text:''};
@@ -42,7 +45,7 @@ export function install(since,media) {
             notify();
         }catch{}
     }
-    const events=['add','change:type','change:body','change:ack'];
+    const events=['add','change:type','change:body','change:ack','change:mimetype','change:filename'];
     function drop(token){pending.delete(token);seen.add(token);if(seen.size>8192)seen.delete(seen.values().next().value)}
     const api={
         version,
@@ -59,19 +62,30 @@ export function install(since,media) {
             const item=pending.get(token),m=item?.m;
             if(!media||parse(m)?.kind!=='audio')return -1;
             if(m.size>33554432)return -1;
-            await m.downloadMedia({downloadEvenIfExpensive:true,rmrReason:1,isUserInitiated:false});
-            const data=m.mediaObject??m.mediaData;
-            let blob;
-            try{blob=window.require('WAWebMediaInMemoryBlobCache').InMemoryMediaBlobCache.get(data?.filehash??m.filehash)}catch{}
-            blob??=await data?.mediaBlob?.forceToBlob?.();
-            blob??=data?.mediaBlob;
-            if(!parse(m)||!(blob instanceof Blob)||!blob.size||m.size>0&&blob.size!==Number(m.size))return 0;
-            if(blob.size>33554432)return -1;
+            const get=async()=>{
+                const hash=m.filehash??m.mediaObject?.filehash;
+                let cached;
+                try{if(hash)cached=window.require('WAWebMediaInMemoryBlobCache').InMemoryMediaBlobCache.get(hash)}catch{}
+                for(let blob of [cached,m.mediaObject?.mediaBlob,m.mediaData?.mediaBlob]){
+                    try{blob=await blob?.forceToBlob?.()??blob}catch{continue}
+                    if(!(blob instanceof Blob)||!blob.size||m.size>0&&blob.size!==Number(m.size))continue;
+                    if(blob.size>33554432)return -1;
+                    if(hash&&btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))))!==hash)continue;
+                    return blob;
+                }
+            };
+            let blob=await get();
+            if(!blob && parse(m)?.kind==='audio'){
+                try{await Promise.race([m.downloadMedia({downloadEvenIfExpensive:true,rmrReason:1,isUserInitiated:false}),new Promise(r=>setTimeout(r,5000))])}catch{}
+                blob=await get();
+            }
+            if(blob===-1)return -1;
+            if(!blob||parse(m)?.kind!=='audio')return 0;
             item.blob=blob;return blob.size;
         },
         async part(token,n){
             const item=pending.get(token);
-            if(!item?.blob||!parse(item.m))return null;
+            if(!item?.blob||parse(item.m)?.kind!=='audio')return null;
             const buf=new Uint8Array(await item.blob.slice(n,n+98304).arrayBuffer());
             let data='';for(let i=0;i<buf.length;i+=4096)data+=String.fromCharCode(...buf.subarray(i,i+4096));
             return btoa(data);
@@ -114,7 +128,7 @@ export function collectPersonal(ctx){
         const start=Math.max(Number(readFileSync(new URL('./personal.since',import.meta.url),'utf8')),Math.ceil((rule.events_since||0)/1000));
         if(!Number.isSafeInteger(start)||start<=0)throw Error('floor');
         const api='globalThis['+key+']';
-        let item=await call('('+install.toString()+')('+start+','+media+')');
+        let item=await call('('+install.toString()+')('+start+','+media+','+audioDocument.toString()+')');
         if(!item)throw Error('notready');
         if(!ready){console.log('Folio Personal observer ready');ready=true}
         for(let i=0;i<32&&item?.a;i++){

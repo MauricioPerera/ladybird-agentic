@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-for u in ladybird-ui ladybird-auth codex-webhook lbfolio; do
+for u in ladybird-ui ladybird-auth codex-webhook lbfolio lbvoice; do
   id "$u" >/dev/null 2>&1 || useradd -r -U -M -d "/var/lib/$u" -s /usr/sbin/nologin "$u"
 done
 chmod 711 /data
@@ -19,6 +19,8 @@ install -d -o ladybird-ui -g ladybird-ui -m700 /var/lib/ladybird-ui/Downloads /r
 install -d -o ladybird-auth -g codex-webhook -m750 /run/codex-webhook
 install -d -o ladybird-ui -g www-data -m2750 /run/ladybird-auto-attachments
 install -d -o lbfolio -g lbfolio -m711 /run/ladybird-folio-inbox
+install -d -o lbvoice -g lbvoice -m700 /data/ladybird-voice
+install -d -o lbvoice -g lbvoice -m711 /run/ladybird-voice
 install -o ladybird-ui -g ladybird-ui -m600 /data/secrets/gateway-token /var/lib/ladybird-ui/mcp-gateway-token
 policy=/var/lib/ladybird-permissions/permissions.json
 if [[ ! -e $policy ]];then

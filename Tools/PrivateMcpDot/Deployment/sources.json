@@ -242,6 +242,10 @@
       "attachment_archive.py",
       "fe41db36a29042bc88e7a013845e8f60162317ad1c60f63b281468cb88a6f69a"
     ],
+    "audio-document.mjs": [
+      "Deployment/sources/ladybird-dot-forwarder/audio-document.mjs",
+      "74650241b5ab5381e0f9defe4b64c87a125ba20366637d0c5688df3c49acea2b"
+    ],
     "bootstrap-browser-tabs.py": [
       "bootstrap-browser-tabs.py",
       "379d5aec0e4d7357890ebd069d53ed9d4abf61eaee7a6640e8bb8bc324e1e1f7"
@@ -260,7 +264,7 @@
     ],
     "dot-attachment-forwarding.mjs": [
       "Deployment/sources/ladybird-dot-forwarder/dot-attachment-forwarding.mjs",
-      "ae13eabe4636e6ffa800898eeb6abf87e98d1ca37eba26aed2f8de518c8a02a5"
+      "1540cb6138b7267aaf1c87a57cdf2cffa1c80dd4f9f520faa1902d31eab48782"
     ],
     "dot-document-approval.ts": [
       "dot-document-approval.ts",
@@ -408,7 +412,7 @@
     ],
     "personal.mjs": [
       "Deployment/sources/ladybird-dot-forwarder/personal.mjs",
-      "ab431824d44cd590905bb10ebb370dce28ae64850702e434735d804d7797fb80"
+      "b00634158d2e49247e0ab21dcb28932a3e84078ea307c1c4f8588c12da7cb0de"
     ],
     "prepare-dot-subscription.py": [
       "prepare-dot-subscription.py",
@@ -460,7 +464,7 @@
     ],
     "whatsapp-attachment-events.js": [
       "Deployment/sources/ladybird-dot-forwarder/whatsapp-attachment-events.js",
-      "7c1ba0e721a830e7b113b20351d8c0a39ed3a2b955eb8392a8eddd7fc2b333ab"
+      "994c1f36962ba9fd23a88562ea28ea950ad4308d33b2d501c05680378cc5771e"
     ],
     "whatsapp-chat-events.js": [
       "whatsapp-chat-events.js",
@@ -472,7 +476,7 @@
     ],
     "whatsapp-read-mcp.py": [
       "Deployment/sources/shared/whatsapp-read-mcp.py.in",
-      "e7c0fceaa7c4aa1a0db6f2b072272db265d0a5cfbf5e4561ba52c5f1cd6a338a"
+      "6582ac5dcff070e5cced22950fa1a36b7ff639e98f7a51fc5c25f468a65ab0c0"
     ],
     "whatsapp-selected-chats.js": [
       "whatsapp-selected-chats.js",
@@ -498,7 +502,7 @@
   "ladybird-folio-bridge": {
     "bridge.py": [
       "Deployment/sources/ladybird-folio-bridge/bridge.py.in",
-      "a95bc9ab9f5d5a0a24fb4ef3a9cd083662472466f1c0439cd5bca79d217d0c9c"
+      "0b267eb725488df150724c83e3d3ad468982f9d570ae4f3a71bc00f83f7f56ff"
     ],
     "migracion.py": [
       "Deployment/sources/ladybird-folio-bridge/migracion.py",
@@ -506,7 +510,7 @@
     ],
     "personal.py": [
       "Deployment/sources/ladybird-folio-bridge/personal.py",
-      "c9b1ec3bbecd365bf57fb490ec80d1186158a9724e20fae15fbacf479e3e6d0d"
+      "b1b318e3e53b007040700c907369d4cbacbd23b7fbd5137c955a3ede785ccf89"
     ]
   },
   "ladybird-private-browser": {
@@ -517,6 +521,10 @@
     "attachment_archive.py": [
       "attachment_archive.py",
       "fe41db36a29042bc88e7a013845e8f60162317ad1c60f63b281468cb88a6f69a"
+    ],
+    "audio-document.mjs": [
+      "Deployment/sources/ladybird-dot-forwarder/audio-document.mjs",
+      "74650241b5ab5381e0f9defe4b64c87a125ba20366637d0c5688df3c49acea2b"
     ],
     "bootstrap-browser-tabs.py": [
       "bootstrap-browser-tabs.py",
@@ -536,7 +544,7 @@
     ],
     "dot-attachment-forwarding.mjs": [
       "Deployment/sources/ladybird-dot-forwarder/dot-attachment-forwarding.mjs",
-      "ae13eabe4636e6ffa800898eeb6abf87e98d1ca37eba26aed2f8de518c8a02a5"
+      "1540cb6138b7267aaf1c87a57cdf2cffa1c80dd4f9f520faa1902d31eab48782"
     ],
     "dot-document-approval.ts": [
       "dot-document-approval.ts",
@@ -736,7 +744,7 @@
     ],
     "whatsapp-attachment-events.js": [
       "Deployment/sources/ladybird-dot-forwarder/whatsapp-attachment-events.js",
-      "7c1ba0e721a830e7b113b20351d8c0a39ed3a2b955eb8392a8eddd7fc2b333ab"
+      "994c1f36962ba9fd23a88562ea28ea950ad4308d33b2d501c05680378cc5771e"
     ],
     "whatsapp-chat-events.js": [
       "whatsapp-chat-events.js",
@@ -748,7 +756,7 @@
     ],
     "whatsapp-read-mcp.py": [
       "Deployment/sources/shared/whatsapp-read-mcp.py.in",
-      "e7c0fceaa7c4aa1a0db6f2b072272db265d0a5cfbf5e4561ba52c5f1cd6a338a"
+      "6582ac5dcff070e5cced22950fa1a36b7ff639e98f7a51fc5c25f468a65ab0c0"
     ],
     "whatsapp-selected-chats.js": [
       "whatsapp-selected-chats.js",
@@ -780,6 +788,10 @@
       "attachment_archive.py",
       "fe41db36a29042bc88e7a013845e8f60162317ad1c60f63b281468cb88a6f69a"
     ],
+    "audio-document.mjs": [
+      "Deployment/sources/ladybird-dot-forwarder/audio-document.mjs",
+      "74650241b5ab5381e0f9defe4b64c87a125ba20366637d0c5688df3c49acea2b"
+    ],
     "bootstrap-browser-tabs.py": [
       "bootstrap-browser-tabs.py",
       "379d5aec0e4d7357890ebd069d53ed9d4abf61eaee7a6640e8bb8bc324e1e1f7"
@@ -798,7 +810,7 @@
     ],
     "dot-attachment-forwarding.mjs": [
       "Deployment/sources/ladybird-dot-forwarder/dot-attachment-forwarding.mjs",
-      "ae13eabe4636e6ffa800898eeb6abf87e98d1ca37eba26aed2f8de518c8a02a5"
+      "1540cb6138b7267aaf1c87a57cdf2cffa1c80dd4f9f520faa1902d31eab48782"
     ],
     "dot-document-approval.ts": [
       "dot-document-approval.ts",
@@ -1050,7 +1062,7 @@
     ],
     "whatsapp-attachment-events.js": [
       "Deployment/sources/ladybird-dot-forwarder/whatsapp-attachment-events.js",
-      "7c1ba0e721a830e7b113b20351d8c0a39ed3a2b955eb8392a8eddd7fc2b333ab"
+      "994c1f36962ba9fd23a88562ea28ea950ad4308d33b2d501c05680378cc5771e"
     ],
     "whatsapp-chat-events.js": [
       "whatsapp-chat-events.js",
@@ -1062,7 +1074,7 @@
     ],
     "whatsapp-read-mcp.py": [
       "Deployment/sources/shared/whatsapp-read-mcp.py.in",
-      "e7c0fceaa7c4aa1a0db6f2b072272db265d0a5cfbf5e4561ba52c5f1cd6a338a"
+      "6582ac5dcff070e5cced22950fa1a36b7ff639e98f7a51fc5c25f468a65ab0c0"
     ],
     "whatsapp-selected-chats.js": [
       "whatsapp-selected-chats.js",
@@ -1083,6 +1095,28 @@
     "whatsapp_pairing_view.py": [
       "whatsapp_pairing_view.py",
       "36c8b69df20b7767342c4e16c575d51050b0824d9bce3e0a3cb2c67d3d46bf0b"
+    ]
+  },
+  "ladybird-voice": {
+    "client.py": [
+      "Deployment/sources/ladybird-voice/client.py",
+      "4f1c98d6892fdc117444d383f5af4296022d533580e022ace4ffeb1297e048d1"
+    ],
+    "cpu.lock": [
+      "Deployment/sources/ladybird-voice/cpu.lock",
+      "941c277a54bb8422f173faf613a63a2ebb09c6f5b34a9a4bea9f374ea5e4aea5"
+    ],
+    "model.sha256": [
+      "Deployment/sources/ladybird-voice/model.sha256",
+      "7ca7370f4f4765958d31c51cfd4726498f5f2dfbe63e0a92670a8077302bf305"
+    ],
+    "server.py": [
+      "Deployment/sources/ladybird-voice/server.py",
+      "f9492edee95f505cf4884b4b8072e85eb355b1f92b1ef96d2159b657b366a33d"
+    ],
+    "setup.py": [
+      "Deployment/sources/ladybird-voice/setup.py",
+      "14528715eb2d22ae480a454e073c361ec24a2a09bad1c9c6aa0b84684237634d"
     ]
   }
 }

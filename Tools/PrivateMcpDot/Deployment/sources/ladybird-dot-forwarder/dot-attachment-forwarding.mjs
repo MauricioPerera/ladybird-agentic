@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { writePublishedAttachmentManifest } from "./published-attachment-access.mjs";
 import { profilePattern } from "./dot-whatsapp-profiles.mjs";
+import { folioContext } from "./audio-document.mjs";
 
 const observerKey = "Symbol.for('ladybird.whatsapp.attachment-links.v3')";
 const linkTtlSeconds = 600;
@@ -538,6 +539,7 @@ export function createAttachmentForwarding({
                     chat_id: watch.id,
                     chat: event.title || watch.name,
                     wa_message_id: row.id,
+                    ...(containerId === "personal" ? folioContext(event, payload) : {}),
                     ...(watch.kind==='inbox'?{conversation_id:directory.personalChatId(event.remote),scope:event.scope,
                         from_me:event.sent,sender:event.sent?'Yo':event.sender,texto:event.caption,message_type:event.kind}:{}),
                     ...payload,

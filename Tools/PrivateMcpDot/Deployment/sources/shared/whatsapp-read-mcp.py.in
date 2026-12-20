@@ -679,14 +679,14 @@ def extract_pdf_in_unkernel(data, *, visual=False):
         raise ToolError("No se pudo confirmar la extracciÃ³n en el lector aislado de PDF.") from None
 
 
-def transcribe_voice(data):
+def transcribe_voice(data, *, with_engine=False):
     if data.startswith(b"OggS") and b"OpusHead" in data[:128]:
         audio_format = "ogg"
     elif data.startswith(b"\x1aE\xdf\xa3") and b"webm" in data[:128] and b"A_OPUS" in data[:8192]:
         audio_format = "matroska"
     else:
         raise ToolError("WhatsApp no devolviÃ³ una nota de voz en formato Opus compatible.")
-    if not all(p.is_file() for p in (FFMPEG, WHISPER, WHISPER_MODEL)):
+    if not FFMPEG.is_file():
         raise ToolError("El motor local de transcripciÃ³n no estÃ¡ disponible.")
 
     try:
@@ -732,6 +732,13 @@ def transcribe_voice(data):
         stream.setparams((1, 2, VOICE_SAMPLE_RATE, 0, "NONE", "not compressed"))
         stream.writeframes(pcm)
     try:
+        import runpy
+        text = runpy.run_path("/opt/ladybird-voice/client.py")["transcribe"](wav.getvalue())
+    except (OSError, ImportError, KeyError):
+        text = ""
+    if text:
+        return (text, "cohere-nano") if with_engine else text
+    try:
         result = (
             subprocess.run(
                 [
@@ -762,7 +769,7 @@ def transcribe_voice(data):
         raise ToolError("El motor local no terminÃ³ la transcripciÃ³n de la nota de voz.") from None
     if not result:
         raise ToolError("El motor local no encontrÃ³ palabras que pudiera transcribir.")
-    return result
+    return (result, "whisper") if with_engine else result
 
 
 def attachment_mime(data):
@@ -2755,7 +2762,8 @@ class Gateway:
             if kind == "pdf":
                 derived = extract_pdf_in_unkernel(data)
             else:
-                derived = {"transcription": transcribe_voice(data), "processing": "whisper"}
+                text, engine = transcribe_voice(data, with_engine=True)
+                derived = {"transcription": text, "processing": engine}
             self.archive.finish(profile, entry["archive_id"], derived)
         except ToolError:
             self.archive.finish(profile, entry["archive_id"], None)

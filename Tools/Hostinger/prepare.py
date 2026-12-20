@@ -31,7 +31,7 @@ values = dict(INBOX_ALIAS=checked(alias,r'chat_[a-f0-9]{36}'), VPS_LABEL='Ladybi
               FOLIO_ORIGIN=folio, AUTHOR='Unconfigured', NEWSLETTER_NAME='Unconfigured',
               NEWSLETTER_PATH='/newsletters/unconfigured/')
 params = {k:v.encode() for k,v in values.items()}
-for service in ('codex-webhook','ladybird-private-mcp-gateway','ladybird-dot-forwarder','ladybird-private-browser','ladybird-folio-bridge'):
+for service in ('codex-webhook','ladybird-private-mcp-gateway','ladybird-dot-forwarder','ladybird-private-browser','ladybird-folio-bridge','ladybird-voice'):
     dest = Path('/opt')/service
     for name, data in verify.expected(service, params):
         p = dest/name

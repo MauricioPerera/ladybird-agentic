@@ -24,6 +24,8 @@ Cuando el propietario tenga abierto el formulario y te dé la referencia actual 
 
 ## Alcance y recuperación
 
+La [transcripción local](voz.md) usa Cohere Nano para las notas de voz y los audios enviados como documento, con Whisper de respaldo. El agente puede relacionar las fuentes por su mensaje y conversación.
+
 El [inventario del código](../PrivateMcpDot/Deployment/README.md) identifica las fuentes de cada servicio. El instalador verifica las descargas mediante SHA-256. La imagen base es Ubuntu 24.04 para AMD64 y la primera ejecución descarga dependencias, navegador, Whisper y modelo de voz. Los datos privados, la identidad, el perfil y el certificado se guardan en el volumen `data`. El volumen `keys` se regenera con credenciales montadas en modo de solo lectura para el navegador.
 
 Este Compose está pensado para instalaciones nuevas. Protege el volumen de datos como una copia privada. Antes de una migración, conserva una copia recuperable independiente del VPS. No elimines volúmenes de un proyecto existente. El Compose no importa automáticamente una instalación nativa ni las cuentas del instructor. Folio, WhatsApp, Drive y Dot requieren autorizaciones propias. La configuración de LinkedIn se deja sin personalizar.

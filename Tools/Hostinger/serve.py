@@ -15,6 +15,8 @@ def launch(name, user, cmd, cwd, *, group=None, sock=None, extra=None):
              LADYBIRD_DOT_OWNER='operador',LADYBIRD_PUBLIC_ORIGIN=origin,
              CREDENTIALS_DIRECTORY='/run/keys-'+name)
     env.update(extra or {})
+    if name == 'voice':
+        env = dict(PATH='/usr/bin:/bin', LANG='C.UTF-8', HOME='/data/ladybird-voice')
     listener=None
     if sock:
         path='/run/ladybird-'+sock+'.sock'
@@ -45,8 +47,31 @@ def launch(name, user, cmd, cwd, *, group=None, sock=None, extra=None):
     if listener:listener.close()
     procs[name]=p
 
+next_voice_start=0
+voice_ready=False
+def ensure_voice():
+    global next_voice_start,voice_ready
+    if 'voice' in procs and procs['voice'].poll() is None:
+        if not voice_ready and Path('/run/ladybird-voice/ready').exists():
+            voice_ready=True
+            print('Cohere Nano ready, local CPU',flush=True)
+        return
+    if voice_ready:
+        voice_ready=False
+        print('Nano unavailable. Using local Whisper.',flush=True)
+    if time.monotonic() < next_voice_start:
+        return
+    next_voice_start=time.monotonic()+300
+    try:
+        Path('/run/ladybird-voice/ready').unlink(missing_ok=True)
+        launch('voice','lbvoice',['python3','-IBu','setup.py'],'/opt/ladybird-voice')
+    except OSError:
+        print('Nano unavailable. Using local Whisper.',flush=True)
+
 def alive():
     for name,p in procs.items():
+        if name == 'voice':
+            continue
         if p.poll() is not None:
             raise RuntimeError(f'{name} exited ({p.returncode})')
 
@@ -97,6 +122,7 @@ try:
     next_renewal=time.monotonic()+43200
     while True:
         alive()
+        ensure_voice()
         if time.monotonic()>=next_renewal and os.environ['LB_DOMAIN']!='restore.test':
             subprocess.run(['certbot','renew','--config-dir','/data/tls','--quiet','--deploy-hook','nginx -s reload'],timeout=600)
             next_renewal=time.monotonic()+43200

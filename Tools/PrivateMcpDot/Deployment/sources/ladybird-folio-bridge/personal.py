@@ -51,9 +51,13 @@ def process(audio):
             path=Path('personal-'+i+'.tmp')
             try:
                 path.write_bytes(clip)
-                text=bridge.transcribe(path)
+                try:
+                    text=bridge.transcribe(path)
+                    body=(body+'\nTranscripción automática: '+text).strip()
+                except bridge.InvalidAudio:
+                    body=(body+'\n[Audio no decodificable o fuera de límite]').strip()
+                    print('personal audio invalid',flush=True)
             finally:path.unlink(missing_ok=True)
-            body=(body+'\nTranscripción automática: '+text).strip()
             with bridge.db() as c:c.execute('update personal set body=?,clip=null,attempts=0,due=0 where id=?',(body,i))
             return True
         phase='write'

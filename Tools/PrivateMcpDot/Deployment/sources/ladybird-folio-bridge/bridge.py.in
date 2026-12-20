@@ -59,14 +59,31 @@ def db():
  d=sqlite3.connect('events.db',timeout=10)
  d.execute('pragma secure_delete=on')
  return d
+class InvalidAudio(ValueError):
+ pass
 def transcribe(path):
  with tempfile.TemporaryDirectory(dir='.') as folder:
   wav=Path(folder)/'voice.wav'
-  subprocess.run(['ffmpeg','-nostdin','-v','error','-protocol_whitelist','pipe','-i','pipe:0','-map','0:a:0','-vn','-ac','1','-ar','16000','-t','1801',str(wav)],input=path.read_bytes(),capture_output=True,timeout=90,check=True)
-  if wav.stat().st_size>1800*32000+256:raise ValueError()
+  try:
+   # A seekable descriptor also decodes M4A with a trailing moov atom.
+   # The demuxer may not open filenames, network URLs or playlists.
+   with path.open('rb') as audio:
+    subprocess.run(['ffmpeg','-nostdin','-v','error','-protocol_whitelist','fd','-fd','0','-i','fd:','-map','0:a:0','-vn','-ac','1','-ar','16000','-map_metadata','-1','-t','1801',str(wav)],stdin=audio,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=90,check=True)
+  except subprocess.CalledProcessError as error:raise InvalidAudio() from error
+  import wave
+  with wave.open(str(wav),'rb') as stream:
+   if not 0<stream.getnframes()<=1800*16000:raise InvalidAudio()
+  try:
+   import runpy
+   text=runpy.run_path('/opt/ladybird-voice/client.py')['transcribe'](wav.read_bytes())
+  except (OSError,ImportError,KeyError):text=''
+  if text:
+   print('ASR cohere-nano',flush=True)
+   return text
   result=subprocess.run(['/usr/local/libexec/ladybird-private-ui/whisper-cli','-m','/usr/local/share/ladybird-private-mcp/ggml-base.bin','-f',str(wav),'-l','auto','-t','2','-ng','-np','-nt'],capture_output=True,check=True,timeout=1800)
   text=result.stdout.decode('utf8').strip()
   if not text:raise ValueError()
+  print('ASR whisper',flush=True)
   return text
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
