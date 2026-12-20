@@ -170,6 +170,10 @@ private:
     virtual void answer_download_path(u64 request_id, Optional<ByteString> path) override;
     virtual void update_settings(u64 change_id, ByteString changes_json) override;
     virtual void view_answer(u64 view_id, u64 answer_id, bool answer) override;
+    virtual void view_human_approval_result(u64 view_id, u64 command_id, String command_nonce, JsonObject result) override;
+    virtual void view_human_approval_frame(u64 view_id, String lease, JsonObject binding, JsonObject metadata, ByteBuffer png) override;
+    virtual Messages::HubServer::BindHumanVaultViewResponse bind_human_vault_view(u64 source_id, u64 owned_id, JsonObject binding) override;
+    virtual void view_answer_mcp_approval(u64 view_id, u64 answer_id, String request_id, String browser_generation, bool answer) override;
     virtual void view_answer_permission_request(u64 view_id, u64 answer_id, Web::Permissions::PromptOutcome outcome) override;
     virtual void destroy_view(u64 view_id) override;
     virtual void view_set_viewport(u64 view_id, Web::DevicePixelSize size, double device_pixel_ratio) override;

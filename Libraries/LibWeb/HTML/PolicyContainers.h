@@ -13,6 +13,7 @@
 #include <LibGC/Ptr.h>
 #include <LibURL/Forward.h>
 #include <LibWeb/ContentSecurityPolicy/PolicyList.h>
+#include <LibWeb/Export.h>
 #include <LibWeb/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibWeb/Forward.h>
 #include <LibWeb/SRI/IntegrityPolicy.h>
@@ -25,7 +26,7 @@ namespace Web::HTML {
 // https://html.spec.whatwg.org/multipage/origin.html#policy-container
 // A policy container is a struct containing policies that apply to a Document, a WorkerGlobalScope, or a WorkletGlobalScope. It has the following items:
 struct PolicyContainer final : public AtomicRefCounted<PolicyContainer> {
-    [[nodiscard]] static NonnullRefPtr<PolicyContainer> create();
+    [[nodiscard]] static WEB_API NonnullRefPtr<PolicyContainer> create();
 
     // https://html.spec.whatwg.org/multipage/origin.html#policy-container-csp-list
     // A CSP list, which is a CSP list. It is initially empty.

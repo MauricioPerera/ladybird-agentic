@@ -52,9 +52,20 @@ function loadSettings(settings) {
             userAgentPresetSelect.value = settings.userAgentPreset || "";
         }
     }
-    if (uploadDirectoryInput && (Object.hasOwn(settings, "effectiveUploadDirectory") || Object.hasOwn(settings, "uploadDirectory") || Object.hasOwn(settings, "uploadDirectoryOverriddenByCli"))) {
-        if (document.activeElement !== uploadDirectoryInput && (Object.hasOwn(settings, "effectiveUploadDirectory") || Object.hasOwn(settings, "uploadDirectory") || Object.hasOwn(settings, "defaultUploadDirectory"))) {
-            uploadDirectoryInput.value = settings.effectiveUploadDirectory || settings.uploadDirectory || settings.defaultUploadDirectory || "";
+    if (
+        uploadDirectoryInput &&
+        (Object.hasOwn(settings, "effectiveUploadDirectory") ||
+            Object.hasOwn(settings, "uploadDirectory") ||
+            Object.hasOwn(settings, "uploadDirectoryOverriddenByCli"))
+    ) {
+        if (
+            document.activeElement !== uploadDirectoryInput &&
+            (Object.hasOwn(settings, "effectiveUploadDirectory") ||
+                Object.hasOwn(settings, "uploadDirectory") ||
+                Object.hasOwn(settings, "defaultUploadDirectory"))
+        ) {
+            uploadDirectoryInput.value =
+                settings.effectiveUploadDirectory || settings.uploadDirectory || settings.defaultUploadDirectory || "";
         }
         if (Object.hasOwn(settings, "uploadDirectoryOverriddenByCli")) {
             const overridden = Boolean(settings.uploadDirectoryOverriddenByCli);

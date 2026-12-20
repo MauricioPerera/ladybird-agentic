@@ -57,6 +57,7 @@
 #include <LibWebView/ExternalURLHandler.h>
 #include <LibWebView/FileDownloader.h>
 #include <LibWebView/Forward.h>
+#include <LibWebView/HumanApprovalSession.h>
 #include <LibWebView/LocalFileRoot.h>
 #include <LibWebView/MCPUploadAuthorization.h>
 #include <LibWebView/MediaSessionCoordinator.h>
@@ -87,6 +88,7 @@ struct PinchEvent;
 namespace WebView {
 
 enum class MCPAccessMode : u8;
+class FlowHistoryAuthority;
 enum class AppServiceAutomationCapability : u8 {
     Eval,
     Flows,
@@ -483,7 +485,9 @@ public:
     void request_mcp_user_approval_any_view(String action_kind, String summary, String details, Function<void(bool approved)> callback);
     void did_restrict_mcp_network_access_for_view(u64 view_id);
     void did_revoke_mcp_access_for_view(u64 view_id);
+    void did_change_mcp_tab_metadata(Badge<ViewImplementation>, u64 view_id);
     void did_change_mcp_document(u64 view_id, Web::HTML::CrossProcessId active_document_id);
+    void will_close_mcp_view(Badge<ViewImplementation>, u64 view_id);
     void did_close_mcp_view(u64 view_id);
     void record_mcp_console_output(u64 view_id, ConsoleOutput const&);
     void record_mcp_network_request_started(u64 view_id, u64 request_id, u64 transport_epoch, URL::URL const&, ByteString const& method, Optional<String> const& initiator_type, Optional<URL::Origin> const& initiator_origin, Optional<Web::HTML::CrossProcessId> initiating_top_level_document_id, URL::URL const& source_url, bool is_navigation_request);
@@ -505,11 +509,28 @@ public:
     ExtensionManager& extension_manager();
     SkillStore& skill_store();
     VaultStore& vault_store();
+    Optional<String> authorize_agent_tool(StringView, JsonObject const&) const override;
+    void human_approval_request(StringView, JsonObject, Function<void(MCP::HumanApprovalReply)>) override;
+    void human_approval_stream_closed(StringView) override;
+    void human_approval_permissions_changed() override;
+    void human_approval_ui_bound(JsonObject const&);
+    void human_approval_ui_frame(StringView lease, JsonObject const&, JsonObject, ByteBuffer);
+    void human_site_permission_finished(u64 view_id, u64 prompt_id, bool allowed);
+    void present_native_human_surface(JsonObject, String lease_id, Function<void(MCP::HumanApprovalReply)>);
+    bool bind_human_vault_view(u64 source_id, u64 owned_id, JsonObject const&);
+    bool human_vault_binding_current(JsonObject const&) const;
+    bool human_vault_view_current(JsonObject const&, u64 owned_id) const;
+
+    Function<void()> enter_agent_tool_context(bool, StringView, JsonObject const&) override;
+    Function<void()> enter_trusted_dispatch_context(JsonObject const&) override;
+    bool agent_page_blocked(StringView, URL::URL const&) const;
+    bool scoped_agent_permissions_enabled() const { return m_browser_options.mcp_permissions_file.has_value(); }
     MCPSecurityPolicy mcp_security_policy() const;
     Web::HTML::NavigationURLPolicy mcp_navigation_url_policy_for(ViewImplementation const&, URL::URL const& initial_url) const;
     Optional<MCPAccessMode> effective_container_mcp_policy(StringView container_id) const;
     MCPCapabilitySet effective_tab_capabilities(ViewImplementation const& view) const;
     String effective_tab_mcp_access_mode_name(ViewImplementation const& view) const;
+    JsonObject mcp_tab_permission_metadata(ViewImplementation const&, Optional<URL::URL> const& pending_target = {}) const;
     Vector<MCP::SkillMatchHint> matching_skill_hints_for_url(URL::URL const&) const;
     JsonArray matching_skills_json_for_url(URL::URL const&) const;
     Vector<MCP::CredentialMatchHint> matching_credential_hints_for_view(URL::URL const&, StringView container_id) const;
@@ -526,6 +547,7 @@ public:
     String const& ensure_webmcp_invocation_api_name(u64 view_id);
     Optional<ViewImplementation&> find_automation_view(u64 tab_id, bool require_mcp_permission) const;
     Optional<String> check_mcp_read_allowed(u64 tab_id, StringView action_description, bool is_webmcp_operation = false) const;
+    Optional<String> check_mcp_tab_lifecycle_allowed(u64 tab_id, StringView action_description) const;
     Optional<String> check_mcp_mutation_allowed(u64 tab_id, StringView action_description, Optional<URL::URL> const& target_url = {}, bool is_webmcp_operation = false) const;
     void authorize_mcp_navigation(u64 tab_id, String action_description, URL::URL target_url, Function<void(Optional<String>, bool)> on_complete);
     void traverse_mcp_history(u64 tab_id, int delta, String action_description, Function<void(Optional<String>)> on_complete);
@@ -847,6 +869,14 @@ private:
     virtual void save_flow(JsonValue flow_json, MCP::OnToolCallComplete) override;
     virtual void delete_flow(String flow_id, MCP::OnToolCallComplete) override;
     virtual void run_flow(Optional<String> flow_id, Optional<JsonValue> inline_flow, Optional<u64> tab_id, JsonObject variables, bool open_new_tab, bool wait, bool close_tab_on_finish, MCP::OnToolCallComplete) override;
+    void begin_flow_history_authority(FlowRunRecord&, ViewImplementation&, bool require_mcp_permission);
+    void observe_flow_history_source(FlowRunRecord&, ViewImplementation const&, bool supported, bool screenshot = false);
+    Optional<String> authorize_flow_record(FlowRunRecord const&) const;
+    void invalidate_flow_history_for_view(u64);
+    void seal_flow_history_for_view(u64);
+    Vector<WeakPtr<FlowHistoryAuthority>> m_flow_history_authorities;
+    String m_flow_history_generation;
+
     virtual void list_flow_runs(Optional<String> flow_id, size_t limit, MCP::OnToolCallComplete) override;
     virtual void get_flow_run(String run_id, MCP::OnToolCallComplete) override;
     virtual void cancel_flow_run(String run_id, MCP::OnToolCallComplete) override;
@@ -1059,6 +1089,7 @@ private:
     u64 m_next_mcp_command_id { 0x8000'0000'0000'0001ULL };
     u64 m_next_mcp_wait_id { 1 };
 
+    Optional<JsonObject> m_agent_tool_context;
     struct PendingMCPContentCommand {
         String name;
         JsonValue payload;
@@ -1072,6 +1103,7 @@ private:
         Optional<String> expected_container;
         Optional<AppServiceAutomationCapability> app_service_capability;
         Optional<MCPUploadAuthorization> upload_authorization;
+        Optional<JsonObject> agent_context;
     };
     struct MCPViewQueue {
         AK_ALLOC_WITH_KMALLOC;
@@ -1194,10 +1226,12 @@ private:
     static JsonObject mcp_notification_entry_to_json(MCPNotificationEntry const&);
     void cancel_mcp_approvals_for_view(u64 view_id, Optional<Web::HTML::CrossProcessId> active_document_id = {});
     void cancel_all_mcp_approvals();
-    void request_mcp_approval_on_view(Optional<ViewImplementation&>, Optional<u64> tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback, Optional<Web::HTML::CrossProcessId> document_id = {});
+    void request_mcp_approval_on_view(Optional<ViewImplementation&>, Optional<u64> tab_id, String action_kind, String summary, String details, Function<void(bool approved)> callback, Optional<Web::HTML::CrossProcessId> document_id = {}, bool browser_scope = false);
 
     struct PendingMCPApproval;
     Vector<WeakPtr<PendingMCPApproval>> m_pending_mcp_approvals;
+    String m_mcp_approval_generation;
+    OwnPtr<HumanApprovalSession> m_human_approval_session;
 
     HashMap<u64, OwnPtr<MCPViewQueue>> m_mcp_content_queues;
     HashMap<u64, String> m_webmcp_invocation_tokens;
@@ -1254,7 +1288,7 @@ private:
     };
     bool is_mcp_artifact_quarantined(MCPTabArtifact const&) const;
     Optional<StringView> check_mcp_artifact_source_container_allowed(MCPTabArtifact const&) const;
-    void call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, MCP::OnToolCallComplete);
+    void call_page_tool_impl(u64 tab_id, String tool_name, JsonObject arguments, MCP::OnToolCallComplete, RefPtr<FlowHistoryAuthority> = {});
     String const& webmcp_shim_token() const;
     String build_mcp_webmcp_shim_js() const;
     Vector<MCPTabArtifact> m_mcp_tab_artifacts;

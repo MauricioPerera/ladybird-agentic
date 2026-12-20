@@ -1,0 +1,15 @@
+[Unit]
+Description=Ladybird private VPS display
+
+[Service]
+Type=notify
+NotifyAccess=all
+TimeoutStartSec=15
+User=ladybird-ui
+Group=ladybird-ui
+RuntimeDirectory=ladybird-private-ui
+RuntimeDirectoryMode=0700
+WorkingDirectory=/var/lib/ladybird-ui
+ExecStart=/usr/local/libexec/ladybird-private-ui/start-display
+UMask=0077
+Restart=no

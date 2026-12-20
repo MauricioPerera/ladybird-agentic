@@ -12,9 +12,9 @@
 #include <LibMediaCodecs/WindowsMediaFoundation/WindowsMediaFoundation.h>
 #include <LibMediaCodecs/WindowsMediaFoundation/WindowsMediaFoundationVideoEncoder.h>
 
-#include <initguid.h>
-#include <icodecapi.h>
 #include <codecapi.h>
+#include <icodecapi.h>
+#include <initguid.h>
 #include <oleauto.h>
 
 namespace Media::WindowsMediaFoundation {

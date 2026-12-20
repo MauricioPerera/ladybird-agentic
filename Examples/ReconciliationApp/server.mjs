@@ -6,22 +6,32 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { validateLadybirdMcpUrl } from "../../Tools/ArtifactBus/client.mjs";
-import { captureDownloads, connectSourceBrowser, openReportPreview, validDownloadPlan, validDownloadWatch, waitForDownloads } from "./download-flow.mjs";
+import {
+    captureDownloads,
+    connectSourceBrowser,
+    openReportPreview,
+    validDownloadPlan,
+    validDownloadWatch,
+    waitForDownloads,
+} from "./download-flow.mjs";
 import { reconcile } from "./unkernel.mjs";
 
 const maxFileBytes = 64 * 1024;
 const maxRequestBytes = 8 * maxFileBytes;
 const downloadWatchKey = Symbol("downloadWatchKey");
-const assets = new Map(await Promise.all([
-    ["", "index.html", "text/html"],
-    ["app.js", "app.js", "text/javascript"],
-    ["styles.css", "styles.css", "text/css"],
-].map(async ([route, file, type]) => [
-    route, { type, body: await readFile(new URL(file, import.meta.url)) },
-])));
+const assets = new Map(
+    await Promise.all(
+        [
+            ["", "index.html", "text/html"],
+            ["app.js", "app.js", "text/javascript"],
+            ["styles.css", "styles.css", "text/css"],
+        ].map(async ([route, file, type]) => [route, { type, body: await readFile(new URL(file, import.meta.url)) }])
+    )
+);
 const headers = {
     "Cache-Control": "no-store",
-    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "Content-Security-Policy":
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
 };
@@ -32,10 +42,14 @@ function json(response, status, value, extra = {}) {
 }
 
 function readInput(value) {
-    return typeof value?.name === "string" && /^[^\\/\x00-\x1f\x7f]{1,120}\.csv$/i.test(value.name) &&
-        typeof value.text === "string" && value.text.length > 0 &&
+    return (
+        typeof value?.name === "string" &&
+        /^[^\\/\x00-\x1f\x7f]{1,120}\.csv$/i.test(value.name) &&
+        typeof value.text === "string" &&
+        value.text.length > 0 &&
         Buffer.byteLength(value.text) <= maxFileBytes &&
-        Buffer.from(value.text).toString("utf8") === value.text;
+        Buffer.from(value.text).toString("utf8") === value.text
+    );
 }
 
 export async function startServer({ artifactBus, signal } = {}) {
@@ -52,10 +66,8 @@ export async function startServer({ artifactBus, signal } = {}) {
 
     async function reconcileRun(run, orders, payments, plan, watch) {
         let downloads;
-        if (plan)
-            downloads = await captureDownloads(browser, plan);
-        else if (watch)
-            downloads = await waitForDownloads(browser, watch);
+        if (plan) downloads = await captureDownloads(browser, plan);
+        else if (watch) downloads = await waitForDownloads(browser, watch);
         run.phase = "reconciling";
         const report = await reconcile(...(downloads ?? [orders, payments]), artifactBus, { signal });
         if (downloads) {
@@ -124,7 +136,9 @@ export async function startServer({ artifactBus, signal } = {}) {
                     return;
                 }
                 if (watch !== undefined && !validDownloadWatch(watch)) {
-                    json(response, 400, { error: "Indica la pestaña y dos IDs de descarga distintos para pedidos y pagos." });
+                    json(response, 400, {
+                        error: "Indica la pestaña y dos IDs de descarga distintos para pedidos y pagos.",
+                    });
                     return;
                 }
                 if (!browser) {
@@ -133,9 +147,16 @@ export async function startServer({ artifactBus, signal } = {}) {
                 }
             } else if (fromBus) {
                 const isArtifactId = id => typeof id === "string" && /^art-[0-9]{1,20}$/.test(id);
-                if (!isArtifactId(orders?.artifact_id) || !isArtifactId(payments?.artifact_id) ||
-                    orders.artifact_id === payments.artifact_id || orders.text !== undefined || payments.text !== undefined) {
-                    json(response, 400, { error: "Indica dos IDs distintos de artefactos de descarga para pedidos y pagos." });
+                if (
+                    !isArtifactId(orders?.artifact_id) ||
+                    !isArtifactId(payments?.artifact_id) ||
+                    orders.artifact_id === payments.artifact_id ||
+                    orders.text !== undefined ||
+                    payments.text !== undefined
+                ) {
+                    json(response, 400, {
+                        error: "Indica dos IDs distintos de artefactos de descarga para pedidos y pagos.",
+                    });
                     return;
                 }
                 if (!artifactBus) {
@@ -148,7 +169,9 @@ export async function startServer({ artifactBus, signal } = {}) {
             }
             const watchKey = watch && `${watch.tab_id}:${watch.orders_download_id}:${watch.payments_download_id}`;
             if (watchKey) {
-                const existing = [...runs.values()].find(job => job[downloadWatchKey] === watchKey && job.status !== "failed");
+                const existing = [...runs.values()].find(
+                    job => job[downloadWatchKey] === watchKey && job.status !== "failed"
+                );
                 if (existing) {
                     const { id, status, phase } = existing;
                     json(response, status === "running" ? 202 : 200, { id, status, phase });
@@ -162,16 +185,21 @@ export async function startServer({ artifactBus, signal } = {}) {
             active = true;
             const phase = watch ? "waiting_for_downloads" : plan ? "downloading" : "reconciling";
             const run = { id: randomUUID(), status: "running", phase };
-            if (watchKey)
-                run[downloadWatchKey] = watchKey;
-            if (runs.size >= 12)
-                runs.delete(runs.keys().next().value);
+            if (watchKey) run[downloadWatchKey] = watchKey;
+            if (runs.size >= 12) runs.delete(runs.keys().next().value);
             runs.set(run.id, run);
-            reconcileRun(run, orders, payments, plan, watch).then(report => {
-                Object.assign(run, { status: "complete", report });
-            }, error => {
-                Object.assign(run, { status: "failed", error: error.message });
-            }).finally(() => { active = false; });
+            reconcileRun(run, orders, payments, plan, watch)
+                .then(
+                    report => {
+                        Object.assign(run, { status: "complete", report });
+                    },
+                    error => {
+                        Object.assign(run, { status: "failed", error: error.message });
+                    }
+                )
+                .finally(() => {
+                    active = false;
+                });
             json(response, 202, run);
             return;
         }
@@ -201,15 +229,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         console.error("Uso: node server.mjs <ruta al ejecutable de Ladybird>");
         process.exitCode = 1;
     } else {
-        const artifactBus = process.env.LADYBIRD_MCP_URL || process.env.LADYBIRD_MCP_TOKEN ? {
-            url: process.env.LADYBIRD_MCP_URL,
-            token: process.env.LADYBIRD_MCP_TOKEN,
-            sessionId: process.env.LADYBIRD_MCP_SESSION_ID,
-        } : undefined;
+        const artifactBus =
+            process.env.LADYBIRD_MCP_URL || process.env.LADYBIRD_MCP_TOKEN
+                ? {
+                      url: process.env.LADYBIRD_MCP_URL,
+                      token: process.env.LADYBIRD_MCP_TOKEN,
+                      sessionId: process.env.LADYBIRD_MCP_SESSION_ID,
+                  }
+                : undefined;
         const { server, url } = await startServer({ artifactBus });
         try {
             const browser = spawn(resolve(binary), ["--app", url, "--temporary-profile", "--mcp-webmcp-only"], {
-                stdio: "ignore", windowsHide: true,
+                stdio: "ignore",
+                windowsHide: true,
             });
             process.once("SIGINT", () => browser.kill());
             const [code] = await once(browser, "close");

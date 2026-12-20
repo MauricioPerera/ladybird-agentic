@@ -22,6 +22,12 @@
 
 namespace WebView {
 
+bool vault_credential_matches_human_scope(VaultCredential const& credential, StringView container, StringView origin)
+{
+    return !container.is_empty() && !origin.is_empty() && credential.container_id == container
+        && credential.allowed_origins.size() == 1 && credential.allowed_origins[0] == origin;
+}
+
 bool is_valid_vault_credential_id(StringView id)
 {
     if (id.is_empty() || id.length() > 64)

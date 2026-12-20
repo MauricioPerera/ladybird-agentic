@@ -135,8 +135,8 @@ runs:
       working-directory: ${{ github.workspace }}
       shell: bash
       env:
-        VCPKG_CACHE_SAS: ${{ github.ref == 'refs/heads/master' && inputs.vcpkg_cache_sas || '' }}
-        VCPKG_CACHE_MODE: ${{ github.ref == 'refs/heads/master' && inputs.vcpkg_cache_sas != '' && 'write' || '' }}
+        VCPKG_CACHE_SAS: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.vcpkg_cache_sas || '' }}
+        VCPKG_CACHE_MODE: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.vcpkg_cache_sas != '' && 'write' || '' }}
         RELEASE_VERSION: ${{ inputs.version }}
       run: |
         cmake --preset ${{ inputs.build_preset }} -B Build \
@@ -151,8 +151,8 @@ runs:
       working-directory: ${{ github.workspace }}
       shell: pwsh
       env:
-        VCPKG_CACHE_SAS: ${{ github.ref == 'refs/heads/master' && inputs.vcpkg_cache_sas || '' }}
-        VCPKG_CACHE_MODE: ${{ github.ref == 'refs/heads/master' && inputs.vcpkg_cache_sas != '' && 'write' || '' }}
+        VCPKG_CACHE_SAS: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.vcpkg_cache_sas || '' }}
+        VCPKG_CACHE_MODE: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.vcpkg_cache_sas != '' && 'write' || '' }}
       run: |
         cmake --preset ${{ inputs.build_preset }} -B Build `
           -DLADYBIRD_BASELINE_CPU_TARGET=ON
@@ -162,8 +162,8 @@ runs:
       working-directory: ${{ github.workspace }}
       shell: bash
       env:
-        VCPKG_CACHE_SAS: ${{ github.ref == 'refs/heads/master' && inputs.vcpkg_cache_sas || '' }}
-        VCPKG_CACHE_MODE: ${{ github.ref == 'refs/heads/master' && inputs.vcpkg_cache_sas != '' && 'write' || '' }}
+        VCPKG_CACHE_SAS: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.vcpkg_cache_sas || '' }}
+        VCPKG_CACHE_MODE: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.vcpkg_cache_sas != '' && 'write' || '' }}
       run: |
         cmake --preset ${{ inputs.build_preset }} -B Build \
           ${{ steps.build-parameters.outputs.cmake_options }} \
@@ -184,7 +184,7 @@ runs:
       run: cmake --install . --strip --prefix "${{ github.workspace }}/Install"
 
     - name: Save the WebAssembly spec test suite
-      if: ${{ github.ref == 'refs/heads/master' && inputs.use_caches == 'true' && inputs.os != 'Windows' && steps.wasm-spec-tests-cache.outputs.cache-hit != 'true' }}
+      if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.use_caches == 'true' && inputs.os != 'Windows' && steps.wasm-spec-tests-cache.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@v6
       with:
         path: ${{ github.workspace }}/Build/caches/WasmSpecTests

@@ -2,8 +2,11 @@
 
 const byId = id => document.getElementById(id);
 const labels = {
-    matched: "Coincide", mismatch: "Importe distinto", missing_payment: "Sin pago",
-    unmatched_payment: "Pago sin pedido", duplicate: "Folio duplicado",
+    matched: "Coincide",
+    mismatch: "Importe distinto",
+    missing_payment: "Sin pago",
+    unmatched_payment: "Pago sin pedido",
+    duplicate: "Folio duplicado",
 };
 const number = new Intl.NumberFormat("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const phases = {
@@ -26,12 +29,16 @@ function renderRows() {
     const rows = byId("differences").checked ? report.rows.filter(row => row.status !== "matched") : report.rows;
     const body = byId("rows");
     body.replaceChildren();
-    const format = (cents, count) => count > 1 ? `${count} filas` : cents === null ? "—" : number.format(cents / 100);
+    const format = (cents, count) => (count > 1 ? `${count} filas` : cents === null ? "—" : number.format(cents / 100));
     for (const row of rows) {
         const tr = document.createElement("tr");
         tr.dataset.status = row.status;
-        for (const value of [row.folio, format(row.order_cents, row.order_count),
-            format(row.payment_cents, row.payment_count), labels[row.status]]) {
+        for (const value of [
+            row.folio,
+            format(row.order_cents, row.order_count),
+            format(row.payment_cents, row.payment_count),
+            labels[row.status],
+        ]) {
             const cell = document.createElement("td");
             cell.textContent = value;
             tr.append(cell);
@@ -46,7 +53,8 @@ function renderResult(job) {
     const metrics = byId("metrics");
     metrics.replaceChildren();
     for (const [label, count] of [
-        ["Coinciden", report.counts.matched], ["Importes distintos", report.counts.mismatch],
+        ["Coinciden", report.counts.matched],
+        ["Importes distintos", report.counts.mismatch],
         ["Sin contraparte", report.counts.missing_payment + report.counts.unmatched_payment],
         ["Folios duplicados", report.counts.duplicate],
     ]) {
@@ -58,12 +66,13 @@ function renderResult(job) {
     lineage.replaceChildren();
     term(lineage, "Ejecución de Unkernel", report.run_id);
     for (const input of report.inputs)
-        term(lineage, input.role === "orders" ? "Pedidos" : "Pagos",
-            [input.name, input.artifact_id, input.sha256].filter(Boolean).join(" · "));
-    if (report.report_artifact_id)
-        term(lineage, "Informe publicado en Ladybird", report.report_artifact_id);
-    if (report.preview?.status === "opened")
-        term(lineage, "Pestaña de vista previa", report.preview.tab_id);
+        term(
+            lineage,
+            input.role === "orders" ? "Pedidos" : "Pagos",
+            [input.name, input.artifact_id, input.sha256].filter(Boolean).join(" · ")
+        );
+    if (report.report_artifact_id) term(lineage, "Informe publicado en Ladybird", report.report_artifact_id);
+    if (report.preview?.status === "opened") term(lineage, "Pestaña de vista previa", report.preview.tab_id);
     term(lineage, "SHA-256 del resultado del invitado", report.result_sha256);
     byId("download").href = `api/runs/${job.id}/report`;
     byId("result").hidden = false;
@@ -73,15 +82,13 @@ function renderResult(job) {
 async function api(path, options) {
     const response = await fetch(path, options);
     const body = await response.json();
-    if (!response.ok)
-        throw Object.assign(new Error(body.error), { status: response.status });
+    if (!response.ok) throw Object.assign(new Error(body.error), { status: response.status });
     return body;
 }
 
 async function csv(id) {
     const file = byId(id).files[0];
-    if (!file || file.size === 0 || file.size > 65536)
-        throw new Error("Selecciona dos CSV de hasta 64 KiB cada uno.");
+    if (!file || file.size === 0 || file.size > 65536) throw new Error("Selecciona dos CSV de hasta 64 KiB cada uno.");
     try {
         const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
         return { name: file.name, text };
@@ -102,15 +109,15 @@ async function watch(id) {
             const job = await api(`api/runs/${id}`);
             if (job.status === "complete") {
                 renderResult(job);
-                byId("status").textContent = job.report.preview?.status === "opened"
-                    ? "Informe publicado y abierto en Ladybird."
-                    : job.report.preview?.status === "failed"
-                        ? "Informe publicado. Ladybird no pudo abrir la vista previa."
-                        : "Informe listo.";
+                byId("status").textContent =
+                    job.report.preview?.status === "opened"
+                        ? "Informe publicado y abierto en Ladybird."
+                        : job.report.preview?.status === "failed"
+                          ? "Informe publicado. Ladybird no pudo abrir la vista previa."
+                          : "Informe listo.";
                 return;
             }
-            if (job.status === "failed")
-                throw new Error(job.error);
+            if (job.status === "failed") throw new Error(job.error);
             byId("status").textContent = phases[job.phase] || "Conciliación en curso…";
             await new Promise(resolve => setTimeout(resolve, 300));
         }
@@ -122,8 +129,7 @@ async function watch(id) {
 }
 
 async function startRun(source) {
-    if (byId("start").disabled)
-        throw Object.assign(new Error("Ya hay una conciliación en curso."), { status: 409 });
+    if (byId("start").disabled) throw Object.assign(new Error("Ya hay una conciliación en curso."), { status: 409 });
     byId("start").disabled = true;
     byId("error").hidden = true;
     byId("status").textContent = "Preparando los archivos…";
@@ -133,7 +139,9 @@ async function startRun(source) {
             source = { orders, payments };
         }
         const job = await api("api/runs", {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(source),
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(source),
         });
         byId("result").hidden = true;
         byId("status").textContent = phases[job.phase];
@@ -155,42 +163,64 @@ byId("differences").addEventListener("change", renderRows);
 let registering = false;
 async function registerTools() {
     const context = document.modelContext || navigator.modelContext;
-    if (!context?.registerTool || registering)
-        return;
+    if (!context?.registerTool || registering) return;
     registering = true;
     window.removeEventListener("ladybird:webmcp-ready", registerTools);
     const controller = new AbortController();
     window.addEventListener("pagehide", () => controller.abort(), { once: true });
     const { artifact_bus } = await api("api/capabilities").catch(() => ({}));
-    context.registerTool({
-        name: "start_reconciliation",
-        description: artifact_bus
-            ? "Concilia CSV capturados de las descargas de Ladybird y publica el informe en su bus de artefactos. También admite los dos archivos seleccionados en la mesa."
-            : "Inicia una conciliación cuando la persona ya seleccionó los archivos de pedidos y pagos en la mesa.",
-        inputSchema: {
-            type: "object",
-            properties: artifact_bus ? {
-                orders_artifact_id: { type: "string", description: "ID del artefacto de descarga con los pedidos." },
-                payments_artifact_id: { type: "string", description: "ID del artefacto de descarga con los pagos." },
-            } : {},
-            additionalProperties: false,
+    context.registerTool(
+        {
+            name: "start_reconciliation",
+            description: artifact_bus
+                ? "Concilia CSV capturados de las descargas de Ladybird y publica el informe en su bus de artefactos. También admite los dos archivos seleccionados en la mesa."
+                : "Inicia una conciliación cuando la persona ya seleccionó los archivos de pedidos y pagos en la mesa.",
+            inputSchema: {
+                type: "object",
+                properties: artifact_bus
+                    ? {
+                          orders_artifact_id: {
+                              type: "string",
+                              description: "ID del artefacto de descarga con los pedidos.",
+                          },
+                          payments_artifact_id: {
+                              type: "string",
+                              description: "ID del artefacto de descarga con los pagos.",
+                          },
+                      }
+                    : {},
+                additionalProperties: false,
+            },
+            execute: async ({ orders_artifact_id, payments_artifact_id } = {}) => {
+                const fromBus = orders_artifact_id !== undefined || payments_artifact_id !== undefined;
+                if (fromBus && (!artifact_bus || !orders_artifact_id || !payments_artifact_id))
+                    return {
+                        error: "Indica los artefactos de pedidos y pagos del bus configurado.",
+                        code: "MISSING_ARTIFACTS",
+                        retryable: false,
+                    };
+                if (!fromBus && (!byId("orders").files.length || !byId("payments").files.length))
+                    return {
+                        error: "Selecciona primero los dos CSV en la mesa.",
+                        code: "MISSING_INPUTS",
+                        retryable: false,
+                    };
+                try {
+                    return await startRun(
+                        fromBus
+                            ? {
+                                  orders: { artifact_id: orders_artifact_id },
+                                  payments: { artifact_id: payments_artifact_id },
+                              }
+                            : undefined
+                    );
+                } catch (error) {
+                    return { error: error.message, code: "START_FAILED", retryable: error.status === 409 };
+                }
+            },
         },
-        execute: async ({ orders_artifact_id, payments_artifact_id } = {}) => {
-            const fromBus = orders_artifact_id !== undefined || payments_artifact_id !== undefined;
-            if (fromBus && (!artifact_bus || !orders_artifact_id || !payments_artifact_id))
-                return { error: "Indica los artefactos de pedidos y pagos del bus configurado.", code: "MISSING_ARTIFACTS", retryable: false };
-            if (!fromBus && (!byId("orders").files.length || !byId("payments").files.length))
-                return { error: "Selecciona primero los dos CSV en la mesa.", code: "MISSING_INPUTS", retryable: false };
-            try {
-                return await startRun(fromBus ? {
-                    orders: { artifact_id: orders_artifact_id },
-                    payments: { artifact_id: payments_artifact_id },
-                } : undefined);
-            } catch (error) {
-                return { error: error.message, code: "START_FAILED", retryable: error.status === 409 };
-            }
-        },
-    }, { signal: controller.signal });
+        { signal: controller.signal }
+    );
     if (artifact_bus) {
         async function startDownloadRun(source) {
             try {
@@ -200,65 +230,107 @@ async function registerTools() {
             }
         }
 
-        context.registerTool({
-            name: "download_and_reconcile",
-            description: "Descarga dos CSV desde los enlaces de una pestaña abierta, concilia pedidos y pagos y abre el informe publicado en Ladybird. Úsala cuando ya identifiques ambos enlaces.",
-            inputSchema: {
-                type: "object",
-                required: ["tab_id", "orders_href", "orders_filename", "payments_href", "payments_filename"],
-                properties: {
-                    tab_id: { type: "integer", minimum: 1, description: "ID de la pestaña de origen." },
-                    orders_href: { type: "string", description: "Valor exacto del href del enlace de pedidos." },
-                    orders_filename: { type: "string", description: "Nombre CSV esperado de la descarga de pedidos." },
-                    payments_href: { type: "string", description: "Valor exacto del href del enlace de pagos." },
-                    payments_filename: { type: "string", description: "Nombre CSV esperado de la descarga de pagos." },
+        context.registerTool(
+            {
+                name: "download_and_reconcile",
+                description:
+                    "Descarga dos CSV desde los enlaces de una pestaña abierta, concilia pedidos y pagos y abre el informe publicado en Ladybird. Úsala cuando ya identifiques ambos enlaces.",
+                inputSchema: {
+                    type: "object",
+                    required: ["tab_id", "orders_href", "orders_filename", "payments_href", "payments_filename"],
+                    properties: {
+                        tab_id: { type: "integer", minimum: 1, description: "ID de la pestaña de origen." },
+                        orders_href: { type: "string", description: "Valor exacto del href del enlace de pedidos." },
+                        orders_filename: {
+                            type: "string",
+                            description: "Nombre CSV esperado de la descarga de pedidos.",
+                        },
+                        payments_href: { type: "string", description: "Valor exacto del href del enlace de pagos." },
+                        payments_filename: {
+                            type: "string",
+                            description: "Nombre CSV esperado de la descarga de pagos.",
+                        },
+                    },
+                    additionalProperties: false,
                 },
-                additionalProperties: false,
+                execute: plan => startDownloadRun({ download_plan: plan }),
             },
-            execute: plan => startDownloadRun({ download_plan: plan }),
-        }, { signal: controller.signal });
-        context.registerTool({
-            name: "watch_downloads_and_reconcile",
-            description: "Espera a que terminen dos descargas identificadas en la pestaña de origen. Luego concilia los CSV y abre el informe en Ladybird. Obtén los IDs con list_downloads.",
-            inputSchema: {
-                type: "object",
-                required: ["tab_id", "orders_download_id", "payments_download_id"],
-                properties: {
-                    tab_id: { type: "integer", minimum: 1, description: "ID de la pestaña de origen." },
-                    orders_download_id: { type: "integer", minimum: 1, description: "ID de la descarga CSV de pedidos." },
-                    payments_download_id: { type: "integer", minimum: 1, description: "ID de la descarga CSV de pagos." },
+            { signal: controller.signal }
+        );
+        context.registerTool(
+            {
+                name: "watch_downloads_and_reconcile",
+                description:
+                    "Espera a que terminen dos descargas identificadas en la pestaña de origen. Luego concilia los CSV y abre el informe en Ladybird. Obtén los IDs con list_downloads.",
+                inputSchema: {
+                    type: "object",
+                    required: ["tab_id", "orders_download_id", "payments_download_id"],
+                    properties: {
+                        tab_id: { type: "integer", minimum: 1, description: "ID de la pestaña de origen." },
+                        orders_download_id: {
+                            type: "integer",
+                            minimum: 1,
+                            description: "ID de la descarga CSV de pedidos.",
+                        },
+                        payments_download_id: {
+                            type: "integer",
+                            minimum: 1,
+                            description: "ID de la descarga CSV de pagos.",
+                        },
+                    },
+                    additionalProperties: false,
                 },
-                additionalProperties: false,
+                execute: watch => startDownloadRun({ download_watch: watch }),
             },
-            execute: watch => startDownloadRun({ download_watch: watch }),
-        }, { signal: controller.signal });
+            { signal: controller.signal }
+        );
     }
-    context.registerTool({
-        name: "get_reconciliation_status",
-        description: "Consulta el progreso o los totales de una conciliación iniciada desde la mesa.",
-        annotations: { readOnlyHint: true },
-        inputSchema: {
-            type: "object", required: ["id"], additionalProperties: false,
-            properties: { id: { type: "string", description: "Identificador devuelto al iniciar la conciliación." } },
+    context.registerTool(
+        {
+            name: "get_reconciliation_status",
+            description: "Consulta el progreso o los totales de una conciliación iniciada desde la mesa.",
+            annotations: { readOnlyHint: true },
+            inputSchema: {
+                type: "object",
+                required: ["id"],
+                additionalProperties: false,
+                properties: {
+                    id: { type: "string", description: "Identificador devuelto al iniciar la conciliación." },
+                },
+            },
+            execute: async ({ id }) => {
+                if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id))
+                    return { error: "Usa el identificador de la conciliación.", code: "INVALID_ID", retryable: false };
+                try {
+                    const job = await api(`api/runs/${id}`);
+                    if (job.status === "failed")
+                        return {
+                            id,
+                            status: "failed",
+                            error: "Revisa los archivos en la mesa.",
+                            code: "RUN_FAILED",
+                            retryable: false,
+                        };
+                    return job.status === "complete"
+                        ? {
+                              id,
+                              status: job.status,
+                              run_id: job.report.run_id,
+                              counts: job.report.counts,
+                              report_path: `api/runs/${id}/report`,
+                              ...(job.report.report_artifact_id
+                                  ? { report_artifact_id: job.report.report_artifact_id }
+                                  : {}),
+                              ...(job.report.preview ? { preview: job.report.preview } : {}),
+                          }
+                        : { id, status: job.status, phase: job.phase };
+                } catch (error) {
+                    return { error: error.message, code: "STATUS_UNAVAILABLE", retryable: error.status !== 404 };
+                }
+            },
         },
-        execute: async ({ id }) => {
-            if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id))
-                return { error: "Usa el identificador de la conciliación.", code: "INVALID_ID", retryable: false };
-            try {
-                const job = await api(`api/runs/${id}`);
-                if (job.status === "failed")
-                    return { id, status: "failed", error: "Revisa los archivos en la mesa.", code: "RUN_FAILED", retryable: false };
-                return job.status === "complete"
-                    ? { id, status: job.status, run_id: job.report.run_id, counts: job.report.counts,
-                        report_path: `api/runs/${id}/report`,
-                        ...(job.report.report_artifact_id ? { report_artifact_id: job.report.report_artifact_id } : {}),
-                        ...(job.report.preview ? { preview: job.report.preview } : {}) }
-                    : { id, status: job.status, phase: job.phase };
-            } catch (error) {
-                return { error: error.message, code: "STATUS_UNAVAILABLE", retryable: error.status !== 404 };
-            }
-        },
-    }, { signal: controller.signal });
+        { signal: controller.signal }
+    );
 }
 
 window.addEventListener("ladybird:webmcp-ready", registerTools);

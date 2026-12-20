@@ -1,0 +1,34 @@
+[Unit]
+Description=Private Ladybird MCP gateway
+Wants=ladybird-private-browser.service
+After=ladybird-private-browser.service
+
+[Service]
+Type=exec
+User=ladybird-ui
+Group=ladybird-ui
+EnvironmentFile=/etc/ladybird-private-ui/gateway.env
+EnvironmentFile=/etc/ladybird-private-ui/instance.env
+ExecStartPre=/usr/bin/python3 -I -B /usr/local/libexec/ladybird-private-ui/instance_config.py check-env
+LoadCredential=ladybird-document-approval:/etc/ladybird-private-ui/document-approval-token
+StateDirectory=ladybird-whatsapp-links ladybird-archives
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/ladybird-ui/Downloads
+ExecStart=/usr/local/libexec/ladybird-private-ui/viewer-venv/bin/python -I -B /usr/local/libexec/ladybird-private-ui/whatsapp-read-mcp.py
+Restart=on-failure
+RestartSec=2
+UMask=0077
+Environment=LADYBIRD_PERMISSIONS_FILE=/var/lib/ladybird-permissions/permissions.json
+LoadCredential=ladybird-native-service:/etc/ladybird-private-ui/native-service-token
+LoadCredential=human-approval-token:/etc/ladybird-private-ui/human-approval-token
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

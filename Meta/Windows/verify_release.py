@@ -3,26 +3,33 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
 import hashlib
-from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import struct
 import sys
-from urllib.parse import parse_qs, urlsplit
-from zipfile import BadZipFile, ZipFile
 
+from contextlib import closing
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from pathlib import PurePosixPath
+from urllib.parse import parse_qs
+from urllib.parse import urlsplit
+from zipfile import BadZipFile
+from zipfile import ZipFile
 
 BUILD_BINARIES = ("bin/Ladybird.exe", "bin/lagom-webview.dll")
 
 
 def file_hash(path):
     with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
+        hasher = hashlib.sha256()
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            hasher.update(chunk)
+        return hasher.hexdigest()
 
 
 def check_digest(path, checksums, result):
@@ -43,7 +50,7 @@ def check_build_binary(name, data, commit):
     if data[:2] != b"MZ" or len(data) < 64:
         raise ValueError(f"{name} is not a Windows binary")
     header = struct.unpack_from("<I", data, 0x3C)[0]
-    if data[header:header + 6] != b"PE\x00\x00\x64\x86":
+    if data[header : header + 6] != b"PE\x00\x00\x64\x86":
         raise ValueError(f"{name} is not an x64 Windows binary")
     if commit.encode("ascii") not in data:
         raise ValueError(f"{name} does not embed commit {commit}")
@@ -75,7 +82,10 @@ def verify_zip(path, commit):
                     check_build_binary(relative, binary, commit)
                     payload[relative] = hashlib.sha256(binary).hexdigest()
                 else:
-                    payload[relative] = hashlib.file_digest(stream, "sha256").hexdigest()
+                    hasher = hashlib.sha256()
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        hasher.update(chunk)
+                    payload[relative] = hasher.hexdigest()
     if not all(name in payload for name in BUILD_BINARIES):
         raise ValueError("The portable ZIP is missing Ladybird.exe or lagom-webview.dll")
     return payload

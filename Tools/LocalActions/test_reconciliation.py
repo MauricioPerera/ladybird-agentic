@@ -8,11 +8,15 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 
-from test_offline import browser_session, check, run, wait_for_browser
+from pathlib import Path
+
+from test_offline import browser_session
+from test_offline import check
+from test_offline import run
+from test_offline import wait_for_browser
 
 
 def exercise(args, root):
@@ -38,10 +42,15 @@ def exercise(args, root):
         row = next(item for item in json.loads(cli("history").stdout)["runs"] if item["sha"] == sha)
         file = repo / ".git/ladybird-local-actions/results" / sha / (row["id"] + ".json")
         result = json.loads(file.read_bytes())
-        check(result["sha"] == sha and result["run_id"] == row["id"] and row["state"] == result["state"] == state,
-              "The saved result must identify the exact checked commit and the same database run")
-        check(result["workflow_revision"] == row["workflow_revision"] and result["checker_revision"] == row["checker_revision"],
-              "The workflow and checker fingerprints differ from the recorded run")
+        check(
+            result["sha"] == sha and result["run_id"] == row["id"] and row["state"] == result["state"] == state,
+            "The saved result must identify the exact checked commit and the same database run",
+        )
+        check(
+            result["workflow_revision"] == row["workflow_revision"]
+            and result["checker_revision"] == row["checker_revision"],
+            "The workflow and checker fingerprints differ from the recorded run",
+        )
         check(result["checks"]["manifest"]["state"] == "passed", "The manifest check did not pass independently")
         (args.output / file.name).write_bytes(file.read_bytes())
         return result
@@ -65,8 +74,10 @@ def exercise(args, root):
     workflow.write_text(json.dumps(configuration), encoding="utf-8")
     fixtures = Path("Examples/ReconciliationApp/tests/fixtures")
     (repo / fixtures).mkdir(parents=True)
-    inputs = {str((fixtures / name).as_posix()): (source / fixtures / name).read_bytes()
-              for name in ("pedidos.csv", "pagos.csv")}
+    inputs = {
+        str((fixtures / name).as_posix()): (source / fixtures / name).read_bytes()
+        for name in ("pedidos.csv", "pagos.csv")
+    }
     for file, data in inputs.items():
         (repo / file).write_bytes(data)
     good = commit("Two valid synthetic CSVs")
@@ -79,8 +90,12 @@ def exercise(args, root):
         browser, origin, token = browser_session(args.ladybird, root, env, log)
         try:
             _, session = wait_for_browser(browser, origin, token)
-            env.update(LADYBIRD_MCP_URL=origin, LADYBIRD_MCP_TOKEN=token, UNKERNEL_DATA_DISK=str(args.disk),
-                       LADYBIRD_LOCAL_ACTIONS_BINARY=str(args.ladybird))
+            env.update(
+                LADYBIRD_MCP_URL=origin,
+                LADYBIRD_MCP_TOKEN=token,
+                UNKERNEL_DATA_DISK=str(args.disk),
+                LADYBIRD_LOCAL_ACTIONS_BINARY=str(args.ladybird),
+            )
             if session:
                 env["LADYBIRD_MCP_SESSION_ID"] = session
             git("push", "origin", legacy + ":refs/heads/legacy")
@@ -91,33 +106,57 @@ def exercise(args, root):
             blocked = git("push", "origin", good + ":refs/heads/main", succeeds=False)
             check("Local Actions error " + good in blocked.stderr, "A browser startup failure must be retryable")
             startup_error = evidence(good, "error")
-            check(startup_error["checks"]["reconciliation"]["state"] == "error", "The runner error was recorded as a failed check")
+            check(
+                startup_error["checks"]["reconciliation"]["state"] == "error",
+                "The runner error was recorded as a failed check",
+            )
             git("--git-dir", str(remote), "show-ref", "--verify", "refs/heads/main", succeeds=False)
 
             env["LADYBIRD_LOCAL_ACTIONS_BINARY"] = str(args.ladybird)
             git("push", "origin", good + ":refs/heads/main")
             passed = evidence(good, "passed")
-            check(passed["run_id"] != startup_error["run_id"], "Restoring Ladybird must start a new run for the same SHA")
+            check(
+                passed["run_id"] != startup_error["run_id"], "Restoring Ladybird must start a new run for the same SHA"
+            )
             reconciliation = passed["checks"]["reconciliation"]
             expected = [{"path": file, "sha256": hashlib.sha256(data).hexdigest()} for file, data in inputs.items()]
             check(reconciliation["fixtures"] == expected, "The passing run must use the CSVs from the pushed SHA")
             proof = reconciliation["evidence"]
-            check(proof["loopback"] and proof["preview"]["status"] == "opened", "The browser preview did not open in loopback")
-            check(hashlib.sha256(reconciliation["report_json"].encode()).hexdigest() == proof["report_sha256"],
-                  "The saved report bytes disagree with the Artifact Bus digest")
+            check(
+                proof["loopback"] and proof["preview"]["status"] == "opened",
+                "The browser preview did not open in loopback",
+            )
+            check(
+                hashlib.sha256(reconciliation["report_json"].encode()).hexdigest() == proof["report_sha256"],
+                "The saved report bytes disagree with the Artifact Bus digest",
+            )
 
             (repo / payments).write_bytes(inputs[payments])
             rejected = git("push", "origin", bad + ":refs/heads/rejected", succeeds=False)
             check("Local Actions failed " + bad in rejected.stderr, "The second check must veto a failed push")
             failed = evidence(bad, "failed")
-            check(failed["checks"]["reconciliation"]["fixtures"][1]["sha256"] == hashlib.sha256(invalid).hexdigest(),
-                  "The failed result used the uncommitted CSV instead of the pushed blob")
-            check(git("--git-dir", str(remote), "rev-parse", "refs/heads/main").stdout.strip() == good,
-                  "The approved ref does not contain the checked SHA")
+            check(
+                failed["checks"]["reconciliation"]["fixtures"][1]["sha256"] == hashlib.sha256(invalid).hexdigest(),
+                "The failed result used the uncommitted CSV instead of the pushed blob",
+            )
+            check(
+                git("--git-dir", str(remote), "rev-parse", "refs/heads/main").stdout.strip() == good,
+                "The approved ref does not contain the checked SHA",
+            )
             git("--git-dir", str(remote), "show-ref", "--verify", "refs/heads/rejected", succeeds=False)
-            print(json.dumps({"legacy": legacy, "passed": good, "failed": bad, "recovered": good,
-                              "startup_error_run_id": startup_error["run_id"], "retry_run_id": passed["run_id"],
-                              "report_sha256": proof["report_sha256"]}))
+            print(
+                json.dumps(
+                    {
+                        "legacy": legacy,
+                        "passed": good,
+                        "failed": bad,
+                        "recovered": good,
+                        "startup_error_run_id": startup_error["run_id"],
+                        "retry_run_id": passed["run_id"],
+                        "report_sha256": proof["report_sha256"],
+                    }
+                )
+            )
         finally:
             if browser.poll() is None:
                 browser.terminate()
@@ -134,5 +173,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + option, required=True, type=lambda value: Path(value).resolve())
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="ladybird-local-actions-reconciliation-", ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(
+        prefix="ladybird-local-actions-reconciliation-", ignore_cleanup_errors=True
+    ) as tmp:
         exercise(args, Path(tmp))

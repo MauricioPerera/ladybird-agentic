@@ -4,10 +4,12 @@
 
 import argparse
 import os
-from pathlib import Path
 import subprocess
 import tempfile
-from zipfile import ZIP_DEFLATED, ZipFile
+
+from pathlib import Path
+from zipfile import ZIP_DEFLATED
+from zipfile import ZipFile
 
 
 def main():
@@ -35,28 +37,75 @@ def main():
         xml = (fixtures / "AndroidManifest.xml").read_text(encoding="utf-8")
         xml = xml.replace(".CounterActivity", "." + activity)
         if args.fixture == "arithmetic":
-            xml = xml.replace('<application ', '<application android:name=".ArithmeticActivity$Startup" '
-                              'android:theme="@style/FixtureTheme" ', 1)
-            xml = xml.replace('<activity ', '<activity android:configChanges="orientation|screenSize" ', 1)
+            xml = xml.replace(
+                "<application ",
+                '<application android:name=".ArithmeticActivity$Startup" android:theme="@style/FixtureTheme" ',
+                1,
+            )
+            xml = xml.replace("<activity ", '<activity android:configChanges="orientation|screenSize" ', 1)
         manifest.write_text(xml, encoding="utf-8")
         apk = build / "fixture.apk"
+        sources = build / "java"
         resource_options = []
         generated_sources = []
         if args.fixture == "arithmetic":
             compiled = build / "resources.zip"
             sources = build / "java"
-            subprocess.run([str(aapt2), "compile", "--dir", str(fixtures / "arithmetic-res"), "-o", str(compiled)], check=True)
+            subprocess.run(
+                [str(aapt2), "compile", "--dir", str(fixtures / "arithmetic-res"), "-o", str(compiled)], check=True
+            )
             resource_options = ["--java", str(sources), str(compiled)]
-        subprocess.run([str(aapt2), "link", "--manifest", str(manifest), "--min-sdk-version", "21",
-                        "--target-sdk-version", "34", "-I", str(platform), "-o", str(apk), *resource_options], check=True)
-        if resource_options:
+        subprocess.run(
+            [
+                str(aapt2),
+                "link",
+                "--manifest",
+                str(manifest),
+                "--min-sdk-version",
+                "21",
+                "--target-sdk-version",
+                "34",
+                "-I",
+                str(platform),
+                "-o",
+                str(apk),
+                *resource_options,
+            ],
+            check=True,
+        )
+        if args.fixture == "arithmetic":
             generated_sources = sorted(sources.rglob("*.java"))
-        subprocess.run(["javac", "--release", "8", "-cp", str(platform), "-d", str(classes),
-                        str(fixtures / (activity + ".java")), *map(str, generated_sources)], check=True)
+        subprocess.run(
+            [
+                "javac",
+                "--release",
+                "8",
+                "-cp",
+                str(platform),
+                "-d",
+                str(classes),
+                str(fixtures / (activity + ".java")),
+                *map(str, generated_sources),
+            ],
+            check=True,
+        )
         class_files = sorted(classes.rglob("*.class"))
-        subprocess.run(["java", "-cp", str(tools / "lib" / "d8.jar"), "com.android.tools.r8.D8",
-                        "--lib", str(platform), "--min-api", "23", "--output", str(dex), *map(str, class_files)],
-                       check=True)
+        subprocess.run(
+            [
+                "java",
+                "-cp",
+                str(tools / "lib" / "d8.jar"),
+                "com.android.tools.r8.D8",
+                "--lib",
+                str(platform),
+                "--min-api",
+                "23",
+                "--output",
+                str(dex),
+                *map(str, class_files),
+            ],
+            check=True,
+        )
         with ZipFile(apk, "a", compression=ZIP_DEFLATED) as archive:
             archive.write(dex / "classes.dex", "classes.dex")
         output.write_bytes(apk.read_bytes())

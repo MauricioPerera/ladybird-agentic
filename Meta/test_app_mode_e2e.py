@@ -23,7 +23,9 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -122,7 +124,7 @@ def mcp_rpc(url: str, token: str, method: str, params: dict | None = None):
     return json.loads(raw)
 
 
-def mcp_call(url: str, token: str, tool_name: str, arguments: dict | None = None):
+def mcp_call(url: str, token: str, tool_name: str, arguments: dict | None = None) -> tuple[bool, Any]:
     parsed = mcp_rpc(url, token, "tools/call", {"name": tool_name, "arguments": arguments or {}})
     result = parsed.get("result", {})
     content = result.get("content", [])
@@ -163,7 +165,12 @@ def launch_and_discover_mcp(binary: Path, args: list[str]) -> tuple[subprocess.P
 
 
 def wait_for_webmcp_ready(mcp_url: str, token: str, expected_tool: str, timeout_s: float = 25.0) -> tuple[int, str]:
-    mcp_rpc(mcp_url, token, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "app-mode-e2e", "version": "1.0"}})
+    mcp_rpc(
+        mcp_url,
+        token,
+        "initialize",
+        {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "app-mode-e2e", "version": "1.0"}},
+    )
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         err, tabs_res = mcp_call(mcp_url, token, "list_tabs", {})
@@ -197,14 +204,22 @@ def run_cli(*args: str, check: bool = True) -> dict:
     cmd = [sys.executable, str(CLI), *args]
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=35)
     if check and proc.returncode != 0:
-        raise AssertionError(f"CLI failed ({proc.returncode}): {' '.join(cmd)}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
-    return json.loads(proc.stdout) if proc.stdout.strip().startswith(("{", "[")) else {"raw": proc.stdout, "returncode": proc.returncode}
+        raise AssertionError(
+            f"CLI failed ({proc.returncode}): {' '.join(cmd)}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+    return (
+        json.loads(proc.stdout)
+        if proc.stdout.strip().startswith(("{", "["))
+        else {"raw": proc.stdout, "returncode": proc.returncode}
+    )
 
 
 def test_validate_examples() -> None:
     print("[1/7] Validating example app manifests...")
     for app_dir in (NOTES_APP, BASH_APP, AUDIO_APP, CRM_APP, FLOW_APP):
-        res = subprocess.run([sys.executable, str(CLI), "validate", str(app_dir)], capture_output=True, text=True, check=True)
+        res = subprocess.run(
+            [sys.executable, str(CLI), "validate", str(app_dir)], capture_output=True, text=True, check=True
+        )
         assert res.stdout.startswith("VALID "), res.stdout
 
 
@@ -221,28 +236,47 @@ def test_bash_workbench_automcp_and_persistence(binary: Path) -> None:
         tab1, url1 = wait_for_webmcp_ready(mcp_url1, tok1, "run_bash")
         origin1 = f"{urlparse(url1).scheme}://{urlparse(url1).netloc}"
 
-        err, info = mcp_call(mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "get_workbench_info", "arguments": {}})
+        err, info = mcp_call(
+            mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "get_workbench_info", "arguments": {}}
+        )
         assert not err and info["result"]["system"]["mcpPort"] == mcp_port1, info
 
-        err, jq_res = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "run_bash",
-            "arguments": {"command": "cat /workspace/tasks.json | jq -c '[.[] | select(.done == false) | .id]'"},
-        })
+        err, jq_res = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "run_bash",
+                "arguments": {"command": "cat /workspace/tasks.json | jq -c '[.[] | select(.done == false) | .id]'"},
+            },
+        )
         assert not err and "[2,3]" in jq_res["result"]["stdout"], jq_res
 
-        err, awk_res = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "run_bash",
-            "arguments": {"command": "awk -F, 'NR>1 {sum+=$3} END {print sum}' /workspace/sales.csv"},
-        })
+        err, awk_res = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "run_bash",
+                "arguments": {"command": "awk -F, 'NR>1 {sum+=$3} END {print sum}' /workspace/sales.csv"},
+            },
+        )
         assert not err and awk_res["result"]["stdout"].strip() == "4280", awk_res
 
-        err, write_res = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "run_bash",
-            "arguments": {"command": 'echo "persisted-line" > /workspace/e2e.txt && kv set suite:k \'{"v":42}\' >/dev/null && kv get suite:k | jq -r .value.v'},
-        })
+        err, write_res = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "run_bash",
+                "arguments": {
+                    "command": 'echo "persisted-line" > /workspace/e2e.txt && kv set suite:k \'{"v":42}\' >/dev/null && kv get suite:k | jq -r .value.v'
+                },
+            },
+        )
         assert not err and write_res["result"]["stdout"].strip() == "42", write_res
 
         stop_proc(proc1)
@@ -256,11 +290,16 @@ def test_bash_workbench_automcp_and_persistence(binary: Path) -> None:
         origin2 = f"{urlparse(url2).scheme}://{urlparse(url2).netloc}"
         assert origin2 == origin1, f"Stable origin changed: {origin1} -> {origin2}"
 
-        err, check_res = mcp_call(mcp_url2, tok2, "call_page_tool", {
-            "tab_id": tab2,
-            "name": "run_bash",
-            "arguments": {"command": "cat /workspace/e2e.txt && kv get suite:k | jq -r .value.v"},
-        })
+        err, check_res = mcp_call(
+            mcp_url2,
+            tok2,
+            "call_page_tool",
+            {
+                "tab_id": tab2,
+                "name": "run_bash",
+                "arguments": {"command": "cat /workspace/e2e.txt && kv get suite:k | jq -r .value.v"},
+            },
+        )
         assert not err and check_res["result"]["stdout"].splitlines() == ["persisted-line", "42"], check_res
     finally:
         stop_proc(proc1)
@@ -275,14 +314,16 @@ def test_webmcp_only_privacy_boundary(binary: Path) -> None:
         tmp = Path(tmpdir)
         manifest_path = tmp / "ladybird-app.json"
         manifest_path.write_text(
-            json.dumps({
-                "id": "privacy-e2e",
-                "name": "Privacy E2E",
-                "version": "0.1.0",
-                "entry": "index.html",
-                "mcp": {"enabled": True, "allowWebMCP": True, "access": "webmcp-only"},
-                "permissions": {"systemInfo": True},
-            }),
+            json.dumps(
+                {
+                    "id": "privacy-e2e",
+                    "name": "Privacy E2E",
+                    "version": "0.1.0",
+                    "entry": "index.html",
+                    "mcp": {"enabled": True, "allowWebMCP": True, "access": "webmcp-only"},
+                    "permissions": {"systemInfo": True},
+                }
+            ),
             encoding="utf-8",
         )
         (tmp / "index.html").write_text(
@@ -302,16 +343,29 @@ window.addEventListener('ladybird:webmcp-ready', reg); reg();
         )
         try:
             proc, mcp_url, tok, _ = launch_and_discover_mcp(
-                binary, ["--app-manifest", str(manifest_path), "--account", "e2e-suite-privacy", "--headless=manual", "--temporary-profile"]
+                binary,
+                [
+                    "--app-manifest",
+                    str(manifest_path),
+                    "--account",
+                    "e2e-suite-privacy",
+                    "--headless=manual",
+                    "--temporary-profile",
+                ],
             )
             tab_id, _ = wait_for_webmcp_ready(mcp_url, tok, "get_monthly_totals")
 
             tools_list = mcp_rpc(mcp_url, tok, "tools/list", {})
             assert sorted(t["name"] for t in tools_list["result"]["tools"]) == [
-                "call_page_tool", "get_active_tab", "list_page_tools", "list_tabs"
+                "call_page_tool",
+                "get_active_tab",
+                "list_page_tools",
+                "list_tabs",
             ]
             assert mcp_rpc(mcp_url, tok, "resources/list", {})["result"]["resources"] == []
-            assert mcp_rpc(mcp_url, tok, "resources/read", {"uri": "ladybird://notifications"})["error"]["code"] == -32003
+            assert (
+                mcp_rpc(mcp_url, tok, "resources/read", {"uri": "ladybird://notifications"})["error"]["code"] == -32003
+            )
             assert mcp_rpc(mcp_url, tok, "skills/list", {})["error"]["code"] == -32003
 
             for blocked_tool, args in (
@@ -326,7 +380,9 @@ window.addEventListener('ladybird:webmcp-ready', reg); reg();
                 is_err, payload = mcp_call(mcp_url, tok, blocked_tool, args)
                 assert is_err and RAW_IBAN not in str(payload), f"Expected block for {blocked_tool}"
 
-            is_err, agg = mcp_call(mcp_url, tok, "call_page_tool", {"tab_id": tab_id, "name": "get_monthly_totals", "arguments": {}})
+            is_err, agg = mcp_call(
+                mcp_url, tok, "call_page_tool", {"tab_id": tab_id, "name": "get_monthly_totals", "arguments": {}}
+            )
             assert not is_err and agg["result"]["total"] == 1115.75 and agg["result"]["mcpAccess"] == "webmcp-only"
         finally:
             stop_proc(proc)
@@ -338,7 +394,12 @@ def test_runtime_connect_status_stop() -> None:
     clean_test_account(BASH_APP, acct)
     try:
         c1 = run_cli("connect", str(BASH_APP), "--account", acct, "--headless", "--webmcp-only", "--json")
-        assert c1["running"] is True and c1["reused"] is False and c1["mode"] == "headless" and c1["mcpAccess"] == "webmcp-only"
+        assert (
+            c1["running"] is True
+            and c1["reused"] is False
+            and c1["mode"] == "headless"
+            and c1["mcpAccess"] == "webmcp-only"
+        )
 
         st = run_cli("status", str(BASH_APP), "--account", acct, "--json")
         assert st["running"] is True and st["pid"] == c1["pid"]
@@ -347,7 +408,12 @@ def test_runtime_connect_status_stop() -> None:
         assert c2["reused"] is True and c2["pid"] == c1["pid"] and c2["mcpPort"] == c1["mcpPort"]
 
         tab_id, _ = wait_for_webmcp_ready(c1["mcpUrl"], c1["mcpToken"], "get_workbench_info")
-        err, info = mcp_call(c1["mcpUrl"], c1["mcpToken"], "call_page_tool", {"tab_id": tab_id, "name": "get_workbench_info", "arguments": {}})
+        err, info = mcp_call(
+            c1["mcpUrl"],
+            c1["mcpToken"],
+            "call_page_tool",
+            {"tab_id": tab_id, "name": "get_workbench_info", "arguments": {}},
+        )
         assert not err and info["result"]["system"]["mcpPort"] == c1["mcpPort"]
 
         sp = run_cli("stop", str(BASH_APP), "--account", acct, "--json")
@@ -373,80 +439,150 @@ def test_audio_studio_webmcp_only_and_persistence(binary: Path) -> None:
 
         tools_list = mcp_rpc(mcp_url1, tok1, "tools/list", {})
         assert sorted(t["name"] for t in tools_list["result"]["tools"]) == [
-            "call_page_tool", "get_active_tab", "list_page_tools", "list_tabs"
+            "call_page_tool",
+            "get_active_tab",
+            "list_page_tools",
+            "list_tabs",
         ], tools_list
 
         for blocked in ("get_page_snapshot", "eval_js"):
-            is_err, _ = mcp_call(mcp_url1, tok1, blocked, {"tab_id": tab1} if blocked == "get_page_snapshot" else {"tab_id": tab1, "script": "1+1"})
+            is_err, _ = mcp_call(
+                mcp_url1,
+                tok1,
+                blocked,
+                {"tab_id": tab1} if blocked == "get_page_snapshot" else {"tab_id": tab1, "script": "1+1"},
+            )
             assert is_err, f"Expected {blocked} to be blocked in webmcp-only mode"
 
         err_pt, page_tools = mcp_call(mcp_url1, tok1, "list_page_tools", {"tab_id": tab1})
         assert not err_pt and len(page_tools.get("tools", [])) == 14, page_tools
 
-        err_syn, syn = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "synthesize_audio",
-            "arguments": {"filename": "qa-tone.wav", "waveform": "chord", "freq": 440, "durationSec": 1.0, "gainDb": -6, "channels": 1},
-        })
+        err_syn, syn = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "synthesize_audio",
+                "arguments": {
+                    "filename": "qa-tone.wav",
+                    "waveform": "chord",
+                    "freq": 440,
+                    "durationSec": 1.0,
+                    "gainDb": -6,
+                    "channels": 1,
+                },
+            },
+        )
         assert not err_syn and syn["result"]["saved"]["bytesWritten"] == 88244, syn
         assert syn["result"]["document"]["name"] == "qa-tone.wav", syn
 
-        err_pr, probe = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "probe_wav_header",
-            "arguments": {"path": "audio/qa-tone.wav"},
-        })
-        assert not err_pr and probe["result"]["sampleRate"] == 44100 and probe["result"]["channels"] == 1 and probe["result"]["bitDepth"] == 16, probe
+        err_pr, probe = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "probe_wav_header",
+                "arguments": {"path": "audio/qa-tone.wav"},
+            },
+        )
+        assert (
+            not err_pr
+            and probe["result"]["sampleRate"] == 44100
+            and probe["result"]["channels"] == 1
+            and probe["result"]["bitDepth"] == 16
+        ), probe
         assert abs(probe["result"]["durationSec"] - 1.0) < 0.001, probe
 
-        err_an1, an1 = mcp_call(mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "analyze_audio", "arguments": {}})
+        err_an1, an1 = mcp_call(
+            mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "analyze_audio", "arguments": {}}
+        )
         assert not err_an1 and -6.5 <= an1["result"]["analysis"]["peakDb"] <= -5.5, an1
 
-        err_norm, _ = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "apply_dsp",
-            "arguments": {"effect": "normalize", "params": {"targetDb": -1.0}},
-        })
+        err_norm, _ = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "apply_dsp",
+                "arguments": {"effect": "normalize", "params": {"targetDb": -1.0}},
+            },
+        )
         assert not err_norm
-        err_an2, an2 = mcp_call(mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "analyze_audio", "arguments": {}})
+        err_an2, an2 = mcp_call(
+            mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "analyze_audio", "arguments": {}}
+        )
         assert not err_an2 and -1.3 <= an2["result"]["analysis"]["peakDb"] <= -0.7, an2
 
-        err_lp, _ = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "apply_dsp",
-            "arguments": {"effect": "lowpass", "params": {"freq": 600}},
-        })
+        err_lp, _ = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "apply_dsp",
+                "arguments": {"effect": "lowpass", "params": {"freq": 600}},
+            },
+        )
         assert not err_lp
 
-        err_tr, trimmed = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "edit_region",
-            "arguments": {"action": "trim", "startSec": 0.1, "endSec": 0.6},
-        })
+        err_tr, trimmed = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "edit_region",
+                "arguments": {"action": "trim", "startSec": 0.1, "endSec": 0.6},
+            },
+        )
         assert not err_tr and abs(trimmed["result"]["document"]["durationSec"] - 0.5) <= 0.01, trimmed
 
-        err_un, undone = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "undo_redo",
-            "arguments": {"action": "undo"},
-        })
-        assert not err_un and undone["result"]["applied"] is True and abs(undone["result"]["document"]["durationSec"] - 1.0) <= 0.01, undone
+        err_un, undone = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "undo_redo",
+                "arguments": {"action": "undo"},
+            },
+        )
+        assert (
+            not err_un
+            and undone["result"]["applied"] is True
+            and abs(undone["result"]["document"]["durationSec"] - 1.0) <= 0.01
+        ), undone
 
-        err_mk, mk_res = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "manage_markers",
-            "arguments": {"action": "add", "timeSec": 0.25, "label": "Intro"},
-        })
+        err_mk, mk_res = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "manage_markers",
+                "arguments": {"action": "add", "timeSec": 0.25, "label": "Intro"},
+            },
+        )
         assert not err_mk and any(m["label"] == "Intro" for m in mk_res["result"]["markers"]), mk_res
 
-        err_exp, exp_res = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "export_wav",
-            "arguments": {"filename": "master.wav", "folder": "exports"},
-        })
+        err_exp, exp_res = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "export_wav",
+                "arguments": {"filename": "master.wav", "folder": "exports"},
+            },
+        )
         assert not err_exp and exp_res["result"]["path"] == "exports/master.wav", exp_res
 
-        err_ls, ls_res = mcp_call(mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "list_audio_files", "arguments": {}})
+        err_ls, ls_res = mcp_call(
+            mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "list_audio_files", "arguments": {}}
+        )
         assert not err_ls and any(it["name"] == "master.wav" for it in ls_res["result"]["exports"]), ls_res
 
         stop_proc(proc1)
@@ -460,14 +596,21 @@ def test_audio_studio_webmcp_only_and_persistence(binary: Path) -> None:
         origin2 = f"{urlparse(url2).scheme}://{urlparse(url2).netloc}"
         assert origin2 == origin1, f"Stable origin changed: {origin1} -> {origin2}"
 
-        err_ls2, ls2 = mcp_call(mcp_url2, tok2, "call_page_tool", {"tab_id": tab2, "name": "list_audio_files", "arguments": {}})
+        err_ls2, ls2 = mcp_call(
+            mcp_url2, tok2, "call_page_tool", {"tab_id": tab2, "name": "list_audio_files", "arguments": {}}
+        )
         assert not err_ls2 and any(it["name"] == "master.wav" for it in ls2["result"]["exports"]), ls2
 
-        err_op, op2 = mcp_call(mcp_url2, tok2, "call_page_tool", {
-            "tab_id": tab2,
-            "name": "open_audio_file",
-            "arguments": {"path": "audio/qa-tone.wav"},
-        })
+        err_op, op2 = mcp_call(
+            mcp_url2,
+            tok2,
+            "call_page_tool",
+            {
+                "tab_id": tab2,
+                "name": "open_audio_file",
+                "arguments": {"path": "audio/qa-tone.wav"},
+            },
+        )
         assert not err_op and any(m["label"] == "Intro" for m in op2["result"]["document"]["markers"]), op2
     finally:
         stop_proc(proc1)
@@ -476,7 +619,9 @@ def test_audio_studio_webmcp_only_and_persistence(binary: Path) -> None:
 
 
 def test_sales_crm_full_spec_and_privacy(binary: Path) -> None:
-    print("[6/7] Testing SalesCRMApp (full-mode CRM CRUD + recurring MRR + 3-tier webmcp-only PII isolation + persistence)...")
+    print(
+        "[6/7] Testing SalesCRMApp (full-mode CRM CRUD + recurring MRR + 3-tier webmcp-only PII isolation + persistence)..."
+    )
     acct = "e2e-suite-crm"
     clean_test_account(CRM_APP, acct)
     manifest = str(CRM_APP / "ladybird-app.json")
@@ -497,75 +642,146 @@ def test_sales_crm_full_spec_and_privacy(binary: Path) -> None:
         err_pt1, pt1 = mcp_call(mcp_url1, tok1, "list_page_tools", {"tab_id": tab1})
         assert not err_pt1 and len(pt1.get("tools", [])) == 17, f"Expected 17 Tier A+B+C tools in full mode: {pt1}"
 
-        err_co, co_res = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "upsert_record",
-            "arguments": {"kind": "company", "data": {"name": "Acme VIP Corp", "industry": "Finance", "notes": canary_note}},
-        })
+        err_co, co_res = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "upsert_record",
+                "arguments": {
+                    "kind": "company",
+                    "data": {"name": "Acme VIP Corp", "industry": "Finance", "notes": canary_note},
+                },
+            },
+        )
         assert not err_co and co_res["ok"]
         co_id = co_res["result"]["record"]["id"]
 
-        err_ct, ct_res = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "upsert_record",
-            "arguments": {
-                "kind": "contact",
-                "data": {"name": canary_name, "email": canary_email, "phone": canary_phone, "companyId": co_id, "source": "Referral", "status": "active", "notes": canary_note},
+        err_ct, ct_res = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "upsert_record",
+                "arguments": {
+                    "kind": "contact",
+                    "data": {
+                        "name": canary_name,
+                        "email": canary_email,
+                        "phone": canary_phone,
+                        "companyId": co_id,
+                        "source": "Referral",
+                        "status": "active",
+                        "notes": canary_note,
+                    },
+                },
             },
-        })
+        )
         assert not err_ct and ct_res["ok"]
         ct_id = ct_res["result"]["record"]["id"]
 
         # Create monthly recurring deal ($2000/mo x 12 = $24,000 contract, $2000 MRR)
-        err_dl, dl_res = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "upsert_record",
-            "arguments": {
-                "kind": "deal",
-                "data": {"name": "Acme VIP Renewal", "value": 2000, "billing": "monthly", "term": 12, "stage": "new", "contactId": ct_id, "companyId": co_id, "notes": canary_note},
+        err_dl, dl_res = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "upsert_record",
+                "arguments": {
+                    "kind": "deal",
+                    "data": {
+                        "name": "Acme VIP Renewal",
+                        "value": 2000,
+                        "billing": "monthly",
+                        "term": 12,
+                        "stage": "new",
+                        "contactId": ct_id,
+                        "companyId": co_id,
+                        "notes": canary_note,
+                    },
+                },
             },
-        })
+        )
         assert not err_dl and dl_res["ok"]
         deal_id = dl_res["result"]["record"]["id"]
 
         # Test stage transition + 30s stage-flip undo (new -> proposal -> new pops history back to 1)
-        err_m1, m1 = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "move_deal_stage",
-            "arguments": {"dealId": deal_id, "toStage": "proposal"},
-        })
+        err_m1, m1 = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "move_deal_stage",
+                "arguments": {"dealId": deal_id, "toStage": "proposal"},
+            },
+        )
         assert not err_m1 and m1["result"]["stageHistoryLength"] == 2, m1
-        err_m2, m2 = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "move_deal_stage",
-            "arguments": {"dealId": deal_id, "toStage": "new"},
-        })
+        err_m2, m2 = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "move_deal_stage",
+                "arguments": {"dealId": deal_id, "toStage": "new"},
+            },
+        )
         assert not err_m2 and m2["result"]["stageHistoryLength"] == 1, m2
         # Move forward cleanly to negotiation (0.75 * 24000 = 18000)
-        err_m3, m3 = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "move_deal_stage",
-            "arguments": {"dealId": deal_id, "toStage": "negotiation"},
-        })
+        err_m3, m3 = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "move_deal_stage",
+                "arguments": {"dealId": deal_id, "toStage": "negotiation"},
+            },
+        )
         assert not err_m3 and m3["result"]["weightedPipeline"] == 18000, m3
 
         # Repeating task spawns child on completion
-        err_tk, tk_res = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "upsert_record",
-            "arguments": {"kind": "task", "data": {"title": canary_note, "due": "2026-11-27", "dealId": deal_id, "contactId": ct_id, "repeat": {"every": 7, "unit": "day"}}},
-        })
+        err_tk, tk_res = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "upsert_record",
+                "arguments": {
+                    "kind": "task",
+                    "data": {
+                        "title": canary_note,
+                        "due": "2026-11-27",
+                        "dealId": deal_id,
+                        "contactId": ct_id,
+                        "repeat": {"every": 7, "unit": "day"},
+                    },
+                },
+            },
+        )
         assert not err_tk and tk_res["ok"]
         task_id = tk_res["result"]["record"]["id"]
-        err_comp, comp_res = mcp_call(mcp_url1, tok1, "call_page_tool", {
-            "tab_id": tab1,
-            "name": "complete_followup",
-            "arguments": {"taskId": task_id, "done": True},
-        })
+        err_comp, comp_res = mcp_call(
+            mcp_url1,
+            tok1,
+            "call_page_tool",
+            {
+                "tab_id": tab1,
+                "name": "complete_followup",
+                "arguments": {"taskId": task_id, "done": True},
+            },
+        )
         assert not err_comp and comp_res["result"]["spawnedTaskId"], comp_res
 
         # Search in full mode finds record via committee
-        err_srch, srch = mcp_call(mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "search_crm", "arguments": {"query": "Vance"}})
+        err_srch, srch = mcp_call(
+            mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "search_crm", "arguments": {"query": "Vance"}}
+        )
         assert not err_srch and len(srch["result"]["contacts"]) == 1 and len(srch["result"]["deals"]) == 1, srch
 
         # Console clean in full mode
@@ -586,7 +802,12 @@ def test_sales_crm_full_spec_and_privacy(binary: Path) -> None:
         assert origin2 == origin1, f"Stable origin changed: {origin1} -> {origin2}"
 
         tl = mcp_rpc(mcp_url2, tok2, "tools/list", {})
-        assert sorted(t["name"] for t in tl["result"]["tools"]) == ["call_page_tool", "get_active_tab", "list_page_tools", "list_tabs"], tl
+        assert sorted(t["name"] for t in tl["result"]["tools"]) == [
+            "call_page_tool",
+            "get_active_tab",
+            "list_page_tools",
+            "list_tabs",
+        ], tl
 
         err_pt2, pt2 = mcp_call(mcp_url2, tok2, "list_page_tools", {"tab_id": tab2})
         pt2_names = {t["name"] for t in pt2.get("tools", [])}
@@ -595,7 +816,12 @@ def test_sales_crm_full_spec_and_privacy(binary: Path) -> None:
             assert tier_c not in pt2_names, f"Tier C tool leaked into webmcp-only: {tier_c}"
 
         for blocked in ("get_page_snapshot", "eval_js"):
-            is_err, payload = mcp_call(mcp_url2, tok2, blocked, {"tab_id": tab2} if blocked == "get_page_snapshot" else {"tab_id": tab2, "script": "1+1"})
+            is_err, payload = mcp_call(
+                mcp_url2,
+                tok2,
+                blocked,
+                {"tab_id": tab2} if blocked == "get_page_snapshot" else {"tab_id": tab2, "script": "1+1"},
+            )
             assert is_err and not any(c in json.dumps(payload) for c in canaries)
 
         # Invoke all Tier A + Tier B tools and assert zero PII leakage & exact persisted aggregates
@@ -613,7 +839,9 @@ def test_sales_crm_full_spec_and_privacy(binary: Path) -> None:
         ]
         results_by_tool = {}
         for tname, targs in tier_ab_calls:
-            is_err, out = mcp_call(mcp_url2, tok2, "call_page_tool", {"tab_id": tab2, "name": tname, "arguments": targs})
+            is_err, out = mcp_call(
+                mcp_url2, tok2, "call_page_tool", {"tab_id": tab2, "name": tname, "arguments": targs}
+            )
             assert not is_err and out.get("ok"), f"{tname} failed: {out}"
             serialized = json.dumps(out)
             for canary in canaries:
@@ -648,7 +876,9 @@ def post_json_status(url: str, payload: dict, headers: dict[str, str] | None = N
 
 
 def test_flow_studio_full_e2e(binary: Path) -> None:
-    print("[7/7] Testing FlowStudioApp (unit/static suite, async eval, SSE push, dynamic services, webhooks, FlowPacks & persistence)...")
+    print(
+        "[7/7] Testing FlowStudioApp (unit/static suite, async eval, SSE push, dynamic services, webhooks, FlowPacks & persistence)..."
+    )
     node_bin = shutil.which("node")
     if node_bin:
         node_res = subprocess.run(
@@ -675,7 +905,13 @@ def test_flow_studio_full_e2e(binary: Path) -> None:
         err_pt, pt1 = mcp_call(mcp_url1, tok1, "list_page_tools", {"tab_id": tab1})
         pt1_names = {t["name"] for t in pt1.get("tools", [])}
         assert not err_pt and len(pt1_names) == 9, pt1
-        for expected in ("flowstudio_list_packs", "flowstudio_export_pack", "flowstudio_list_services", "flowstudio_list_triggers", "flowstudio_run_workflow"):
+        for expected in (
+            "flowstudio_list_packs",
+            "flowstudio_export_pack",
+            "flowstudio_list_services",
+            "flowstudio_list_triggers",
+            "flowstudio_run_workflow",
+        ):
             assert expected in pt1_names, f"Missing WebMCP tool {expected}: {pt1_names}"
 
         # Dynamic service registration via native async eval_js (await directly supported)
@@ -685,12 +921,19 @@ def test_flow_studio_full_e2e(binary: Path) -> None:
             tab1,
             'return await window.ladybirdApp.tabs.registerService({ id: "e2e-slack", label: "Slack E2E", defaultUrl: "https://app.slack.com/", origins: ["https://app.slack.com"], container: "e2e-work", permissions: ["open", "navigate", "notifications", "eval", "flows", "network"] });',
         )
-        assert svc_res["service"]["id"] == "e2e-slack" and svc_res["service"]["configuredContainer"] == "e2e-work", svc_res
+        assert isinstance(svc_res, dict), svc_res
+        assert svc_res["service"]["id"] == "e2e-slack" and svc_res["service"]["configuredContainer"] == "e2e-work", (
+            svc_res
+        )
 
-        err_svc, svcs = mcp_call(mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "flowstudio_list_services", "arguments": {}})
+        err_svc, svcs = mcp_call(
+            mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "flowstudio_list_services", "arguments": {}}
+        )
         assert not err_svc and svcs.get("ok"), svcs
         slack_svc = next((s for s in svcs["result"].get("services", []) if s.get("id") == "e2e-slack"), None)
-        assert slack_svc and slack_svc.get("configuredContainer") == "e2e-work" and slack_svc.get("dynamic") is True, svcs
+        assert slack_svc and slack_svc.get("configuredContainer") == "e2e-work" and slack_svc.get("dynamic") is True, (
+            svcs
+        )
 
         # Subscribe via EventSource-backed tabs.onEvent to verify real-time SSE delivery
         sub_ok = eval_js_value(
@@ -709,6 +952,7 @@ def test_flow_studio_full_e2e(binary: Path) -> None:
             tab1,
             'return await window.ladybirdApp.triggers.save({ id: "e2e-hook", name: "E2E Hook", type: "webhook", serviceId: "mail", flowId: "gmail-sync-watcher", clientHandled: true, cooldownMs: 5000 });',
         )
+        assert isinstance(trig_res, dict), trig_res
         secret = trig_res["trigger"]["webhookSecret"]
         assert isinstance(secret, str) and len(secret) == 32, trig_res
 
@@ -723,28 +967,44 @@ def test_flow_studio_full_e2e(binary: Path) -> None:
             mcp_url1,
             tok1,
             tab1,
-            'await new Promise((r) => setTimeout(r, 350)); try { window.__sseUnsub && window.__sseUnsub(); } catch (e) {} return window.__sseHits;',
+            "await new Promise((r) => setTimeout(r, 350)); try { window.__sseUnsub && window.__sseUnsub(); } catch (e) {} return window.__sseHits;",
         )
         assert isinstance(sse_hits, list) and any(
-            isinstance(ev, dict) and ev.get("type") == "webhook" and (ev.get("data") or {}).get("payload", {}).get("source") == "e2e"
+            isinstance(ev, dict)
+            and ev.get("type") == "webhook"
+            and (ev.get("data") or {}).get("payload", {}).get("source") == "e2e"
             for ev in sse_hits
         ), f"Expected real-time SSE webhook delivery, got: {sse_hits}"
 
         st_cool, _ = post_json_status(hook_url, {"source": "e2e"}, {"X-Webhook-Token": secret})
         assert st_cool == 429, f"Expected 429 during webhook cooldown, got {st_cool}"
 
-        evs_res = eval_js_value(mcp_url1, tok1, tab1, 'return await window.ladybirdApp.tabs.events({ serviceId: "mail", limit: 20 });')
-        webhook_evs = [e for e in evs_res.get("events", []) if e.get("type") == "webhook" and (e.get("data") or {}).get("payload", {}).get("source") == "e2e"]
+        evs_res = eval_js_value(
+            mcp_url1, tok1, tab1, 'return await window.ladybirdApp.tabs.events({ serviceId: "mail", limit: 20 });'
+        )
+        assert isinstance(evs_res, dict), evs_res
+        webhook_evs = [
+            e
+            for e in evs_res.get("events", [])
+            if e.get("type") == "webhook" and (e.get("data") or {}).get("payload", {}).get("source") == "e2e"
+        ]
         assert len(webhook_evs) >= 1, evs_res
 
         # Portable FlowPack export & listing
-        err_exp, exp = mcp_call(mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "flowstudio_export_pack", "arguments": {}})
+        err_exp, exp = mcp_call(
+            mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "flowstudio_export_pack", "arguments": {}}
+        )
         assert not err_exp and exp.get("ok"), exp
         exp_res = exp["result"]
         assert exp_res["path"].startswith("packs/") and exp_res["integrity"].startswith("sha256-"), exp_res
 
-        err_lp, lp1 = mcp_call(mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "flowstudio_list_packs", "arguments": {}})
-        assert not err_lp and any(p.get("packId") == exp_res["packId"] or p.get("path") == exp_res["path"] for p in lp1["result"].get("packs", [])), lp1
+        err_lp, lp1 = mcp_call(
+            mcp_url1, tok1, "call_page_tool", {"tab_id": tab1, "name": "flowstudio_list_packs", "arguments": {}}
+        )
+        assert not err_lp and any(
+            p.get("packId") == exp_res["packId"] or p.get("path") == exp_res["path"]
+            for p in lp1["result"].get("packs", [])
+        ), lp1
 
         err_logs1, logs1 = mcp_call(mcp_url1, tok1, "get_console_logs", {"tab_id": tab1, "limit": 100})
         assert not err_logs1
@@ -763,14 +1023,28 @@ def test_flow_studio_full_e2e(binary: Path) -> None:
         origin2 = f"{urlparse(url2).scheme}://{urlparse(url2).netloc}"
         assert origin2 == origin1, f"Stable origin changed: {origin1} -> {origin2}"
 
-        err_svc2, svcs2 = mcp_call(mcp_url2, tok2, "call_page_tool", {"tab_id": tab2, "name": "flowstudio_list_services", "arguments": {}})
-        assert not err_svc2 and any(s.get("id") == "e2e-slack" and s.get("configuredContainer") == "e2e-work" for s in svcs2["result"].get("services", [])), svcs2
+        err_svc2, svcs2 = mcp_call(
+            mcp_url2, tok2, "call_page_tool", {"tab_id": tab2, "name": "flowstudio_list_services", "arguments": {}}
+        )
+        assert not err_svc2 and any(
+            s.get("id") == "e2e-slack" and s.get("configuredContainer") == "e2e-work"
+            for s in svcs2["result"].get("services", [])
+        ), svcs2
 
-        err_lp2, lp2 = mcp_call(mcp_url2, tok2, "call_page_tool", {"tab_id": tab2, "name": "flowstudio_list_packs", "arguments": {}})
-        assert not err_lp2 and any(p.get("packId") == exp_res["packId"] or p.get("path") == exp_res["path"] for p in lp2["result"].get("packs", [])), lp2
+        err_lp2, lp2 = mcp_call(
+            mcp_url2, tok2, "call_page_tool", {"tab_id": tab2, "name": "flowstudio_list_packs", "arguments": {}}
+        )
+        assert not err_lp2 and any(
+            p.get("packId") == exp_res["packId"] or p.get("path") == exp_res["path"]
+            for p in lp2["result"].get("packs", [])
+        ), lp2
 
-        err_tr2, tr2 = mcp_call(mcp_url2, tok2, "call_page_tool", {"tab_id": tab2, "name": "flowstudio_list_triggers", "arguments": {}})
-        assert not err_tr2 and any(t.get("id") == "e2e-hook" and t.get("webhookSecret") == secret for t in tr2["result"].get("triggers", [])), tr2
+        err_tr2, tr2 = mcp_call(
+            mcp_url2, tok2, "call_page_tool", {"tab_id": tab2, "name": "flowstudio_list_triggers", "arguments": {}}
+        )
+        assert not err_tr2 and any(
+            t.get("id") == "e2e-hook" and t.get("webhookSecret") == secret for t in tr2["result"].get("triggers", [])
+        ), tr2
 
         err_logs2, logs2 = mcp_call(mcp_url2, tok2, "get_console_logs", {"tab_id": tab2, "limit": 100})
         assert not err_logs2

@@ -191,7 +191,7 @@ TEST_CASE(video_capture_open_and_stop_does_not_deadlock)
             640,
             480,
             30,
-            [](Gfx::DecodedImageFrame) {});
+            [](Gfx::DecodedImageFrame) { });
         if (stream_or_err.is_error())
             return;
         auto stream = stream_or_err.release_value();

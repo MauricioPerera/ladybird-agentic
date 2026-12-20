@@ -70,6 +70,10 @@ node --test .\Tools\e2e-ladybird-engine\test\engine-protocol.test.mjs
 
 See [Documentation/BuildInstructionsLadybird.md](Documentation/BuildInstructionsLadybird.md) for prerequisite toolchains.
 
+## Private VPS and Dot integration
+
+[Private MCP and Dot](Tools/PrivateMcpDot/README.md) documents the optional Linux deployment. It uses Ladybird containers for WhatsApp Web, provides a short-lived Work pairing view, and requires one-time approval for Personal PDF extraction. The connector delivers signed events to Dot when pairing or PDF approval completes.
+
 ## Upstream Sync Convention
 
 Keep `upstream` pointed to `LadybirdBrowser/ladybird` (with pushes disabled) and `origin` pointed to your fork:

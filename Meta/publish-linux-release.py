@@ -7,11 +7,12 @@ import json
 import os
 import re
 import subprocess
+
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
-
+from urllib.request import Request
+from urllib.request import urlopen
 
 CHECKSUMS = "SHA256SUMS-linux-ubuntu-2404.txt"
 PACKAGE_FORMATS = {
@@ -24,7 +25,10 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[.~-][0-9A-Za-z._-]+)?")
 
 def digest(file):
     with file.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        hasher = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            hasher.update(chunk)
+        return hasher.hexdigest()
 
 
 def verified_assets(directory, package_format):
@@ -79,14 +83,15 @@ def publish(directory, repository, commit, version, package_format, run_id):
 
     existing = github_json(f"repos/{repository}/releases/tags/{tag_path}")
     if existing is not None:
-        assets = {
-            asset["name"]: asset.get("digest")
-            for asset in existing["assets"]
-            if asset["state"] == "uploaded"
-        }
+        assets = {asset["name"]: asset.get("digest") for asset in existing["assets"] if asset["state"] == "uploaded"}
         expected_assets = {name: f"sha256:{value}" for name, value in expected_digests.items()}
-        if (tagged_commit is None or existing["draft"] or existing["prerelease"] == complete
-                or len(existing["assets"]) != len(expected_assets) or assets != expected_assets):
+        if (
+            tagged_commit is None
+            or existing["draft"]
+            or existing["prerelease"] == complete
+            or len(existing["assets"]) != len(expected_assets)
+            or assets != expected_assets
+        ):
             raise ValueError(f"Release {tag} already exists with different metadata or assets")
         print(f"Verified existing release {tag}")
         return
@@ -98,10 +103,22 @@ def publish(directory, repository, commit, version, package_format, run_id):
     )
     flags = ["--latest"] if complete else ["--prerelease", "--latest=false"]
     subprocess.run(
-        ["gh", "release", "create", tag, *(str(file.resolve()) for file in files),
-         "--repo", repository, "--target", commit, *flags,
-         "--title", f"Ladybird Linux Ubuntu 24.04 ({version} @ {commit[:10]}, {package_format})",
-         "--notes", notes],
+        [
+            "gh",
+            "release",
+            "create",
+            tag,
+            *(str(file.resolve()) for file in files),
+            "--repo",
+            repository,
+            "--target",
+            commit,
+            *flags,
+            "--title",
+            f"Ladybird Linux Ubuntu 24.04 ({version} @ {commit[:10]}, {package_format})",
+            "--notes",
+            notes,
+        ],
         check=True,
     )
 
@@ -113,8 +130,14 @@ def main():
     parser.add_argument("version")
     args = parser.parse_args()
     try:
-        publish(args.directory, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"],
-                args.version, args.package_format, os.environ["GITHUB_RUN_ID"])
+        publish(
+            args.directory,
+            os.environ["GITHUB_REPOSITORY"],
+            os.environ["GITHUB_SHA"],
+            args.version,
+            args.package_format,
+            os.environ["GITHUB_RUN_ID"],
+        )
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 

@@ -46,7 +46,7 @@ To run Python 3 inside the air-gapped Alpine guest (for example [scripts/analyze
 
 ```sh
 npm run setup:alpine-python   # minimal: python3
-npm run setup:alpine-data     # full offline Data & Docs toolkit: python3, sqlite, jq, poppler-utils (pdftotext), py3-pillow, py3-openpyxl
+npm run setup:alpine-data     # full offline Data & Docs toolkit: python3, sqlite, jq, poppler-utils (pdftotext), py3-pillow, py3-openpyxl, qpdf
 ```
 
 Then run `server.mjs` completely **offline** (`UNKERNEL_ALLOW_DISTRO_DOWNLOAD=0`) pointing `UNKERNEL_DISTRO=alpine` and `UNKERNEL_DATA_DISK` at the generated `.img`.

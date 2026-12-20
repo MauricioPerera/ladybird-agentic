@@ -44,5 +44,5 @@ self.onmessage = async (event) => {
 `;
 
 export function buildTransformWorkerSource(code) {
-  return `${TRANSFORM_WORKER_PREFIX}${String(code || 'return input;')}${TRANSFORM_WORKER_SUFFIX}`;
+    return `${TRANSFORM_WORKER_PREFIX}${String(code || "return input;")}${TRANSFORM_WORKER_SUFFIX}`;
 }

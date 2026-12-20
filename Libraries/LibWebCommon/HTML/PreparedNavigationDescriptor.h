@@ -15,8 +15,8 @@
 #include <LibWebCommon/ContentSecurityPolicy/Directives/NavigationType.h>
 #include <LibWebCommon/Export.h>
 #include <LibWebCommon/HTML/InitialInsertion.h>
-#include <LibWebCommon/HTML/NavigationURLPolicy.h>
 #include <LibWebCommon/HTML/NavigationSourceSnapshot.h>
+#include <LibWebCommon/HTML/NavigationURLPolicy.h>
 #include <LibWebCommon/HTML/POSTResource.h>
 #include <LibWebCommon/HTML/SerializationRecords.h>
 #include <LibWebCommon/HTML/UserNavigationInvolvement.h>

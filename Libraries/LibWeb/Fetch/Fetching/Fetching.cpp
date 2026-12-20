@@ -3125,7 +3125,7 @@ GC::Ref<PendingResponse> nonstandard_resource_loader_file_or_http_network_fetch(
     });
 
     auto on_data_received = GC::create_function(GC::Heap::the(), GC::captures(NonnullRefPtr { fetch_params.control_block() }, NonnullRefPtr { *engine_record }, deliver_body_data, whole_body_transport), [](auto& control_block, auto& engine_record, auto& deliver_body_data, auto& whole_body_transport, Engine::NetworkTransportHandle* network_transport, Requests::ResponseData data) {
-        if (network_transport && control_block->is_ongoing() && engine_record->network_activity_observers().has_devtools_client()) {
+        if (network_transport && control_block->is_ongoing() && engine_record->network_activity_observers().has_response_body_observer()) {
             Engine::Event::NetworkActivity::ResponseBodyBytes body_bytes { MUST(Core::ImmutableBytes::copy(data.bytes())) };
             engine_record->report_network_activity(network_transport->request_id(), network_transport->transport_epoch(), move(body_bytes));
         }

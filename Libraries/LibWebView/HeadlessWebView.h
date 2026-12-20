@@ -22,6 +22,9 @@ public:
     AK_ALLOC_WITH_KMALLOC;
 
     static NonnullOwnPtr<HeadlessWebView> create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size, IsPrivate = IsPrivate::No, String container_id = {});
+    // An owned native UI needs a fresh traversable, unlike a popup which
+    // displays the new traversable supplied by window.open/Picture-in-Picture.
+    static NonnullOwnPtr<HeadlessWebView> create_owned(HeadlessWebView&);
     enum class IsOwnedByParent : bool {
         No,
         Yes,

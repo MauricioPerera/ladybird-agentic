@@ -71,11 +71,12 @@ ALLOWED_REALM_MENTIONS = {
     "FileAPI": (2, 9, "Blob glue still creates streams and buffers in selected realms"),
     "HTML": (
         62,
-        170,
+        176,
         "HTML algorithms still contain structured serialization, including canvas, navigation transfer/reconstruction, worker/worklet, and event realm use, and cross-origin Window/Location property functions are created in the current realm; window postMessage glue supplies principal realms and routes remote messages; "
         "the C++ glue of the Rust structured serialization creates platform objects and SharedArrayBuffers in a given realm; "
         "the C++ glue of the Rust Storage, StorageEvent and MessageEvent creates them in a given realm, "
-        "and the C++ glue of the Rust DataTransfer wraps its item list in a given realm",
+        "and the C++ glue of the Rust DataTransfer wraps its item list in a given realm; "
+        "isolated extension execution contexts create and retain realms and world-specific WindowProxy wrappers",
     ),
     "IndexedDB": (
         4,
@@ -125,7 +126,12 @@ ALLOWED_REALM_MENTIONS = {
         "the Worklet, event loop, and media services still wrap C++ values or report exceptions in the caller's realm; "
         "the port passes that realm explicitly across the Rust boundary",
     ),
-    "WebDriver": (2, 7, "WebDriver execute/JSON conversion still materializes JS values for automation"),
+    "WebDriver": (
+        3,
+        10,
+        "WebDriver execute/JSON conversion still materializes JS values for automation; "
+        "BiDi bindings glue passes realms across its C++ boundary",
+    ),
     "WebGL": (4, 8, "WebGL contexts are created in the realm of their canvas, and their events in it"),
     "WebLocks": (2, 4, "the C++ glue creates a Rust LockManager and schedules Rust steps in selected realms"),
     "WebRTC": (

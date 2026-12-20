@@ -36,6 +36,7 @@ set(TEST_SOURCES
     TestLocationEdit.cpp
     TestNativeTextEditingLineEdit.cpp
     TestNativeWindowContainerFocus.cpp
+    TestMCPApprovalSurface.cpp
     TestPermissionPromptPopover.cpp
     TestProcessManagerWindow.cpp
     TestScreenshotSelectionOverlay.cpp

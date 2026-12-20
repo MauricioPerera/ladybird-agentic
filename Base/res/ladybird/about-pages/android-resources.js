@@ -7,8 +7,16 @@ import { BinaryReader, readChunk, requireFormat, stringPool } from "./android-bi
 
 export const ANDROID_SDK = 21;
 export const ResourceType = Object.freeze({
-    null: 0, reference: 1, attribute: 2, string: 3, float: 4, dimension: 5, fraction: 6,
-    integer: 0x10, hex: 0x11, boolean: 0x12,
+    null: 0,
+    reference: 1,
+    attribute: 2,
+    string: 3,
+    float: 4,
+    dimension: 5,
+    fraction: 6,
+    integer: 0x10,
+    hex: 0x11,
+    boolean: 0x12,
 });
 
 const platformColors = new Map([
@@ -28,12 +36,14 @@ function readConfiguration(data, headerSize) {
     const size = data.u32(20);
     requireFormat(size >= 4 && size <= headerSize - 20, "Invalid Android resource configuration.");
     const config = data.chunk(20, size);
-    const byte = offset => offset < size ? config.u8(offset) : 0;
-    const word = offset => offset + 2 <= size ? config.u16(offset) : 0;
+    const byte = offset => (offset < size ? config.u8(offset) : 0);
+    const word = offset => (offset + 2 <= size ? config.u16(offset) : 0);
     const uiMode = byte(29);
     // Locales, input devices, densities and the remaining configuration qualifiers are
     // not matched by this viewport model. Keep their entries separate from defaults.
-    const unmodeled = config.bytes.subarray(4).some((value, index) => value !== 0 && !modeledConfigBytes.has(index + 4));
+    const unmodeled = config.bytes
+        .subarray(4)
+        .some((value, index) => value !== 0 && !modeledConfigBytes.has(index + 4));
     return {
         unmodeled: unmodeled || (uiMode & ~0x30) !== 0,
         orientation: byte(12),
@@ -46,17 +56,20 @@ function readConfiguration(data, headerSize) {
 }
 
 function matches(config, device) {
-    return !config.unmodeled && config.sdk <= ANDROID_SDK
-        && (!config.orientation || config.orientation === device.orientation)
-        && (!config.night || config.night === device.night)
-        && config.smallestWidth <= device.smallestWidth
-        && config.width <= device.width && config.height <= device.height;
+    return (
+        !config.unmodeled &&
+        config.sdk <= ANDROID_SDK &&
+        (!config.orientation || config.orientation === device.orientation) &&
+        (!config.night || config.night === device.night) &&
+        config.smallestWidth <= device.smallestWidth &&
+        config.width <= device.width &&
+        config.height <= device.height
+    );
 }
 
 function isBetter(candidate, current) {
     for (const qualifier of ["smallestWidth", "width", "height", "orientation", "night", "sdk"]) {
-        if (candidate[qualifier] !== current[qualifier])
-            return candidate[qualifier] > current[qualifier];
+        if (candidate[qualifier] !== current[qualifier]) return candidate[qualifier] > current[qualifier];
     }
     return false;
 }
@@ -68,15 +81,12 @@ function entryOffset(chunk, index) {
         let high = count;
         while (low < high) {
             const mid = (low + high) >>> 1;
-            if (data.u16(indexes + 4 * mid) < index)
-                low = mid + 1;
-            else
-                high = mid;
+            if (data.u16(indexes + 4 * mid) < index) low = mid + 1;
+            else high = mid;
         }
         return low < count && data.u16(indexes + 4 * low) === index ? 4 * data.u16(indexes + 4 * low + 2) : null;
     }
-    if (index >= count)
-        return null;
+    if (index >= count) return null;
     if (compactOffsets) {
         const offset = data.u16(indexes + 2 * index);
         return offset === 0xffff ? null : 4 * offset;
@@ -89,16 +99,17 @@ export class AndroidResources {
     constructor(bytes) {
         this.types = new Map();
         this.text = null;
-        if (bytes === null)
-            return;
+        if (bytes === null) return;
 
         const table = readChunk(new BinaryReader(bytes, "Android resource table"), 0);
-        requireFormat(table.type === 2 && table.headerSize >= 12 && table.size === bytes.length,
-            "Invalid Android resource table.");
+        requireFormat(
+            table.type === 2 && table.headerSize >= 12 && table.size === bytes.length,
+            "Invalid Android resource table."
+        );
         const count = table.data.u32(8);
         requireFormat(count <= 16, "Too many Android resource packages.");
         let packageCount = 0;
-        for (let offset = table.headerSize; offset < table.size;) {
+        for (let offset = table.headerSize; offset < table.size; ) {
             const chunk = readChunk(table.data, offset);
             offset += chunk.size;
             if (chunk.type === 1) {
@@ -117,12 +128,14 @@ export class AndroidResources {
         requireFormat(headerSize >= 284, "Invalid Android resource package header.");
         const packageId = data.u32(8);
         const typeIdOffset = headerSize >= 288 ? data.u32(284) : 0;
-        requireFormat(packageId > 0 && packageId <= 255 && typeIdOffset <= 254, "Invalid Android resource identifiers.");
-        for (let offset = headerSize; offset < size;) {
+        requireFormat(
+            packageId > 0 && packageId <= 255 && typeIdOffset <= 254,
+            "Invalid Android resource identifiers."
+        );
+        for (let offset = headerSize; offset < size; ) {
             const chunk = readChunk(data, offset);
             offset += chunk.size;
-            if (chunk.type === 0x0201)
-                this.readType(chunk, packageId, typeIdOffset);
+            if (chunk.type === 0x0201) this.readType(chunk, packageId, typeIdOffset);
         }
     }
 
@@ -134,16 +147,28 @@ export class AndroidResources {
         const entries = data.u32(16);
         const sparse = (flags & 1) !== 0;
         const compactOffsets = !sparse && (flags & 2) !== 0;
-        requireFormat(id > 0 && id + typeIdOffset <= 255 && !(flags & ~3) && count <= 65536
-            && entries >= headerSize + count * (compactOffsets ? 2 : 4) && entries <= size,
-        "Invalid Android resource entry offsets.");
+        requireFormat(
+            id > 0 &&
+                id + typeIdOffset <= 255 &&
+                !(flags & ~3) &&
+                count <= 65536 &&
+                entries >= headerSize + count * (compactOffsets ? 2 : 4) &&
+                entries <= size,
+            "Invalid Android resource entry offsets."
+        );
         const typeKey = packageId * 256 + id + typeIdOffset;
-        if (!this.types.has(typeKey))
-            this.types.set(typeKey, []);
+        if (!this.types.has(typeKey)) this.types.set(typeKey, []);
         const variants = this.types.get(typeKey);
         requireFormat(variants.length < 1024, "Too many Android resource configurations for a type.");
-        variants.push({ data, count, indexes: headerSize, entries, sparse, compactOffsets,
-            configuration: readConfiguration(data, headerSize) });
+        variants.push({
+            data,
+            count,
+            indexes: headerSize,
+            entries,
+            sparse,
+            compactOffsets,
+            configuration: readConfiguration(data, headerSize),
+        });
     }
 
     entry(id, device) {
@@ -173,8 +198,7 @@ export class AndroidResources {
         }
         const size = data.u16(offset);
         requireFormat(size >= 8, "Invalid Android resource entry header.");
-        if (!(flags & 1))
-            return readResourceValue(data, offset + size);
+        if (!(flags & 1)) return readResourceValue(data, offset + size);
         requireFormat(size >= 16, "Invalid Android resource map header.");
         const count = data.u32(offset + 12);
         requireFormat(count <= 4096, "Too many entries in an Android resource map.");
@@ -194,15 +218,13 @@ export class AndroidResources {
             requireFormat(seen.size < 64 && !seen.has(id), "Circular or too deeply nested Android resource style.");
             seen.add(id);
             const entry = this.entry(id, device);
-            if (!entry && id >>> 24 === 1)
-                break; // Framework resources are supplied separately from the guest APK.
+            if (!entry && id >>> 24 === 1) break; // Framework resources are supplied separately from the guest APK.
             requireFormat(entry?.values, "Missing Android resource style 0x" + id.toString(16) + ".");
             chain.push(entry.values);
             id = entry.parent;
         }
         for (const values of chain.reverse()) {
-            for (const [attribute, value] of values)
-                into.set(attribute, value);
+            for (const [attribute, value] of values) into.set(attribute, value);
         }
         return into;
     }
@@ -211,10 +233,12 @@ export class AndroidResources {
         const seen = new Set();
         let resourceId = 0;
         while (value && (value.type === ResourceType.reference || value.type === ResourceType.attribute)) {
-            if (value.data === 0)
-                return null;
+            if (value.data === 0) return null;
             const key = value.type + ":" + value.data;
-            requireFormat(seen.size < 64 && !seen.has(key), "Circular or too deeply nested Android resource reference.");
+            requireFormat(
+                seen.size < 64 && !seen.has(key),
+                "Circular or too deeply nested Android resource reference."
+            );
             seen.add(key);
             if (value.type === ResourceType.attribute) {
                 value = theme.get(value.data);
@@ -222,14 +246,12 @@ export class AndroidResources {
             }
             resourceId = value.data;
             const entry = this.entry(resourceId, device);
-            if (!entry || entry.values)
-                break;
+            if (!entry || entry.values) break;
             value = entry;
         }
         return value?.type === ResourceType.null || !value ? null : { ...value, resourceId };
     }
 }
-
 
 export class AndroidXml {
     constructor(bytes) {
@@ -240,17 +262,23 @@ export class AndroidXml {
         const stack = [];
         this.events = [{ type: 0, depth: 0 }];
         this.positions = new Map();
-        for (let offset = xml.headerSize; offset < xml.size;) {
+        for (let offset = xml.headerSize; offset < xml.size; ) {
             const chunk = readChunk(xml.data, offset);
             offset += chunk.size;
             if (chunk.type === 1) {
                 requireFormat(!text, "Duplicate Android XML string pool.");
                 text = stringPool(chunk);
             } else if (chunk.type === 0x0180) {
-                requireFormat(!resourceMap && (chunk.size - chunk.headerSize) % 4 === 0, "Invalid Android XML resource map.");
+                requireFormat(
+                    !resourceMap && (chunk.size - chunk.headerSize) % 4 === 0,
+                    "Invalid Android XML resource map."
+                );
                 resourceMap = chunk.data.chunk(chunk.headerSize, chunk.size - chunk.headerSize);
             } else if (chunk.type >= 0x0102 && chunk.type <= 0x0104) {
-                requireFormat(text && chunk.headerSize >= 16 && this.events.length < 8192, "Invalid Android XML node bounds.");
+                requireFormat(
+                    text && chunk.headerSize >= 16 && this.events.length < 8192,
+                    "Invalid Android XML node bounds."
+                );
                 this.readEvent(chunk, text, resourceMap, stack);
             }
         }
@@ -270,7 +298,10 @@ export class AndroidXml {
         requireFormat(name, "Android XML element is missing a name.");
         if (type === 0x0103) {
             const element = stack.pop();
-            requireFormat(element?.name === name && element.namespace === namespace, "Mismatched Android XML elements.");
+            requireFormat(
+                element?.name === name && element.namespace === namespace,
+                "Mismatched Android XML elements."
+            );
             this.events.push({ type: 3, element, depth: stack.length + 1, line });
             return;
         }
@@ -279,22 +310,24 @@ export class AndroidXml {
         const size = data.u16(headerSize + 10);
         const count = data.u16(headerSize + 12);
         const styleIndex = data.u16(headerSize + 18);
-        requireFormat(start >= 20 && size >= 20 && count <= 256 && styleIndex <= count && stack.length < 32,
-            "Invalid Android XML attribute bounds.");
+        requireFormat(
+            start >= 20 && size >= 20 && count <= 256 && styleIndex <= count && stack.length < 32,
+            "Invalid Android XML attribute bounds."
+        );
         data.check(headerSize + start, count * size);
         const attributes = [];
         for (let index = 0; index < count; ++index) {
             const field = headerSize + start + index * size;
             const nameIndex = data.u32(field + 4);
             const value = readResourceValue(data, field + 12);
-            if (value.type === ResourceType.string)
-                value.text = text(value.data);
+            if (value.type === ResourceType.string) value.text = text(value.data);
             const raw = text(data.u32(field + 8));
             attributes.push({
                 namespace: text(data.u32(field)),
                 name: text(nameIndex),
                 id: resourceMap && nameIndex * 4 < resourceMap.bytes.length ? resourceMap.u32(nameIndex * 4) : 0,
-                value, raw,
+                value,
+                raw,
             });
         }
         const element = { name, namespace, attributes, style: attributes[styleIndex - 1]?.value, children: [] };

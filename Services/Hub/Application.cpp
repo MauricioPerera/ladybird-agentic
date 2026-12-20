@@ -82,13 +82,17 @@ void Application::set_ui_info(Hub::UIInfo info)
         platform_contrast_preference_changed();
 }
 
-View& Application::create_view(View::InitialState initial_state, Optional<WebView::CanonicalTraversable&> traversable)
+View& Application::create_view(View::InitialState initial_state, Optional<WebView::CanonicalTraversable&> traversable, Optional<WebView::MCPPopupAccessState> popup_access)
 {
     auto view = make<View>(move(initial_state));
     auto& view_reference = *view;
     m_views.set(view->view_id(), move(view));
+    if (popup_access.has_value())
+        view_reference.initialize_mcp_popup_access(*popup_access);
     view_reference.initialize(traversable);
-    if (browser_options().app_mode.has_value()
+    if (popup_access.has_value()) {
+        view_reference.activate_mcp_popup_access();
+    } else if (browser_options().app_mode.has_value()
         && (mcp_enabled() || browser_options().mcp_port.has_value())
         && view_reference.is_private() == WebView::IsPrivate::No
         && !view_reference.owner_view_id().has_value()) {

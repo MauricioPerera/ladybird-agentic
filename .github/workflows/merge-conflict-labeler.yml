@@ -5,13 +5,13 @@ on:
     branches: [master, 'release/*']
 
   # If a PR is (re)opened or updated, recheck all PRs for conflicts and update their labels.
-  # NOTE: This runs against the target branch, not the PR branch.
-  pull_request_target:
+  # No PR code is checked out or executed by this metadata-only job.
+  pull_request:
     types: [opened, synchronize, reopened]
 
 jobs:
   auto-labeler:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ github.repository == 'LadybirdBrowser/ladybird' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     if: github.repository == 'LadybirdBrowser/ladybird'
 
     permissions:

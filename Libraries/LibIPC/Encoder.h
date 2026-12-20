@@ -114,6 +114,9 @@ template<>
 ErrorOr<void> encode(Encoder&, JsonValue const&);
 
 template<>
+ErrorOr<void> encode(Encoder&, JsonObject const&);
+
+template<>
 ErrorOr<void> encode(Encoder&, AK::Duration const&);
 
 template<>

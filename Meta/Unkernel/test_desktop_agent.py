@@ -5,21 +5,23 @@ import argparse
 import base64
 import json
 import os
-from pathlib import Path
 import secrets
 import socket
-import subprocess
 import struct
+import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import time
 import urllib.error
 import urllib.request
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from test_app_mode_e2e import mcp_call, mcp_rpc, stop_proc, wait_for_webmcp_ready
-
+from test_app_mode_e2e import mcp_call
+from test_app_mode_e2e import mcp_rpc
+from test_app_mode_e2e import stop_proc
+from test_app_mode_e2e import wait_for_webmcp_ready
 
 NATIVE_TOOLS = {"list_tabs", "get_active_tab", "list_page_tools", "call_page_tool"}
 DESKTOP_TOOLS = {"get_guest_screen", "click_guest_screen", "type_guest_text", "press_guest_key"}
@@ -94,22 +96,40 @@ def test_agent(browser, desktop, evidence_dir=None):
             system_root = Path(os.environ["SystemRoot"])
             env["PATH"] = os.pathsep.join(map(str, (browser.parent, system_root / "System32", system_root)))
         flags = [
-            str(browser), "--app-dir", str(desktop), "--temporary-profile",
-            "--disable-http-disk-cache", "--disable-sql-database",
-            "--headless=manual", "--mcp-auto-approve", f"--mcp={port}", "--mcp-token", token,
-            "--window-width", "1200", "--window-height", "800", "--device-pixel-ratio", "1",
+            str(browser),
+            "--app-dir",
+            str(desktop),
+            "--temporary-profile",
+            "--disable-http-disk-cache",
+            "--disable-sql-database",
+            "--headless=manual",
+            "--mcp-auto-approve",
+            f"--mcp={port}",
+            "--mcp-token",
+            token,
+            "--window-width",
+            "1200",
+            "--window-height",
+            "800",
+            "--device-pixel-ratio",
+            "1",
         ]
         # Auto-approval is supported only by the isolated headless test. GUI sessions
         # continue to prompt for page tool calls.
         browser_process = subprocess.Popen(
-            flags, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            flags,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
         try:
             deadline = time.monotonic() + 20
             while True:
                 if browser_process.poll() is not None or time.monotonic() >= deadline:
-                    raise RuntimeError(f"Unkernel desktop failed to start its local MCP server (exit {browser_process.poll()})")
+                    raise RuntimeError(
+                        f"Unkernel desktop failed to start its local MCP server (exit {browser_process.poll()})"
+                    )
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=0.25):
                         break
@@ -117,8 +137,10 @@ def test_agent(browser, desktop, evidence_dir=None):
                     time.sleep(0.25)
 
             unauthenticated = urllib.request.Request(
-                url, data=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
-                headers={"Content-Type": "application/json"}, method="POST",
+                url,
+                data=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+                headers={"Content-Type": "application/json"},
+                method="POST",
             )
             try:
                 with urllib.request.urlopen(unauthenticated, timeout=5):
@@ -138,9 +160,16 @@ def test_agent(browser, desktop, evidence_dir=None):
             assert blocked, "The guest screen tool must not accept a browser tab target"
 
             def page_tool(name, arguments=None):
-                is_error, response = mcp_call(url, token, "call_page_tool", {
-                    "tab_id": tab_id, "name": name, "arguments": arguments or {},
-                })
+                is_error, response = mcp_call(
+                    url,
+                    token,
+                    "call_page_tool",
+                    {
+                        "tab_id": tab_id,
+                        "name": name,
+                        "arguments": arguments or {},
+                    },
+                )
                 assert not is_error, response
                 return response["result"]
 

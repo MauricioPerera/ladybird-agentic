@@ -18,16 +18,65 @@ import json
 import re
 import statistics
 import zipfile
-from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from pathlib import Path
+from typing import Any
+from typing import Dict
+from typing import Iterator
+from typing import List
+from typing import Optional
+from typing import Tuple
 
 STOPWORDS = {
-    "the", "and", "for", "with", "that", "this", "from", "into", "your", "how",
-    "what", "why", "when", "con", "para", "como", "cómo", "sobre", "desde",
-    "entre", "todo", "toda", "todos", "una", "uno", "unos", "las", "los",
-    "del", "que", "por", "sin", "más", "mas", "mi", "tu", "en", "de", "la",
-    "el", "un", "y", "o", "a", "in", "of", "to", "is", "vs",
+    "the",
+    "and",
+    "for",
+    "with",
+    "that",
+    "this",
+    "from",
+    "into",
+    "your",
+    "how",
+    "what",
+    "why",
+    "when",
+    "con",
+    "para",
+    "como",
+    "cómo",
+    "sobre",
+    "desde",
+    "entre",
+    "todo",
+    "toda",
+    "todos",
+    "una",
+    "uno",
+    "unos",
+    "las",
+    "los",
+    "del",
+    "que",
+    "por",
+    "sin",
+    "más",
+    "mas",
+    "mi",
+    "tu",
+    "en",
+    "de",
+    "la",
+    "el",
+    "un",
+    "y",
+    "o",
+    "a",
+    "in",
+    "of",
+    "to",
+    "is",
+    "vs",
 }
 
 IGNORED_CSV_NAMES = (
@@ -113,15 +162,21 @@ def find_column(
 
 
 def _is_video_table_headers(headers: List[str]) -> bool:
-    has_title = find_column(
-        headers,
-        ("video title", "título del video", "titulo del video", "title", "título"),
-    ) is not None
-    has_views = find_column(
-        headers,
-        ("views", "vistas", "visualizaciones"),
-        allow_substring=False,
-    ) is not None
+    has_title = (
+        find_column(
+            headers,
+            ("video title", "título del video", "titulo del video", "title", "título"),
+        )
+        is not None
+    )
+    has_views = (
+        find_column(
+            headers,
+            ("views", "vistas", "visualizaciones"),
+            allow_substring=False,
+        )
+        is not None
+    )
     return has_title and has_views
 
 
@@ -168,7 +223,9 @@ def discover_source() -> Tuple[str, Optional[str]]:
                                 wrapper = io.TextIOWrapper(raw_f, encoding="utf-8-sig", newline="")
                                 headers = next(csv.reader(wrapper), [])
                             score = _score_csv_candidate(info.filename, headers)
-                            candidates.append((score + (5 if directory.name == "input" else 0), str(path), info.filename))
+                            candidates.append(
+                                (score + (5 if directory.name == "input" else 0), str(path), info.filename)
+                            )
                 except Exception:
                     continue
 
@@ -221,7 +278,16 @@ def load_videos(source_path: str, zip_member: Optional[str] = None) -> Tuple[Lis
 
         col_id = find_column(headers, ("content", "contenido", "video_id", "video id"))
         col_title = find_column(headers, ("video title", "título del video", "titulo del video", "title", "título"))
-        col_published = find_column(headers, ("video publish time", "tiempo de publicación del video", "tiempo de publicacion del video", "fecha de publicación", "published"))
+        col_published = find_column(
+            headers,
+            (
+                "video publish time",
+                "tiempo de publicación del video",
+                "tiempo de publicacion del video",
+                "fecha de publicación",
+                "published",
+            ),
+        )
         col_dur = find_column(headers, ("duration", "duración", "duracion", "duration_min"))
         # Use allow_substring=False for short tokens that also appear inside unrelated headers
         # (e.g. "duración promedio de vistas", "suscriptores perdidos", "no me gusta").
@@ -279,7 +345,9 @@ def load_videos(source_path: str, zip_member: Optional[str] = None) -> Tuple[Lis
         col_likes = find_column(headers, ("likes", "me gusta"), allow_substring=False)
         col_dislikes = find_column(headers, ("dislikes", "no me gusta"), allow_substring=False)
         col_like_ratio = find_column(headers, ("likes (vs. dislikes) (%)", "me gusta (vs. no me gusta) (%)"))
-        col_comments = find_column(headers, ("comments added", "comentarios agregados", "comments", "comentarios"), allow_substring=False)
+        col_comments = find_column(
+            headers, ("comments added", "comentarios agregados", "comments", "comentarios"), allow_substring=False
+        )
         col_shares = find_column(headers, ("shares", "elementos compartidos", "compartidos"), allow_substring=False)
         col_topic = find_column(headers, ("topic", "tema", "category"))
 
@@ -294,7 +362,12 @@ def load_videos(source_path: str, zip_member: Optional[str] = None) -> Tuple[Lis
                 continue
 
             dur_sec = parse_duration_seconds(row.get(col_dur)) if col_dur else None
-            if col_dur and normalize_col(col_dur) == "duration_min" and dur_sec is not None and ":" not in str(row.get(col_dur) or ""):
+            if (
+                col_dur
+                and normalize_col(col_dur) == "duration_min"
+                and dur_sec is not None
+                and ":" not in str(row.get(col_dur) or "")
+            ):
                 dur_sec *= 60
 
             avg_view_sec = parse_duration_seconds(row.get(col_avg_dur)) if col_avg_dur else None
@@ -358,7 +431,9 @@ def load_videos(source_path: str, zip_member: Optional[str] = None) -> Tuple[Lis
                     "comments": comments_num,
                     "shares": shares_num,
                     "shares_per_1k_views": round((shares_num * 1000.0) / views_num, 2) if views_num > 0 else 0.0,
-                    "engagement_rate_pct": round(((likes_num + comments_num + shares_num) * 100.0) / views_num, 2) if views_num > 0 else 0.0,
+                    "engagement_rate_pct": round(((likes_num + comments_num + shares_num) * 100.0) / views_num, 2)
+                    if views_num > 0
+                    else 0.0,
                 }
             )
     if not videos:
@@ -422,11 +497,17 @@ def summarize_segment(items: List[Dict[str, Any]], *, min_impressions_for_ctr: i
     ctrs = [
         v["ctr_pct"]
         for v in base
-        if v["ctr_pct"] is not None and v["impressions"] >= min_impressions_for_ctr and (v["ctr_pct"] > 0 or v["impressions"] >= 100)
+        if v["ctr_pct"] is not None
+        and v["impressions"] >= min_impressions_for_ctr
+        and (v["ctr_pct"] > 0 or v["impressions"] >= 100)
     ]
     if not ctrs:
         ctrs = [v["ctr_pct"] for v in base if v["ctr_pct"] is not None]
-    rets = [v["retention_pct"] for v in base if v["retention_pct"] is not None and (v["retention_pct"] > 0 or v["views"] > 0)]
+    rets = [
+        v["retention_pct"]
+        for v in base
+        if v["retention_pct"] is not None and (v["retention_pct"] > 0 or v["views"] > 0)
+    ]
     stayed = [v["stayed_to_watch_pct"] for v in base if v["stayed_to_watch_pct"] is not None]
 
     avg_ctr = statistics.mean(ctrs) if ctrs else 0.0
@@ -457,13 +538,19 @@ def summarize_segment(items: List[Dict[str, Any]], *, min_impressions_for_ctr: i
     total_likes = sum(v["likes"] for v in items)
     total_comments = sum(v["comments"] for v in items)
 
-    stars = sorted([v for v in segmented if v["segment_quadrant"] == "STAR"], key=lambda v: (-v["views"], -(v["retention_pct"] or 0.0)))
+    stars = sorted(
+        [v for v in segmented if v["segment_quadrant"] == "STAR"],
+        key=lambda v: (-v["views"], -(v["retention_pct"] or 0.0)),
+    )
     hidden_gems = sorted(
         [v for v in segmented if v["segment_quadrant"] == "HIDDEN_GEM" and v["views"] >= 10],
         key=lambda v: (-(v["retention_pct"] or 0.0), -v["subs_per_1k_views"], -v["views"]),
     )
     if not hidden_gems:
-        hidden_gems = sorted([v for v in segmented if v["segment_quadrant"] == "HIDDEN_GEM"], key=lambda v: (-(v["retention_pct"] or 0.0), -v["subs_per_1k_views"]))
+        hidden_gems = sorted(
+            [v for v in segmented if v["segment_quadrant"] == "HIDDEN_GEM"],
+            key=lambda v: (-(v["retention_pct"] or 0.0), -v["subs_per_1k_views"]),
+        )
     hook_fixes = sorted(
         [v for v in segmented if v["segment_quadrant"] == "HOOK_FIX" and v["views"] >= 10],
         key=lambda v: (-(v["ctr_pct"] or 0.0), -v["views"]),
@@ -577,8 +664,16 @@ def analyze(videos: List[Dict[str, Any]], source_display: str, comments_info: Di
 
     long_items = [v for v in quadrants if v["format"] == "long_form"]
     short_items = [v for v in quadrants if v["format"] == "short"]
-    long_summary = summarize_segment(long_items, min_impressions_for_ctr=200) if long_items else summarize_segment([], min_impressions_for_ctr=0)
-    short_summary = summarize_segment(short_items, min_impressions_for_ctr=0) if short_items else summarize_segment([], min_impressions_for_ctr=0)
+    long_summary = (
+        summarize_segment(long_items, min_impressions_for_ctr=200)
+        if long_items
+        else summarize_segment([], min_impressions_for_ctr=0)
+    )
+    short_summary = (
+        summarize_segment(short_items, min_impressions_for_ctr=0)
+        if short_items
+        else summarize_segment([], min_impressions_for_ctr=0)
+    )
 
     hidden_gems = sorted(
         [v for v in quadrants if v["quadrant"] == "HIDDEN_GEM"],
@@ -646,33 +741,49 @@ def render_markdown(insights: Dict[str, Any]) -> str:
         "### Long-Form Stars (Scale Winning Formats)",
     ]
     for v in lf["stars"][:8]:
-        lines.append(f"- `{v['id']}` **{v['title']}** — {v['views']:,} views, `{v['impressions']:,}` impr, CTR `{v['ctr_pct']}%`, Ret `{v['retention_pct']}%`, `+{v['subs_gained']}` subs, `{v['shares']}` shares")
+        lines.append(
+            f"- `{v['id']}` **{v['title']}** — {v['views']:,} views, `{v['impressions']:,}` impr, CTR `{v['ctr_pct']}%`, Ret `{v['retention_pct']}%`, `+{v['subs_gained']}` subs, `{v['shares']}` shares"
+        )
     lines.append("")
     lines.append("### Long-Form Hidden Gems (High Retention, Low CTR — Retitle / New Thumbnail First)")
     for v in lf["hidden_gems_quick_wins"][:8]:
-        lines.append(f"- `{v['id']}` **{v['title']}** — Ret `{v['retention_pct']}%`, CTR `{v['ctr_pct']}%` (`{v['impressions']:,}` impr), {v['views']:,} views, `{v['subs_per_1k_views']}` subs/1k")
+        lines.append(
+            f"- `{v['id']}` **{v['title']}** — Ret `{v['retention_pct']}%`, CTR `{v['ctr_pct']}%` (`{v['impressions']:,}` impr), {v['views']:,} views, `{v['subs_per_1k_views']}` subs/1k"
+        )
     lines.append("")
     lines.append("### Long-Form Hook Fixes (High CTR, Lower Retention)")
     for v in lf["hook_fixes"][:6]:
-        lines.append(f"- `{v['id']}` **{v['title']}** — CTR `{v['ctr_pct']}%`, Ret `{v['retention_pct']}%`, {v['views']:,} views, `+{v['subs_gained']}` subs")
+        lines.append(
+            f"- `{v['id']}` **{v['title']}** — CTR `{v['ctr_pct']}%`, Ret `{v['retention_pct']}%`, {v['views']:,} views, `+{v['subs_gained']}` subs"
+        )
     lines.append("")
-    lines.append(f"## Shorts Segment ({sh['count']} videos | {sh['total_views']:,} views | +{sh['total_subs_gained']} subs | med Stayed `{sh['median_stayed_to_watch_pct']}%` | med Ret `{sh['median_retention_pct']}%`)")
+    lines.append(
+        f"## Shorts Segment ({sh['count']} videos | {sh['total_views']:,} views | +{sh['total_subs_gained']} subs | med Stayed `{sh['median_stayed_to_watch_pct']}%` | med Ret `{sh['median_retention_pct']}%`)"
+    )
     lines.append("")
     lines.append("### Shorts Top by Stayed to Watch (%) (min 20 views)")
     for v in sh["top_by_stayed_to_watch"][:8]:
-        lines.append(f"- `{v['id']}` **{v['title']}** — Stayed `{v['stayed_to_watch_pct']}%`, Ret `{v['retention_pct']}%`, {v['views']:,} views, `+{v['subs_gained']}` subs")
+        lines.append(
+            f"- `{v['id']}` **{v['title']}** — Stayed `{v['stayed_to_watch_pct']}%`, Ret `{v['retention_pct']}%`, {v['views']:,} views, `+{v['subs_gained']}` subs"
+        )
     lines.append("")
     lines.append("## Top Videos by Subscribers Gained")
     for v in insights["top_by_subs"][:8]:
-        lines.append(f"- `{v['id']}` [{v['format']}] **{v['title']}** — `+{v['subs_gained']}` subs (`{v['subs_per_1k_views']}` / 1k), {v['views']:,} views")
+        lines.append(
+            f"- `{v['id']}` [{v['format']}] **{v['title']}** — `+{v['subs_gained']}` subs (`{v['subs_per_1k_views']}` / 1k), {v['views']:,} views"
+        )
     lines.append("")
     lines.append("## Top Videos by Shares")
     for v in insights["top_by_shares"][:8]:
-        lines.append(f"- `{v['id']}` [{v['format']}] **{v['title']}** — `{v['shares']}` shares (`{v['shares_per_1k_views']}` / 1k), {v['views']:,} views")
+        lines.append(
+            f"- `{v['id']}` [{v['format']}] **{v['title']}** — `{v['shares']}` shares (`{v['shares_per_1k_views']}` / 1k), {v['views']:,} views"
+        )
     lines.append("")
     lines.append("## Top Keywords by Subscriber Conversion (>= 2 videos)")
     for kw in insights["top_keywords"][:12]:
-        lines.append(f"- `{kw['keyword']}` ({kw['videos']} videos, {kw['total_views']:,} views): `+{kw['total_subs']}` subs (`{kw['subs_per_1k_views']}` / 1k) | avg CTR `{kw['avg_ctr_pct']}%` | avg Ret `{kw['avg_retention_pct']}%`")
+        lines.append(
+            f"- `{kw['keyword']}` ({kw['videos']} videos, {kw['total_views']:,} views): `+{kw['total_subs']}` subs (`{kw['subs_per_1k_views']}` / 1k) | avg CTR `{kw['avg_ctr_pct']}%` | avg Ret `{kw['avg_retention_pct']}%`"
+        )
     if insights["audience_comments"]["comment_lines_scanned"] > 0:
         lines.append("")
         lines.append("## Audience Comment Demand")
@@ -1170,7 +1281,9 @@ def render_dashboard_html(insights: Dict[str, Any]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Analyze YouTube Studio CSV/ZIP offline inside unkernel")
-    parser.add_argument("--csv", help="Path to CSV or ZIP inside guest (default: auto-discover in /mnt/input or /mnt/artifacts)")
+    parser.add_argument(
+        "--csv", help="Path to CSV or ZIP inside guest (default: auto-discover in /mnt/input or /mnt/artifacts)"
+    )
     parser.add_argument("--out-dir", default="/mnt/out", help="Output directory (default: /mnt/out)")
     args = parser.parse_args()
 
@@ -1185,10 +1298,23 @@ def main() -> int:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "youtube_insights.json").write_text(json.dumps(insights, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (out_dir / "youtube_insights.json").write_text(
+        json.dumps(insights, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
     (out_dir / "youtube_report.md").write_text(render_markdown(insights), encoding="utf-8")
     (out_dir / "youtube_dashboard.html").write_text(render_dashboard_html(insights), encoding="utf-8")
-    print(json.dumps({"ok": True, "source": display_src, "videos": len(videos), "out_json": str(out_dir / "youtube_insights.json"), "out_html": str(out_dir / "youtube_dashboard.html")}, ensure_ascii=False))
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "source": display_src,
+                "videos": len(videos),
+                "out_json": str(out_dir / "youtube_insights.json"),
+                "out_html": str(out_dir / "youtube_dashboard.html"),
+            },
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 

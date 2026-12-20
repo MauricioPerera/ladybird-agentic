@@ -8,6 +8,7 @@
 #include <AK/Checked.h>
 #include <AK/IPv4Address.h>
 #include <AK/IPv6Address.h>
+#include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
 #include <AK/Types.h>
 #include <AK/Utf16FlyString.h>
@@ -88,6 +89,15 @@ ErrorOr<JsonValue> decode(Decoder& decoder)
 {
     auto json = TRY(decoder.decode<ByteString>());
     return JsonValue::from_string(json);
+}
+
+template<>
+ErrorOr<JsonObject> decode(Decoder& decoder)
+{
+    auto value = TRY(decoder.decode<JsonValue>());
+    if (!value.is_object())
+        return Error::from_string_literal("IPC decode: Expected a JSON object");
+    return value.as_object();
 }
 
 template<>

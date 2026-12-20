@@ -7,6 +7,7 @@
 #pragma once
 
 #include <LibJS/Heap/Cell.h>
+#include <LibWeb/Export.h>
 #include <LibWeb/HTML/EventLoop/Task.h>
 
 namespace Web::HTML {
@@ -22,10 +23,10 @@ public:
     bool is_empty() const { return m_tasks.is_empty() && m_idle_tasks.is_empty(); }
     size_t size_slow() const { return m_tasks.size_slow() + m_idle_tasks.size_slow(); }
 
-    bool has_runnable_tasks() const;
+    WEB_API bool has_runnable_tasks() const;
 
     void add(GC::Ref<HTML::Task>);
-    GC::Ptr<HTML::Task> take_first_runnable();
+    WEB_API GC::Ptr<HTML::Task> take_first_runnable();
 
     void enqueue(GC::Ref<HTML::Task> task) { add(task); }
 

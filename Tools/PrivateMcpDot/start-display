@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export DISPLAY=:89
+export XAUTHORITY=/run/ladybird-private-ui/Xauthority
+touch "$XAUTHORITY"
+xauth -f "$XAUTHORITY" add "$DISPLAY" . "$(openssl rand -hex 16)"
+# The X server writes this descriptor only after accepting clients.
+exec /usr/bin/Xvfb "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp -screen 0 1440x900x24 -displayfd 3 \
+  3> >(IFS= read -r display; test "$display" = "${DISPLAY#:}"; /usr/bin/systemd-notify --ready)

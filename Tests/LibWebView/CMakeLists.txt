@@ -72,6 +72,7 @@ set(TEST_SOURCES
     TestAutocompleteMuxer.cpp
     TestAutocompleteRanker.cpp
     TestAutomationFlows.cpp
+    TestFlowHistoryAuthorization.cpp
     TestBackgroundNetworking.cpp
     TestCanonicalBrowsingContextGroup.cpp
     TestContainers.cpp
@@ -89,6 +90,7 @@ set(TEST_SOURCES
     TestHSTSStore.cpp
     TestIndexedDBStore.cpp
     TestLingeringIndicator.cpp
+    TestHumanApprovalSession.cpp
     TestMCPAutomation.cpp
     TestMediaSessionCoordinator.cpp
     TestNavigationLoader.cpp
@@ -177,6 +179,8 @@ if (NOT WIN32)
         TestInspectDOMTree.cpp
         TestLinkHoverStatus.cpp
         TestLocalFileNavigation.cpp
+        TestMCPNativeQAFixes.cpp
+        TestMCPApprovalBinding.cpp
         TestNavigationDownloads.cpp
         TestPictureInPictureUserActivation.cpp
         TestPictureInPictureWindowControls.cpp

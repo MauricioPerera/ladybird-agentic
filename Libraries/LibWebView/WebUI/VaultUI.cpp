@@ -7,12 +7,44 @@
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/Time.h>
+#include <LibURL/InternalURLs.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/Vault/VaultTypes.h>
 #include <LibWebView/ViewImplementation.h>
+#include <LibWebView/WebContentClient.h>
+#include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebUI/VaultUI.h>
 
 namespace WebView {
+
+bool VaultUI::requires_human_scope() const
+{
+    auto* page = has_client() ? client().page(page_id()) : nullptr;
+    return !page || page->view().owner_view_id().has_value();
+}
+
+Optional<JsonObject> VaultUI::human_scope() const
+{
+    auto* page = has_client() ? client().page(page_id()) : nullptr;
+    if (!page)
+        return {};
+    auto const& binding = page->view().human_vault_binding();
+    if (!binding.has_value() || !Application::the().human_vault_view_current(*binding, page->view().view_id())
+        || page->view().url() != URL::about_vault())
+        return {};
+    return binding;
+}
+
+bool VaultUI::may_edit_credential(StringView id) const
+{
+    if (!requires_human_scope())
+        return true;
+    auto scope = human_scope();
+    if (!scope.has_value())
+        return false;
+    auto credential = Application::the().vault_store().get_credential(id, true);
+    return credential.has_value() && vault_credential_matches_human_scope(*credential, scope->get_string("container_id"sv).value_or(String {}), scope->get_string("origin"sv).value_or(String {}));
+}
 
 VaultUI::~VaultUI()
 {
@@ -67,12 +99,30 @@ void VaultUI::send_state()
     auto& app = Application::the();
     auto& store = app.vault_store();
 
+    auto remote = requires_human_scope();
+    auto scope = human_scope();
+    if (remote && !scope.has_value()) {
+        JsonObject state;
+        state.set("unlocked"sv, false);
+        state.set("lastError"sv, "This native human Vault scope is no longer available."sv);
+        for (auto key : { "credentials"sv, "containers"sv, "tabs"sv, "audit"sv })
+            state.set(key, JsonArray {});
+        state.set("policy"sv, JsonObject {});
+        JsonObject closed_scope;
+        closed_scope.set("closed"sv, true);
+        state.set("humanScope"sv, move(closed_scope));
+        async_send_message("stateUpdated"sv, move(state));
+        return;
+    }
     JsonArray creds_json;
     for (auto const& cred : store.list_credentials(true))
-        creds_json.must_append(serialize_vault_credential_for_ui(cred));
+        if (!remote || may_edit_credential(cred.id))
+            creds_json.must_append(serialize_vault_credential_for_ui(cred));
 
     JsonArray containers_json;
     for (auto const& c : app.container_store().list_containers()) {
+        if (remote && c.id != scope->get_string("container_id"sv))
+            continue;
         JsonObject obj;
         obj.set("id"sv, c.id);
         obj.set("name"sv, c.name);
@@ -82,6 +132,8 @@ void VaultUI::send_state()
 
     JsonArray tabs_json;
     ViewImplementation::for_each_view([&](ViewImplementation& view) {
+        if (remote && view.view_id() != scope->get_u64("tab_id"sv))
+            return IterationDecision::Continue;
         if (view.owner_view_id().has_value() || view.is_private() == IsPrivate::Yes)
             return IterationDecision::Continue;
         if (!view.url().scheme().is_one_of("http"sv, "https"sv))
@@ -100,7 +152,8 @@ void VaultUI::send_state()
 
     JsonArray audit_json;
     for (auto const& entry : store.recent_audit(50))
-        audit_json.must_append(serialize_vault_audit_entry(entry));
+        if (!remote || (entry.origin == scope->get_string("origin"sv) && may_edit_credential(entry.credential_id)))
+            audit_json.must_append(serialize_vault_audit_entry(entry));
 
     auto policy = app.mcp_security_policy();
     JsonObject policy_json;
@@ -128,9 +181,15 @@ void VaultUI::send_state()
     state.set("containers"sv, move(containers_json));
     state.set("tabs"sv, move(tabs_json));
     state.set("audit"sv, move(audit_json));
-    state.set("policy"sv, move(policy_json));
+    state.set("policy"sv, remote ? JsonObject {} : move(policy_json));
     state.set("mcpEnabled"sv, app.mcp_enabled());
-    state.set("storageDirectory"sv, String::from_utf8_without_validation(store.storage_directory().bytes()));
+    state.set("storageDirectory"sv, remote ? String {} : String::from_utf8_without_validation(store.storage_directory().bytes()));
+    if (remote) {
+        JsonObject human_scope;
+        human_scope.set("containerId"sv, *scope->get_string("container_id"sv));
+        human_scope.set("origin"sv, *scope->get_string("origin"sv));
+        state.set("humanScope"sv, move(human_scope));
+    }
 
     async_send_message("stateUpdated"sv, move(state));
 }
@@ -152,6 +211,17 @@ void VaultUI::save_credential(JsonValue const& data)
     if (parsed.is_error()) {
         send_action_result(false, MUST(String::formatted("Invalid credential: {}", parsed.error())));
         return;
+    }
+    if (requires_human_scope()) {
+        auto scope = human_scope();
+        // Disabled records still own their IDs. Never mistake one outside the
+        // human scope for an absent record and overwrite it during a save.
+        auto existing = Application::the().vault_store().get_credential(parsed.value().id, true);
+        if (!scope.has_value() || !vault_credential_matches_human_scope(parsed.value(), scope->get_string("container_id"sv).value_or(String {}), scope->get_string("origin"sv).value_or(String {}))
+            || (existing.has_value() && !may_edit_credential(existing->id))) {
+            send_action_result(false, "Credential is outside this native human scope."_string);
+            return;
+        }
     }
 
     auto const& obj = data.as_object();
@@ -180,6 +250,10 @@ void VaultUI::set_credential_enabled(JsonValue const& data)
         send_action_result(false, "Missing 'id' or 'enabled' field"_string);
         return;
     }
+    if (!may_edit_credential(*id)) {
+        send_action_result(false, "Credential is outside this native human scope."_string);
+        return;
+    }
 
     auto updated = Application::the().vault_store().set_credential_enabled(*id, *enabled);
     if (updated.is_error()) {
@@ -196,6 +270,10 @@ void VaultUI::delete_credential(JsonValue const& data)
         send_action_result(false, "Expected credential id string"_string);
         return;
     }
+    if (!may_edit_credential(data.as_string())) {
+        send_action_result(false, "Credential is outside this native human scope."_string);
+        return;
+    }
     if (auto res = Application::the().vault_store().delete_credential(data.as_string()); res.is_error()) {
         send_action_result(false, MUST(String::formatted("Failed deleting credential: {}", res.error())));
         return;
@@ -205,6 +283,11 @@ void VaultUI::delete_credential(JsonValue const& data)
 
 void VaultUI::test_totp(JsonValue const& data)
 {
+    auto id = data.is_object() ? data.as_object().get_string("id"sv) : Optional<String const&> {};
+    if (requires_human_scope() && (!human_scope().has_value() || (id.has_value() && !id->is_empty() && !may_edit_credential(*id)))) {
+        send_action_result(false, "Credential is outside this native human scope."_string);
+        return;
+    }
     String secret;
     if (data.is_object()) {
         auto const& obj = data.as_object();

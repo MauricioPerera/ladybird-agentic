@@ -21,7 +21,6 @@ unsafe extern "C" {
 }
 
 #[derive(Trace)]
-
 #[gc(crate = libjs_rust)]
 pub(crate) struct Storage {
     remote: Remote,

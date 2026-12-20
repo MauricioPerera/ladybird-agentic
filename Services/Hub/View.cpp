@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Random.h>
 #include <Hub/Application.h>
 #include <Hub/ConnectionFromUI.h>
 #include <Hub/View.h>
+#include <LibCore/Timer.h>
 #include <LibWebView/PageTranslation.h>
 
 namespace Hub {
@@ -118,6 +120,13 @@ View::View(InitialState initial_state)
 
 View::~View()
 {
+    m_human_ui_tearing_down = true;
+    auto commands = move(m_pending_human_commands);
+    for (auto& [_, pending] : commands) {
+        if (pending.timer)
+            pending.timer->stop();
+        pending.callback({});
+    }
     for (auto& [_, on_answer] : m_pending_answers)
         on_answer(false);
     m_pending_answers.clear();
@@ -176,8 +185,53 @@ void View::set_screen_rects(ScreenRects screen_rects)
 
 void View::did_get_answer(u64 answer_id, bool answer)
 {
+    // MCP approvals are bound to their native nonce and browser generation.
+    // A generic/late view_answer cannot consume one after a reconnect.
+    if (m_pending_mcp_approval_bindings.contains(answer_id))
+        return;
     if (auto on_answer = m_pending_answers.take(answer_id); on_answer.has_value())
         (*on_answer)(answer);
+}
+
+void View::did_get_human_approval_result(u64 id, StringView nonce, JsonObject result)
+{
+    auto found = m_pending_human_commands.get(id);
+    if (!found.has_value() || found->nonce != nonce)
+        return;
+    auto pending = m_pending_human_commands.take(id);
+    if (pending->timer)
+        pending->timer->stop();
+    pending->callback(move(result));
+}
+
+void View::did_get_human_approval_frame(StringView lease, JsonObject binding, JsonObject metadata, ByteBuffer png)
+{
+    auto kind = binding.get_string("kind"sv);
+    if ((kind == "vault_entry"sv || kind == "site_permission_notifications"sv) && binding.get_u64("tab_id"sv) == view_id()) {
+        // These original native widgets have no PendingMCPApproval answer in
+        // this map. The human broker validates their exact live lease, source
+        // document, binding, expiry and frame serial before publishing pixels.
+        Application::the().human_approval_ui_frame(lease, binding, move(metadata), move(png));
+        return;
+    }
+    auto answer = binding.get_u64("answer_id"sv);
+    if (!answer.has_value())
+        return;
+    auto native = m_pending_mcp_approval_bindings.get(*answer);
+    if (!native.has_value() || !JsonValue { *native }.equals(JsonValue { binding }))
+        return;
+    Application::the().human_approval_ui_frame(lease, binding, move(metadata), move(png));
+}
+
+void View::did_get_mcp_approval_answer(u64 answer_id, StringView request_id, StringView browser_generation, bool answer)
+{
+    auto binding = m_pending_mcp_approval_bindings.get(answer_id);
+    if (!binding.has_value() || binding->get_string("request_id"sv) != request_id
+        || binding->get_string("browser_generation"sv) != browser_generation)
+        return;
+    m_pending_mcp_approval_bindings.remove(answer_id);
+    if (auto on_answer = m_pending_answers.take(answer_id); on_answer.has_value())
+        (*on_answer)(answer); // PendingMCPApproval performs the final scope/policy check.
 }
 
 void View::did_get_permission_answer(u64 answer_id, Web::Permissions::PromptOutcome outcome)
@@ -248,7 +302,30 @@ void View::forward_callbacks_to_ui(bool is_tab)
             ui->async_view_request_external_url_confirmation(view_id(), answer_id, url, initiator_origin, handler.application_name());
         };
 
-        on_request_mcp_action_approval = [this](String const& action_kind, String const& summary, String const& details, Function<void(bool)> on_complete) -> Function<void()> {
+        on_human_mcp_approval_command = [this](JsonObject command, Function<void(JsonObject)> callback) {
+            auto* ui = ConnectionFromUI::the();
+            if (!ui || m_human_ui_tearing_down) {
+                callback({});
+                return;
+            }
+            auto id = m_next_human_command_id++;
+            auto nonce = generate_random_uuid();
+            auto timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(5), [weak = make_weak_ptr(), id, nonce] {
+                if (!weak)
+                    return;
+                auto& view = static_cast<View&>(*weak);
+                auto found = view.m_pending_human_commands.get(id);
+                if (!found.has_value() || found->nonce != nonce)
+                    return;
+                auto expired = view.m_pending_human_commands.take(id);
+                expired->callback({});
+            });
+            m_pending_human_commands.set(id, { nonce, move(callback), timer });
+            timer->start();
+            ui->async_view_human_approval_command(view_id(), id, nonce, move(command));
+        };
+
+        on_request_mcp_action_approval = [this](JsonObject const& native_binding, String const& action_kind, String const& summary, String const& details, Function<void(bool)> on_complete) -> Function<void()> {
             auto* ui = ConnectionFromUI::the();
             if (!ui) {
                 on_complete(false);
@@ -257,15 +334,21 @@ void View::forward_callbacks_to_ui(bool is_tab)
             auto answer_id = m_next_answer_id++;
             m_pending_answers.set(answer_id, move(on_complete));
             push_state_to_ui();
-            ui->async_view_request_mcp_action_approval(view_id(), answer_id, action_kind, summary, details);
-            return [weak_this = make_weak_ptr(), answer_id] {
+            auto binding = native_binding;
+            binding.set("answer_id"sv, answer_id);
+            if (binding.get_string("request_id"sv).has_value() && binding.get_string("browser_generation"sv).has_value())
+                m_pending_mcp_approval_bindings.set(answer_id, binding);
+            ui->async_view_request_mcp_action_approval(view_id(), answer_id, binding, action_kind, summary, details);
+            Application::the().human_approval_ui_bound(binding);
+            return [weak_this = make_weak_ptr(), answer_id, binding = move(binding)] {
                 if (!weak_this)
                     return;
                 auto& view = static_cast<View&>(*weak_this);
+                view.m_pending_mcp_approval_bindings.remove(answer_id);
                 if (!view.m_pending_answers.remove(answer_id))
                     return;
                 if (auto* ui = ConnectionFromUI::the())
-                    ui->async_view_cancel_mcp_action_approval(view.view_id(), answer_id);
+                    ui->async_view_cancel_mcp_action_approval(view.view_id(), answer_id, binding);
             };
         };
 
@@ -289,7 +372,8 @@ void View::forward_callbacks_to_ui(bool is_tab)
         };
 
         on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints, WebView::CanonicalTraversable& traversable) {
-            auto& view = Application::the().create_view(initial_state_for_related_view(), traversable);
+            auto popup_access = mcp_popup_access_state();
+            auto& view = Application::the().create_view(initial_state_for_related_view(), traversable, move(popup_access));
             if (auto* ui = ConnectionFromUI::the()) {
                 push_state_to_ui();
                 ui->async_view_open_new_view(view_id(), view.view_id(), view.current_state(), activate_tab, hints);
