@@ -98,6 +98,7 @@ REQUIRED_CASES = {
         "Operations.test_tab_capacity_and_buffer_scope",
         "Operations.test_object_input_compatibility_and_flow_selection",
         "Operations.test_secret_mark_precedes_field_or_form_error",
+        "Operations.test_last_snapshot_is_per_tab_not_per_selector",
     ],
     "transfers": [
         "Transfers.test_schema_migrations_reopen_and_delete",
@@ -133,6 +134,7 @@ REQUIRED_CASES = {
         "Inventory.test_contracts_and_nodes",
         "Inventory.test_approved_scope_and_oracles",
         "Inventory.test_verification_path",
+        "Inventory.test_project_revisions",
         "Inventory.test_reviewed_invariants",
     ],
     "native": [
@@ -216,6 +218,23 @@ def inspect_receipt(path):
         print(f"{name}: {len(expected)} verified cases")
 
 
+def check_revisions(mode):
+    """Check project commits before discovery. The composite action fetches and verifies its KDD checkout."""
+    from knowledge.checks.test_sources import REPOS, batch
+
+    checked = set()
+    for name, (directory, pins) in REPOS.items():
+        if mode == "projects" and name == "KDD":
+            continue
+        if not directory.is_dir():
+            raise ValueError(f"Missing Git directory for {name}. Expected {', '.join(sorted(pins))}")
+        for spec, kind, _ in batch(name, sorted(pins)):
+            if kind != "commit":
+                raise ValueError(f"{name} expected commit {spec}, got {kind}")
+            checked.add((name, spec))
+    return checked
+
+
 class Inventory(unittest.TestCase):
     def test_contracts_and_nodes(self):
         contracts = {f"contracts/{key}.md" for key in OBLIGATIONS}
@@ -265,6 +284,22 @@ class Inventory(unittest.TestCase):
                 digest = hashlib.sha256(sections[0].strip().encode("utf8")).hexdigest()
                 self.assertEqual(digest, expected, f"Review normative changes to {name} against its source")
 
+    def test_project_revisions(self):
+        from knowledge.checks.test_sources import NATIVE, PRIVATE, VARIANTS, SERVICES, COMPOSE, PIONEROS, KDD
+
+        projects = check_revisions("projects")
+        expected = {("ladybird-agentic", ref) for ref in (NATIVE, PRIVATE, VARIANTS, SERVICES, COMPOSE)}
+        self.assertEqual(projects, expected | {("pioneros-ia", PIONEROS)})
+        workflow = (ROOT / ".github/workflows/kdd-knowledge.yml").read_text(encoding="utf8")
+        commands = (KNOWLEDGE / "validacion.md").read_text(encoding="utf8")
+        setup = workflow.split("Check obligations before discovering contracts", 1)[0]
+        for _, pin in projects:
+            self.assertIn(pin, setup)
+            self.assertIn(pin, commands)
+        self.assertIn("uses: MauricioPerera/KDD/.github/actions/validate-contracts@" + KDD, workflow)
+        self.assertIn("kdd-ref: " + KDD, workflow)
+        self.assertIn("git -C ../KDD-validator checkout --detach " + KDD, commands)
+
     def test_verification_path(self):
         procedure = (KNOWLEDGE / "validacion.md").read_text(encoding="utf8")
         command = "python -B -m unittest knowledge/checks/test_inventory.py"
@@ -276,6 +311,8 @@ class Inventory(unittest.TestCase):
         self.assertEqual(workflow.count(setup), 1)
         inventory = workflow.index(command.replace("python ", "python3 "))
         previous = workflow[workflow.index(setup):inventory]
+        self.assertIn("python3 -B -m knowledge.checks.test_inventory --preflight projects", previous)
+        self.assertLess(procedure.index("python -B -m knowledge.checks.test_inventory --preflight all"), procedure.index(command))
         self.assertRegex(previous, r"(?m)^          python-version: '3\.11'$")
         self.assertIn("assert sys.version_info[:2] == (3, 11)", previous)
         self.assertLess(workflow.index(command.replace("python ", "python3 ")),
@@ -284,6 +321,13 @@ class Inventory(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Verify the effective KDD case IDs.")
-    parser.add_argument("--receipt", required=True, type=Path)
-    inspect_receipt(parser.parse_args().receipt)
+    parser = argparse.ArgumentParser(description="Verify pinned commits or effective KDD case IDs.")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--receipt", type=Path)
+    action.add_argument("--preflight", choices=("projects", "all"))
+    args = parser.parse_args()
+    if args.preflight:
+        for name, ref in sorted(check_revisions(args.preflight)):
+            print(name, ref)
+    else:
+        inspect_receipt(args.receipt)

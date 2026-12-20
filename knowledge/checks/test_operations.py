@@ -73,7 +73,7 @@ EXPECTED = {
         "2bbe51c9aed71ef3813f33c7e34bd0ff6bce14e9356bdff5bcd9d135a9dbe9e5"),
     "get_page_snapshot": (2460, 2470, 10547, 10909, "get_page_snapshot",
         ('check_mcp_read_allowed', 'diff_baseline_reset', 'mcp_vault_quarantine_message'),
-        "9e52624e3a0a0c41cc28459b957ea39d081e77620387c08f8e5457c511dbdf5c"),
+        "11f00dd0e61d97c087060c94fbe13c0ad8756c99ed551a0d963f33c879297134"),
     "get_page_markdown": (2472, 2483, 11137, 11180, "get_page_markdown",
         ('check_mcp_read_allowed', 'mcp_page_markdown_js', 'mcp_vault_quarantine_message'),
         "413d755a58a7a31c0b938a7048fc2b87d7d2dd64dc57a33b227e178667dd047b"),
@@ -616,6 +616,28 @@ class Operations(unittest.TestCase):
                        "entry.response_body.clear()", "art.tainted = true", "art.granted_to_app_mode = false",
                        "m_mcp_notifications.remove_all_matching"):
             self.assertIn(effect, taint)
+
+    def test_last_snapshot_is_per_tab_not_per_selector(self):
+        name = "get_page_snapshot"
+        _, _, first, last, *_ = EXPECTED[name]
+        impl = "\n".join(self.app.splitlines()[first - 1:last])
+        header = read_git(ROOT, "show", NATIVE + ":Libraries/LibWebView/Application.h").decode()
+        self.assertIn("HashMap<u64, MCPSnapshotBaseline> m_mcp_snapshot_baselines;", header)
+        self.assertIn("m_mcp_snapshot_baselines.get(tab_id)", impl)
+        self.assertIn("if (diff && prev.has_value() && prev->url == cur_url && prev->root_selector == root_key)", impl)
+        self.assertRegex(impl, r'} else if \(diff\) \{\s*obj.set\("diff_mode"sv, false\);\s*'
+                               r'obj.set\("diff_baseline_reset"sv, true\);\s*}\s*'
+                               r'm_mcp_snapshot_baselines.set\(tab_id, MCPSnapshotBaseline \{')
+        self.assertIn(".root_selector = move(root_key)", impl)
+        self.assertIn(".url = move(cur_url)", impl)
+        self.assertLess(impl.index("++removed_count;"), impl.index("if (removed.size() < 50)"))
+        self.assertIn("document.createTreeWalker(document.body", impl)
+        self.assertIn("slice(0, 2000)", impl)
+        self.assertIn("AK::abs(cv - pv) > 4", self.app)
+        for claim in ("una sola base por pestaña", "incluso con `diff=false`", "URL y `root_selector`",
+                      "`diff_baseline_reset=true`", "A → B → A reinicia dos veces"):
+            self.assertIn(claim, self.parts[name])
+        self.assertIn("`removed_elements` describe hasta 50", self.doc)
 
 
 if __name__ == "__main__":

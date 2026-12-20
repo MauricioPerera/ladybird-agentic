@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_operations.py
-tests_sha256: '119a94528c17b1f52c7dd77875eabd2b34f3fb02915ce363890f98332f5aaee3'
+tests_sha256: '92758b63eef4bbf84d8e3dea46c54cf358265dc47b0fe2089add748d078805ac'
 touch_only: ['knowledge/architecture/operaciones.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']
