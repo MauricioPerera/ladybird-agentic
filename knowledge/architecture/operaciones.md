@@ -11,8 +11,8 @@ Elegí la operación por nombre. Cada ficha lleva al bloque que procesa sus argu
 
 ## Lectura de las fichas
 
-- `?` identifica un parámetro opcional de primer nivel en el esquema. Sin ese signo el esquema lo exige. Una combinación de opcionales puede ser obligatoria para ejecutar la acción, por ejemplo un objetivo de clic. `bool` representa un booleano, `lista(T)` los elementos de la lista, `{…}` los valores admitidos, `(mínimo..máximo)` los límites y `=` un valor predeterminado declarado en el esquema. El [constructor de esquemas](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L233-L271) declara `additionalProperties` falso en la raíz.
-- Las firmas proceden de la salida de `build_tool_definitions`. La validación en ejecución es específica de cada rama. Hay valores por omisión que solo están en el despacho o en la descripción. La herramienta puede aplicar condiciones adicionales. Los enlaces permiten comprobarlas.
+- `?` identifica un parámetro opcional en el nivel descrito del esquema. Sin ese signo el esquema lo exige. Una combinación de opcionales puede ser obligatoria para ejecutar la acción, por ejemplo un objetivo de clic. `bool` representa un booleano, `lista(T)` los elementos de la lista, `{…}` los valores admitidos, `(mínimo..máximo)` los límites y `=` un valor predeterminado declarado en el esquema. El [constructor de esquemas](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L233-L271) declara `additionalProperties` falso en la raíz.
+- Las firmas proceden de la salida de `build_tool_definitions`. La validación en ejecución es específica de cada rama. El renglón **Al omitir argumentos** recoge los valores escalares que el despacho inicializa al faltar una entrada. Un campo opcional sin valor predeterminado puede dejar la decisión a la aplicación. La herramienta puede aplicar condiciones adicionales. Los enlaces permiten comprobarlas.
 - Una entrada MCP sin nombre válido falla antes del despacho. Dentro del despacho, el rechazo de parámetros y la denegación por modo WebMCP usan `isError` en el resultado de herramienta. Una llamada exitosa puede devolver una colección vacía. Véase la [construcción de la respuesta](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2146-L2221).
 - El acceso de cada ficha se suma a la sesión, el modo y los [permisos del navegador](./navegador.md). La política del [conector](./dot.md) puede restringir aún más la superficie. La condición marcada como límite es un caso concreto. Los ensayos locales del servidor usan el delegado de pruebas del proyecto. Los efectos en una pestaña real requieren comprobar también la aplicación.
 
@@ -20,11 +20,13 @@ Elegí la operación por nombre. Cada ficha lleva al bloque que procesa sus argu
 
 `save_flow` y `run_flow` comparten la [estructura del flujo](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L272-L421). La descripción del segundo contempla una ejecución en línea. `save_skill` publica la [estructura de una habilidad](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L1298-L1333). En los campos que siguen, `?` tiene el mismo significado en cada nivel.
 
-- `flow` admite `schema_version? entero(1..1)=1`, `id texto`, `name texto`, `description? texto`, `default_timeout_ms? entero(100..120000)=10000`, `variables? objeto`, `steps lista(objeto)`.
+- `flow` admite `schema_version? entero(1..1)=1`, `id texto`, `name texto`, `description? texto`, `default_timeout_ms? entero(100..120000)=10000`, `variables? objeto con valores de tipo texto`, `steps lista(objeto) con al menos 1 elemento`.
 - `flow.steps[]` admite `action texto{open, reload, back, forward, click, fill, press, wait_for, assert_text, assert_visible, assert_url, extract, eval, sleep, screenshot, upload_file, wait_for_download, capture_download_artifact, call_page_tool, capture_tab_artifact, open_artifact_preview, login_with_credential}="click"`, `label? texto`, `url? texto`, `locator? objeto`, `text? texto`, `path? texto`, `paths? lista(texto)`, `key? texto`, `clear? bool`, `contains? texto`, `equals? texto`, `wait_for_load? bool`, `script? texto`, `save_as? texto`, `filename_contains? texto`, `download_id? entero o texto`, `container_id? texto`, `tool_name? texto`, `arguments? objeto`, `confirm_consequential? bool`, `kind? texto`, `root_selector? texto`, `main_content_only? bool`, `include_links? bool`, `max_chars? entero(500..2000000)`, `redact_media? bool`, `artifact_id? texto`, `activate? bool`, `credential_id? texto`, `username_selector? texto`, `password_selector? texto`, `totp_selector? texto`, `submit_selector? texto`, `timeout_ms? entero(100..120000)`, `ms? entero(0..60000)`.
 - `flow.steps[].locator` admite `kind? texto{css, xpath, role, label, placeholder, text, test_id}="css"`, `value? texto`, `role? texto`, `name? texto`, `exact? bool`, `nth? entero(0..1000)`.
 - `skill` admite `name texto`, `description texto`, `matches? lista(texto)`, `enabled? bool`, `body? texto`, `supporting_files? lista(objeto)`.
 - `skill.supporting_files[]` admite `path? texto`, `content? texto`.
+
+En `flow.variables` los valores predeterminados de la definición son texto y `flow.steps` exige al menos un paso. El parámetro `variables` de una llamada `run_flow` es independiente. La aplicación también convierte en texto los números y booleanos de ese parámetro. [Construcción de la solicitud](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L13454-L13479).
 
 El recorrido del historial compara otra vez el destino antes de solicitar el desplazamiento. Véase [traverse_mcp_history](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L6724-L6769). Para investigar una acción que afecta a otros lectores, consultá [flujos y extensiones](./automatizacion.md), [artefactos](./artefactos.md), [transferencias](./transferencias.md) y [persistencia](./persistencia.md).
 
@@ -65,6 +67,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `open_tab`
 
 - **Entradas** `url? texto`, `activate? bool`, `wait_for_load? bool`, `container_id? texto`
+- **Al omitir argumentos** `activate=true`, `wait_for_load=true`.
 - **Acceso** Valida URL, cupo, contenedor y aprobación cuando corresponde.
 - **Efecto** Abre una pestaña con el acceso efectivo y puede esperar la carga.
 - **Límite** Rechaza un prefijo efímero reservado o el límite de pestañas.
@@ -73,6 +76,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `migrate_tab_container`
 
 - **Entradas** `tab_id entero`, `target_container_id texto`, `activate? bool`, `wait_for_load? bool`, `close_source_tab? bool`, `create_if_missing? bool`, `target_name? texto`, `target_color? texto`
+- **Al omitir argumentos** `activate=true`, `wait_for_load=true`, `close_source_tab=true`, `create_if_missing=false`.
 - **Acceso** Exige mutación, URL elegible, cupo y destino autorizado.
 - **Efecto** Reabre la URL en otra pestaña y por defecto cierra la original. Informa ambos ID.
 - **Límite** Rechaza un origen no migrable. No traslada las cookies del origen.
@@ -97,6 +101,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `navigate`
 
 - **Entradas** `tab_id entero`, `url texto`, `wait_for_load? bool`
+- **Al omitir argumentos** `wait_for_load=true`.
 - **Acceso** Autoriza la navegación y vuelve a validar la mutación.
 - **Efecto** Carga la URL. Un cambio de fragmento del mismo documento puede responder sin espera.
 - **Límite** Una URL inválida o una autorización denegada impiden la carga.
@@ -105,6 +110,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `reload`
 
 - **Entradas** `tab_id entero`, `wait_for_load? bool`
+- **Al omitir argumentos** `wait_for_load=true`.
 - **Acceso** Exige mutación y vista permitida.
 - **Efecto** Recarga y espera si se pidió. En la respuesta inmediata indica reloading.
 - **Límite** Rechaza la vista inaccesible.
@@ -155,6 +161,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `find_elements`
 
 - **Entradas** `tab_id entero`, `selector texto`, `strategy? texto{css selector, xpath, link text, partial link text, tag name}="css selector"`
+- **Al omitir argumentos** `strategy="css selector"`.
 - **Acceso** Lectura sin cuarentena de secretos.
 - **Efecto** Busca con la estrategia solicitada. Informa los elementos y sus identificadores disponibles.
 - **Límite** Falla sin pestaña o selector. Una lista vacía no es un fallo de acceso.
@@ -163,6 +170,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `click`
 
 - **Entradas** `tab_id entero`, `ref? texto`, `selector? texto`, `element_id? texto`, `strategy? texto{css selector, xpath, link text, partial link text, tag name}="css selector"`, `x? entero`, `y? entero`, `button? texto{left, middle, right}="left"`, `click_count? entero(1..3)=1`, `modifiers? lista(texto)`
+- **Al omitir argumentos** `strategy="css selector"`, `button="left"`, `click_count=1`.
 - **Acceso** Mutación y vista disponible. Valida el objetivo según la ruta.
 - **Efecto** Envía el clic y devuelve clicked junto al destino resuelto.
 - **Límite** Falta un destino válido o el botón está fuera del conjunto admitido.
@@ -171,6 +179,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `type_text`
 
 - **Entradas** `tab_id entero`, `text texto`, `ref? texto`, `selector? texto`, `element_id? texto`, `clear? bool`, `strategy? texto{css selector, xpath, link text, partial link text, tag name}="css selector"`, `use_keyboard? bool`
+- **Al omitir argumentos** `clear=false`, `strategy="css selector"`, `use_keyboard=false`.
 - **Acceso** Mutación y vista permitida.
 - **Efecto** Escribe con teclado en el foco si falta destino. Con destino usa la ruta de teclado, referencia o elemento.
 - **Límite** Falla sin texto o si el elemento resuelto carece de identificador.
@@ -179,6 +188,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `get_page_snapshot`
 
 - **Entradas** `tab_id entero`, `max_elements? entero(1..500)=150`, `include_text? bool`, `root_selector? texto`, `diff? bool`
+- **Al omitir argumentos** `max_elements=150`, `include_text=true`, `diff=false`.
 - **Acceso** Lectura sin cuarentena de secretos.
 - **Efecto** Guarda una base por vista y raíz para las diferencias. Puede indicar diff_baseline_reset.
 - **Límite** La cuarentena bloquea la lectura. Una base incompatible obliga a empezar de nuevo.
@@ -187,6 +197,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `get_page_markdown`
 
 - **Entradas** `tab_id entero`, `root_selector? texto`, `main_content_only? bool`, `include_links? bool`, `include_images? bool`, `max_chars? entero(500..200000)=40000`
+- **Al omitir argumentos** `main_content_only=true`, `include_links=true`, `include_images=false`, `max_chars=40000`.
 - **Acceso** Lectura sin cuarentena de secretos.
 - **Efecto** Convierte el contenido seleccionado a Markdown con las opciones de enlaces, imágenes y tamaño.
 - **Límite** La vista inaccesible o en cuarentena impide la extracción.
@@ -203,6 +214,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `scroll`
 
 - **Entradas** `tab_id entero`, `direction? texto{down, up, top, bottom}="down"`, `amount? entero(0..10000)=600`, `ref? texto`, `selector? texto`
+- **Al omitir argumentos** `direction="down"`, `amount=600`.
 - **Acceso** Mutación permitida.
 - **Efecto** Desplaza la ventana o el objetivo e informa la posición.
 - **Límite** Un error de resolución del objetivo interrumpe la operación.
@@ -211,6 +223,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `wheel`
 
 - **Entradas** `tab_id entero`, `x? entero`, `y? entero`, `ref? texto`, `selector? texto`, `delta_x? entero(-10000..10000)=0`, `delta_y? entero(-10000..10000)=0`, `modifiers? lista(texto)`, `duration_ms? entero(0..2000)=0`
+- **Al omitir argumentos** `delta_x=0`, `delta_y=0`, `duration_ms=0`.
 - **Acceso** Mutación en una vista visible.
 - **Efecto** Envía una acción de rueda e informa sus desplazamientos.
 - **Límite** Rechaza ambos deltas en cero.
@@ -227,6 +240,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `drag`
 
 - **Entradas** `tab_id entero`, `from_ref? texto`, `from_selector? texto`, `from_x? entero`, `from_y? entero`, `to_ref? texto`, `to_selector? texto`, `to_x? entero`, `to_y? entero`, `delta_x? entero`, `delta_y? entero`, `steps? entero(1..60)=10`, `duration_ms? entero(0..5000)=250`, `modifiers? lista(texto)`
+- **Al omitir argumentos** `steps=10`, `duration_ms=250`.
 - **Acceso** Mutación y vista visible.
 - **Efecto** Resuelve extremos y arrastra el puntero. Devuelve dragged y la trayectoria solicitada.
 - **Límite** Falla si faltan el origen o un destino expresable como objetivo o desplazamiento.
@@ -259,6 +273,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `wait_for`
 
 - **Entradas** `tab_id entero`, `ref? texto`, `selector? texto`, `text? texto`, `timeout_ms? entero(100..60000)=10000`
+- **Al omitir argumentos** `timeout_ms=10000`.
 - **Acceso** Lectura sin cuarentena de secretos.
 - **Efecto** Registra la espera de una condición y comienza a comprobarla.
 - **Límite** Rechaza una solicitud sin referencia, selector ni texto.
@@ -269,6 +284,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `list_notifications`
 
 - **Entradas** `tab_id? entero`, `origin? texto`, `limit? entero(1..200)=50`, `clear? bool`
+- **Al omitir argumentos** `limit=50`, `clear=false`.
 - **Acceso** Comprueba pausa, origen y lectura si se indica la pestaña.
 - **Efecto** Devuelve las notificaciones filtradas. Con clear elimina todas las coincidencias aunque se limite la respuesta.
 - **Límite** Un origen inválido o una pestaña en cuarentena impiden la consulta.
@@ -277,6 +293,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `wait_for_notification`
 
 - **Entradas** `tab_id? entero`, `origin? texto`, `title_contains? texto`, `body_contains? texto`, `event_type? texto{shown, clicked, closed}`, `timeout_ms? entero(100..60000)=10000`
+- **Al omitir argumentos** `timeout_ms=10000`.
 - **Acceso** Comprueba pausa y, si hay pestaña, acceso de lectura y cuarentena.
 - **Efecto** Espera una notificación con los filtros solicitados.
 - **Límite** Rechaza un origen inválido o termina por tiempo agotado.
@@ -285,6 +302,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `get_console_logs`
 
 - **Entradas** `tab_id entero`, `limit? entero(1..200)=100`, `clear? bool`
+- **Al omitir argumentos** `limit=100`, `clear=false`.
 - **Acceso** Lectura sin cuarentena de secretos.
 - **Efecto** Devuelve las entradas de consola y su cantidad. Admite el vaciado solicitado.
 - **Límite** Deniega el acceso a la consola de una vista en cuarentena.
@@ -293,6 +311,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `get_network_requests`
 
 - **Entradas** `tab_id entero`, `limit? entero(1..200)=100`, `clear? bool`, `only_errors? bool`
+- **Al omitir argumentos** `limit=100`, `clear=false`, `only_errors=false`.
 - **Acceso** Lectura sin cuarentena de secretos.
 - **Efecto** Devuelve metadatos de red. Con clear vacía el registro de la pestaña incluso si se filtró por errores.
 - **Límite** Rechaza una vista en cuarentena.
@@ -301,6 +320,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `capture_network_response`
 
 - **Entradas** `tab_id entero`, `request_id? entero`, `url_contains? texto`, `method? texto`, `label? texto`, `only_2xx? bool`
+- **Al omitir argumentos** `only_2xx=true`.
 - **Acceso** Lectura sin cuarentena de secretos.
 - **Efecto** Convierte una respuesta terminada con cuerpo en memoria en un artefacto. Indica si el cuerpo estaba truncado.
 - **Límite** Falla sin respuesta compatible con los filtros.
@@ -310,7 +330,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** `tab_id entero`, `url_pattern texto`, `action texto{block, fulfill, modify_headers}="block"`, `id? texto`, `methods? lista(texto)`, `status_code? entero(100..599)=200`, `content_type? texto`, `body? texto`, `headers? objeto`
 - **Acceso** Mutación, acceso completo de pestaña y contenedor, aprobación en la vista y revalidación.
-- **Efecto** Registra la regla de interceptación para el documento e informa rule_count.
+- **Efecto** Registra la regla para el documento e informa `rule_count`. Con `fulfill` sin `status_code` usa 200. Un código aportado se limita al intervalo 100 a 599.
 - **Límite** Rechaza más de 2 MiB de cuerpo o el cambio de documento durante la aprobación.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2720-L2728) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12962-L13078)
 
@@ -341,6 +361,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `take_screenshot`
 
 - **Entradas** `tab_id entero`, `redact_media? bool`
+- **Al omitir argumentos** `redact_media=false`.
 - **Acceso** Requiere capturas habilitadas, lectura, visibilidad y ausencia de cuarentena.
 - **Efecto** Devuelve PNG en base64 y metadatos. La política puede forzar ocultar contenido multimedia.
 - **Límite** Si no puede comprobar la ocultación exigida, rechaza la captura.
@@ -383,14 +404,16 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `run_flow`
 
 - **Entradas** `flow_id? texto`, `flow? objeto`, `tab_id? entero`, `variables? objeto`, `open_new_tab? bool`, `wait? bool`, `close_tab_on_finish? bool`
+- **Al omitir argumentos** `open_new_tab=true`, `wait=true`, `close_tab_on_finish=false`.
 - **Acceso** Comprueba pausa y mutación cuando se aporta una pestaña.
-- **Efecto** Inicia una ejecución. Sin espera devuelve run_id. Con espera usa la finalización del ejecutor.
-- **Límite** Rechaza una definición en línea inválida o un inicio fallido.
+- **Efecto** Con `wait=false` responde con `started=true`, `run_id`, `status=running` y, si está disponible, `tab_id`. Con `wait=true` devuelve el registro final. Un estado diferente de `passed`, como `failed` o `cancelled`, produce `isError=true`.
+- **Límite** Un fallo al iniciar devuelve error de herramienta en las dos modalidades. El resultado `running` solo confirma el inicio.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2805-L2819) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L13442-L13523)
 
 ### `list_flow_runs`
 
 - **Entradas** `flow_id? texto`, `limit? entero`
+- **Al omitir argumentos** `limit=20`.
 - **Acceso** Comprueba pausa y filtra por lectura y cuarentena de las pestañas asociadas.
 - **Efecto** Lista las ejecuciones accesibles y depura el resultado.
 - **Límite** Una ejecución filtrada puede quedar fuera de la respuesta.
@@ -467,6 +490,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `list_page_tools`
 
 - **Entradas** `tab_id entero`, `include_declarative? bool=true`
+- **Al omitir argumentos** `include_declarative=true`.
 - **Acceso** Lectura WebMCP sin cuarentena en una vista permitida.
 - **Efecto** Inspecciona herramientas de la página. Puede incluir las declarativas.
 - **Límite** La cuarentena impide la inspección.
@@ -475,6 +499,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `call_page_tool`
 
 - **Entradas** `tab_id entero`, `name texto`, `arguments? objeto`, `confirm_consequential? bool=false`
+- **Al omitir argumentos** `confirm_consequential=false`.
 - **Acceso** Mutación WebMCP, política, integridad y documento vigente. El indicador del cliente no sustituye la autorización humana aplicable.
 - **Efecto** Inspecciona e invoca la herramienta de la página y depura el resultado.
 - **Límite** Falla si falta la herramienta o cambió el documento durante la inspección.
@@ -485,6 +510,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `capture_tab_artifact`
 
 - **Entradas** `tab_id entero`, `kind? texto{markdown, text, webmcp_tool, screenshot}`, `label? texto`, `root_selector? texto`, `main_content_only? bool=true`, `include_links? bool=true`, `max_chars? entero=200000`, `tool_name? texto`, `arguments? objeto`, `redact_media? bool=false`
+- **Al omitir argumentos** `main_content_only=true`, `include_links=true`, `redact_media=false`, `kind="markdown"`, `max_chars=200000`.
 - **Acceso** Aplica la política del tipo elegido. WebMCP y captura de pantalla usan sus rutas propias.
 - **Efecto** Conserva Markdown, texto, resultado de herramienta o PNG. Devuelve metadatos.
 - **Límite** El tipo webmcp_tool exige herramienta. Una captura puede fallar al cambiar el documento.
@@ -509,6 +535,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `open_artifact_preview`
 
 - **Entradas** `artifact_id texto`, `activate? bool`, `wait_for_load? bool`
+- **Al omitir argumentos** `activate=true`, `wait_for_load=true`.
 - **Acceso** Requiere cupo, acceso al origen, artefacto permitido y modo general.
 - **Efecto** Abre una pestaña con la vista previa local aislada y comunica la URL.
 - **Límite** Falla si falta el artefacto o no puede iniciarse el servicio local.
@@ -517,6 +544,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `list_downloads`
 
 - **Entradas** `status? texto{in_progress, paused, completed, canceled, failed}`, `container_id? texto`, `limit? entero(1..200)=50`
+- **Al omitir argumentos** `limit=50`.
 - **Acceso** Aplica la política del contenedor y de cada descarga.
 - **Efecto** Lista los registros permitidos e informa el total coincidente antes del límite.
 - **Límite** Rechaza un filtro de estado desconocido.
@@ -525,6 +553,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `wait_for_download`
 
 - **Entradas** `download_id? entero`, `filename_contains? texto`, `container_id? texto`, `since_ms? entero`, `timeout_ms? entero(100..60000)=30000`
+- **Al omitir argumentos** `timeout_ms=30000`.
 - **Acceso** Comprueba el contenedor y el acceso a la descarga.
 - **Efecto** Devuelve una coincidencia terminal o queda esperando. Un estado terminal también puede ser de fallo.
 - **Límite** Falla por tiempo agotado o por ID inaccesible.
@@ -551,6 +580,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `inspect_site_manifests`
 
 - **Entradas** `tab_id entero`, `include_content? bool=true`, `max_bytes_per_manifest? entero=16384`
+- **Al omitir argumentos** `include_content=true`, `max_bytes_per_manifest=16384`.
 - **Acceso** Lectura sin cuarentena y origen HTTP o HTTPS válido.
 - **Efecto** Sondea manifiestos e indica los límites de confianza. El contenido requiere revisión manual.
 - **Límite** Falla con un origen incompatible o respuesta inesperada.
@@ -559,6 +589,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `list_skills`
 
 - **Entradas** `tab_id? entero`, `url? texto`, `include_disabled? bool=false`
+- **Al omitir argumentos** `include_disabled=false`.
 - **Acceso** Con pestaña exige lectura y prioriza su URL. El filtro explícito acepta HTTP y HTTPS.
 - **Efecto** Lista las habilidades y sus reglas de coincidencia.
 - **Límite** Rechaza un filtro de URL inválido.
@@ -609,6 +640,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `login_with_credential`
 
 - **Entradas** `tab_id entero`, `credential_id texto`, `username_ref? texto`, `username_selector? texto`, `password_ref? texto`, `password_selector? texto`, `totp_ref? texto`, `totp_selector? texto`, `submit_ref? texto`, `submit_selector? texto`, `wait_for_navigation? bool=true`
+- **Al omitir argumentos** `wait_for_navigation=true`.
 - **Acceso** Mutación, documento, origen, contenedor y aprobación de envío.
 - **Efecto** Rellena e intenta enviar. Esperar navegación no certifica el acceso a la cuenta.
 - **Límite** Aborta ante cambios durante la aprobación. La espera puede vencer.

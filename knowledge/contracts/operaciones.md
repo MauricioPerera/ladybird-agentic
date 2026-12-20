@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_operations.py
-tests_sha256: 'f0aa4999395962b675cd7df2085b2eb08387587187d9098fb1c8ba99645da47e'
+tests_sha256: '4f7104166da47ae598a8ed1ee21dc26ec5e13a3cea0d8c1a841423b1e30c8032'
 touch_only: ['knowledge/architecture/operaciones.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']
@@ -46,7 +46,7 @@ Conservá la distinción entre declarar, autorizar y ejecutar. Al actualizar una
 
 `python -m unittest knowledge/checks/test_operations.py`
 
-Lee el C++ de origen, contrasta los nombres y los parámetros obligatorios, comprueba por operación la ruta al delegado y las condiciones de código de la ficha. Fija el texto revisado de cada ficha y las entradas anidadas. La [reproducción desde el constructor](../architecture/operaciones.md#cómo-reproducir-el-listado) compara además tipos, límites, enumeraciones y valores predeterminados declarados contra la exportación nativa. La prueba ordinaria funciona sin compilador. La interacción real requiere además las pruebas propias del componente.
+Lee el C++ de origen, contrasta los nombres y los parámetros obligatorios, comprueba la ruta al delegado y tres fragmentos seleccionados por operación. Contrasta además los valores escalares extraídos del despacho y las restricciones anidadas de los flujos. Las huellas por ficha y por bloque anidado advierten de cambios en la descripción revisada. La concordancia semántica completa requiere leer el código. La [reproducción desde el constructor](../architecture/operaciones.md#cómo-reproducir-el-listado) compara además tipos, límites, enumeraciones y valores predeterminados declarados contra la exportación nativa. El comando ordinario funciona sin compilador y no incluye esa exportación. La interacción real requiere además las pruebas propias del componente.
 
 ## Constraints
 
