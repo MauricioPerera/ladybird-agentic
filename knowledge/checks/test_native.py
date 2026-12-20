@@ -152,6 +152,14 @@ class NativeArchitecture(unittest.TestCase):
                       "remaining.size() < *content_length", "ParseError::RequestIncomplete")
         self.evidence(raw, MCP, 1544, 1553, "Core::Timer::create_single_shot(AK::Duration::from_seconds(30)",
                       "weak_self->m_request_handled", 'send_http_text_error(408, "Request Timeout"')
+        auth = self.claim(section, "El servidor exige un único `Host` (HTTP 400 si falta o se repite).")
+        self.evidence(auth, MCP, 157, 184, "host.trim_whitespace()", "*port < 1 || *port > 65535",
+                      'inner == "::1"sv', "*port < 1 || *port > 65535", 'equals_ignoring_ascii_case("localhost"sv)', '"127.0.0.1"sv')
+        self.evidence(auth, MCP, 1655, 1697, 'count_headers(request, "Host"sv) != 1', "send_http_text_error(400",
+                      "!is_allowed_host", "send_http_text_error(403", 'find_header(request, "Origin"sv)', "send_http_text_error(403",
+                      'count_headers(request, "Authorization"sv) > 1', "send_http_text_error(400", "send_http_text_error(401",
+                      "send_http_text_error(401", "send_http_text_error(404")
+        self.claim(section, 'Si el JSON no es un objeto, `jsonrpc` falta o difiere de `"2.0"`, o `method` falta o no es una cadena, devuelve HTTP 400 con `-32600`. Esta comprobación precede a la de `id`.')
         rpc = self.claim(section, "`POST /mcp` exige el tipo `application/json` y devuelve HTTP 415 para un tipo ausente o diferente.")
         self.claim(section, "Si el JSON es inválido, devuelve HTTP 400 con error JSON-RPC `-32700`.")
         self.claim(section, "Si el JSON-RPC es válido y se omite `id`, devuelve HTTP 202 sin despachar una llamada.")
@@ -160,6 +168,11 @@ class NativeArchitecture(unittest.TestCase):
                       'find_header(request, "Content-Type"sv)',
                       'trim_whitespace().equals_ignoring_ascii_case("application/json"sv)',
                       "send_http_text_error(415", 'send_json_rpc_error(JsonValue {}, -32700, "Parse error: Invalid JSON"sv, 400)',
+                      "if (!maybe_json.value().is_object())",
+                      'send_json_rpc_error(JsonValue {}, -32600, "Invalid Request: Expected JSON-RPC object"sv, 400)',
+                      'rpc.get_string("jsonrpc"sv)', 'rpc.get_string("method"sv)',
+                      '!jsonrpc.has_value() || *jsonrpc != "2.0"sv || !method.has_value()',
+                      'send_json_rpc_error(id, -32600, "Invalid Request: Expected jsonrpc', 'and method"sv, 400)',
                       'if (!rpc.has("id"sv))', "send_raw_http_response(202", "if (id.is_null())",
                       'send_json_rpc_error(id, -32600, "Invalid Request: Request id cannot be null"sv, 400)',
                       "handle_json_rpc_request")
@@ -196,6 +209,29 @@ class NativeArchitecture(unittest.TestCase):
 
     def test_artifact_http_publication_caps_body_and_lineage_independently(self):
         section = self.section("artefactos", "Recorrido de un archivo")
+        guards = self.claim(section, "`/mcp/artifacts` solo acepta POST y `/mcp/artifacts/ID` solo GET.")
+        self.claim(section, "En ambas rutas otro método produce HTTP 405. Si MCP está en pausa o en modo `webmcp-only`, el servidor devuelve HTTP 403. Después rechaza con HTTP 400 una URL con componente de consulta.")
+        self.claim(section, "En GET también rechaza con HTTP 400 un ID de formato inválido.")
+        for first, last, method in [(1697, 1713, "POST"), (1799, 1821, "GET")]:
+            tail = [] if method == "POST" else ["!is_valid_artifact_id", "send_http_text_error(400", "read_tab_artifact"]
+            self.evidence(guards, MCP, first, last, "request.method() != HTTP::HttpRequest::Method::" + method,
+                          "send_http_text_error(405", "m_server->is_paused()", "send_http_text_error(403",
+                          "m_delegate.webmcp_only_mode()", "send_http_text_error(403", "request.url().query().has_value()",
+                          "send_http_text_error(400", *tail)
+        types = self.claim(section, "Los demás tipos reciben HTTP 415.")
+        allowed = re.search(r"Admite (.+?)\. Los demás tipos", types)[1]
+        declared = re.findall(r"`([^`]+)`", allowed)
+        self.assertEqual(declared, re.findall(r'"([^"]+)"sv', "\n".join(pinned(MCP).splitlines()[1726:1737])))
+        self.evidence(types, MCP, 1724, 1773, 'value_or("application/octet-stream"sv)', 'send_http_text_error(415',
+                      'trimmed_kind != "sandbox_output"sv', 'send_http_text_error(400',
+                      'equals_ignoring_ascii_case("true"sv)', '== "1"sv', 'send_http_text_error(400')
+        statuses = self.claim(section, "La publicación guarda el binario en el contenedor `sandbox` y devuelve HTTP 201 con los metadatos y `artifact_count`.")
+        self.evidence(statuses, APP, 15821, 15889, '.source_container = "sandbox"', 'meta.set("artifact_count"sv', ".http_status = 201")
+        self.evidence(statuses, APP, 15081, 15130, "is_mcp_artifact_quarantined", ".http_status = 403",
+                      "check_mcp_artifact_source_container_allowed", ".http_status = 403", "m_mcp_egress_tainted = true",
+                      ".http_status = 500", ".http_status = 200", ".http_status = 404")
+        self.evidence(statuses, MCP, 1774, 1796, "send_http_text_error(500", "publish_tab_artifact(", "send_raw_http_response(res.http_status")
+        self.evidence(statuses, MCP, 1821, 1849, "read_tab_artifact", "send_raw_http_bytes_response(200")
         transport = self.claim(section, "`POST /mcp/artifacts` aplica al cuerpo un máximo propio de 3 MiB. Devuelve HTTP 400 si el cuerpo está vacío y HTTP 413 si supera el máximo.")
         self.claim(section, "el límite de 12 KiB se aplica al valor Base64 después de recortar espacios y antes de decodificarlo.")
         self.claim(section, "Un linaje presente vacío, excesivo o inválido, o sin un entorno de ejecución, devuelve HTTP 400.")
