@@ -5,6 +5,7 @@ No server or browser is started. A callback below is just a test double.
 """
 import ast
 import base64
+import datetime as dt
 from functools import lru_cache
 import hashlib
 import io
@@ -151,6 +152,42 @@ class Routes(unittest.TestCase):
             queueWatched(profile,at);
             assert.equal(queued.length,2);
         """)
+
+    def test_selected_filters_and_text_limits(self):
+        node(observer_fixture(), installed("whatsapp-selected-chats.js"), """
+            const inspect=(item,automatic=false)=>{
+                observeSelectedChats(Msg);
+                const obs=globalThis[Symbol.for("ladybird.whatsapp.selected-chats.observer.v3")];
+                obs.update([selected,mine],[self],automatic);
+                Msg.emit("add",item);
+                const data=obs.read();
+                obs.stop();
+                return data;
+            };
+            const m=model(other,false,1,"chat");
+            for (const type of ["gp2","protocol","revoked","notification","notification_template",
+                                "e2e_notification","call_log","ciphertext"]){
+                assert.deepEqual(inspect({...m,type}),[]);
+            }
+            for (const patch of [{body:"",caption:"ignored"},{isViewOnce:true},{isViewOnceV2:true},
+                                 {isEphemeral:true},{ephemeralDuration:1},{t:1.5},{id:{...m.id,fromMe:null}}]){
+                assert.deepEqual(inspect({...m,...patch}),[]);
+            }
+            assert.equal(inspect({...m,body:null,caption:"fallback"})[0].text,"fallback");
+            const [row]=inspect({...m,body:"a".repeat(65537),filename:"b".repeat(241),notifyName:"c".repeat(141)});
+            assert.deepEqual([row.text.length,row.truncated,row.filename.length,row.sender.length],[65536,true,240,140]);
+            assert.equal(inspect({...m,body:"x".repeat(65536)})[0].truncated,false);
+            for (const metadata of [{mimetype:"application/pdf"},{filename:"document.PdF"}]){
+                const pdf={...model(self,true,1,"document"),...metadata};
+                assert.deepEqual(inspect(pdf,true),[]);
+                assert.equal(inspect(pdf).length,1);
+                assert.equal(inspect({...pdf,id:m.id},true).length,1);
+            }
+        """)
+        self.assertIn('Boolean(selfPdfNotBefore) && !(containerId==="personal" && profiles.get(containerId)?.attachments) && documentPermission(containerId)', self.fwd)
+        for claim in ("Un `chat` sin texto se descarta.", "65 536 unidades UTF-16 de texto",
+                      "Una observación `ciphertext` queda pendiente.", "este filtro usa una bandera."):
+            self.assertIn(claim.casefold(), self.doc.casefold())
 
     def test_attachment_selection_and_ack(self):
         node(self.context, installed("whatsapp-attachment-events.js"), """
@@ -456,6 +493,50 @@ class Routes(unittest.TestCase):
         for claim in ("**300 segundos**", "**255 000 bytes UTF-8**", "al menos 1 GiB de espacio libre",
                       "Una cuenta distinta queda rechazada."):
             self.assertIn(claim, self.doc)
+
+    def test_bridge_direction_fields_and_effective_scope(self):
+        code = installed("personal.py", "ladybird-folio-bridge")
+        methods = [f for f in ast.parse(code).body if isinstance(f, ast.FunctionDef)
+                   and f.name in {"digest", "init", "accept", "process"}]
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        saved = []
+
+        def folio(op, **kw):
+            if op == "contract":
+                return {"project": "proyectos/local", "write": True, "head": "h"}
+            if op == "propose_text":
+                saved.append(kw)
+                return {"id": str(len(saved))}
+            if op == "read_text":
+                return {"texto": saved[int(kw["id"]) - 1]["texto"]}
+            raise AssertionError(op)
+
+        env = dict(START=100, time=SimpleNamespace(time=lambda: 500), hashlib=hashlib, json=json, dt=dt,
+                   bridge=SimpleNamespace(db=lambda: db, folio=folio), print=lambda *args, **kwargs: None)
+        exec(compile(ast.Module(methods, []), "personal.py", "exec"), env)
+        env["init"]()
+        item = dict(ts=100, scope="group", sent=False, kind="text", chat="local", id="first",
+                    account="a", title="fixture", sender="s", author="s", text="example")
+        for field in ("author", "sender", "title"):
+            with self.subTest(field=field), self.assertRaises(KeyError):
+                env["accept"]({k:v for k,v in item.items() if k != field})
+        outgoing = {k:v for k,v in item.items() if k not in {"sender","author"}}
+        for n, (body, expected) in enumerate([
+            (item, "grupo"), ({**item, "scope":"direct"}, "individual"),
+            ({**outgoing, "sent":True}, "grupo"), ({**item, "self":"false"}, "propio")
+        ]):
+            env["accept"]({**body, "id": str(n)})
+            self.assertTrue(env["process"](False))
+            self.assertEqual(len(saved), n+1)
+            values = {x["campo"]:x["valor"] for x in saved[-1]["aporte"]["datos"]}
+            self.assertEqual(values["ambito"], expected)
+            if body["sent"]:
+                meta = json.loads(saved[-1]["texto"].splitlines()[0])
+                self.assertEqual((meta["remitente"], meta["autor"]), ("Yo", "yo"))
+        self.assertEqual(db.execute("SELECT count(*) FROM personal WHERE done IS NOT NULL").fetchone()[0], 4)
+        self.assertIn("`title` se lee siempre. Para entradas recibidas también se leen `sender` y `author`.", self.doc)
+        self.assertIn('incluso la cadena `"false"`, clasifica el ámbito como `propio`', self.doc)
 
     def test_documented_decisions(self):
         # Bind the operational table and crucial assertions to the cases above.

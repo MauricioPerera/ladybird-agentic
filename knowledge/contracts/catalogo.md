@@ -45,7 +45,7 @@ Documentá únicamente las rutas y los estados comprobados. Conservá el comport
 
 `python -m unittest knowledge/checks/test_catalog.py`
 
-La prueba extrae el filtro del C++ fijado y compara nombres, grupos y ubicación de cada esquema y método. Contrasta las funciones de `HEAD` y del árbol de trabajo por separado. Para acreditar la ejecución nativa hace falta una prueba del binario.
+La prueba extrae el filtro del C++ fijado y compara nombres, grupos y ubicación de cada esquema y método. Contrasta las funciones de `HEAD` y del árbol de trabajo por separado. La prueba de los esquemas individuales verifica el nombre, la sección, el símbolo enlazado y su presencia en el despachador o en la ruta del huésped. No invoca cada herramienta ni prueba el resultado de cada argumento. Para acreditar la ejecución nativa hace falta una prueba del binario.
 
 ## Constraints
 

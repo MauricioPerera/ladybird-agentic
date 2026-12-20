@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_delivery.py
-tests_sha256: '3fb521f775080b9f52c33be1f281b080c96d466bb16f24033bcd099dbfbcae7f'
+tests_sha256: '2749295559e8f6ebc1e6b2bca1cda760704cd6310b0291585c55fd70f8bbe1fc'
 touch_only: ['knowledge/architecture/dot.md', 'knowledge/architecture/archivos.md', 'knowledge/architecture/hostinger.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']

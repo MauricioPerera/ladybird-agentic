@@ -94,6 +94,24 @@ class Delivery(unittest.TestCase):
         self.assert_claims(docs, "Registra un recibo idempotente en legacy_receipts.",
                            "Marca el evento y retira el trabajo en una transacción, conservando el archivo original.")
 
+        start = next(n for n in ast.parse(original).body if isinstance(n, ast.FunctionDef) and n.name == "start")
+        waits = []
+        calls = []
+        subscribed = []
+        env = dict(os=SimpleNamespace(getenv=lambda _: "actor"),
+                   Path=lambda _: SimpleNamespace(is_file=lambda: bool(subscribed)),
+                   time=SimpleNamespace(sleep=waits.append),
+                   threading=SimpleNamespace(Thread=lambda target, daemon: SimpleNamespace(start=target)),
+                   reconcile=lambda api, actor: calls.append((api, actor)))
+        exec(compile(ast.Module([start], []), "migracion.py", "exec"), env)
+        env["start"]("folio")
+        self.assertEqual(waits, [])
+        subscribed.append(True)
+        env["start"]("folio")
+        self.assertEqual(waits, [0, 60, 180, 360, 900, 1800])
+        self.assertEqual(calls, [("folio", "actor")] * 6)
+        self.assert_claims(docs, "Las esperas sucesivas son 0, 60, 180, 360, 900 y 1800 segundos.")
+
     def test_sse_limits(self):
         src = deployed("codex-webhook", "mcp-resource-http.mjs")
         self.assert_sequence(src, "maxSessions = 64", 'req.method === "GET" && entry?.activeGet) return res.sendStatus(409)',
@@ -204,6 +222,24 @@ class Delivery(unittest.TestCase):
                              "await onConnectionChanged?.(", "-32016", 'reason: "source_unavailable"', "refreshBefore:")
         forwarder = deployed("ladybird-dot-forwarder", "dot-forwarder.mjs")
         self.assertIn("if (!profile?.directory.listening || !profile.directory.active(scope.chatId))", forwarder)
+
+        self.assert_claims(docs, "Si se reutiliza el secreto actual, se limpian solo las rotaciones vencidas, sin prolongar la ventana anterior.",
+                           "En el instante exacto del vencimiento queda solo la firma actual.")
+        self.assert_sequence(registration, "secretRotationMs = 5 * 60_000", "if (!previous)", "clearRotation.run(id)",
+                             "else if (previous.secret !== secret)", "rotateSecret.run(id, previous.secret, startedAt + secretRotationMs)",
+                             "WHERE id=? AND valid_until<=?", "if (!current) throw", "const keys = [current.secret]",
+                             "current.previous_secret !== current.secret", "Number(current.valid_until) > signedAt.getTime()",
+                             "keys.push(current.previous_secret)", 'sign(messageId, signedAt, body)).join(" ")')
+        # Ejecuta el DELETE real que usa el alta con el mismo secreto en el borde de caducidad.
+        cleanup = re.search(r'prepare\("(DELETE FROM mcp_subscription_secret_rotation WHERE id=\? AND valid_until<=\?)"\)', registration)[1]
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE mcp_subscription_secret_rotation(id PRIMARY KEY, valid_until INTEGER)")
+        db.execute("INSERT INTO mcp_subscription_secret_rotation VALUES ('registro', 300000)")
+        db.execute(cleanup, ("registro", 299999))
+        self.assertEqual(db.execute("SELECT valid_until FROM mcp_subscription_secret_rotation").fetchall(), [(300000,)])
+        db.execute(cleanup, ("registro", 300000))
+        self.assertEqual(db.execute("SELECT valid_until FROM mcp_subscription_secret_rotation").fetchall(), [])
 
     def test_renewal_requires_single_matching_destination(self):
         docs = section("dot", "Alta y renovación en Personal")
@@ -351,6 +387,14 @@ class Delivery(unittest.TestCase):
         self.assert_sequence(history, "sha.slice(0,32)", "SELECT record FROM folio_context WHERE project=?",
                              "json_each(?)", "verified.add(String(data.tipo).split('/')[0]+':'+sha)")
         patch = external("soporte/avisos.py")
+        self.assert_claims(docs, "El primer control se programa para 55 segundos después del arranque del publicador.",
+                           "Si falta la selección activa o el modelo sigue sin coincidir, cada clave admite tres reprogramaciones tras 45, 120 y 600 segundos, sujetas al mismo redondeo.",
+                           "Al agotar esas tres, esa clave deja de programar controles por sí sola.")
+        self.assert_sequence(patch, "arm(Date.now()+55000)", "const step=unresolved.get(k)||0",
+                             "if(step<3){unresolved.set(k,step+1);arm(Date.now()+[45000,120000,600000][step])",
+                             "arm(data.next+3000)", "if(!active){retryMissing(v.key);continue}", "unresolved.delete(k)",
+                             "for(const key of missing)retryMissing(key)", "receiptsFailures=0",
+                             "if(receiptsFailures<3)arm(Date.now()+[30000,120000,600000][receiptsFailures++])")
         self.assert_sequence(patch, "Math.ceil(Math.max(at,Date.now()+1000)/15000)*15000",
                              "if(result.found[i]===true){metric('history_hit');continue}",
                              "if(result.found[i]===null){metric('no_longer_due');continue}",

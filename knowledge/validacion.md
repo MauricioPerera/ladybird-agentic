@@ -39,6 +39,16 @@ El flujo manual **KDD Ladybird** comprueba el inventario antes de ejecutar la ac
 
 Las pruebas usan objetos Git, Node y SQLite en memoria. Ejecutan partes concretas de las variantes fijadas con entradas de prueba. No arrancan el navegador, acceden a una cuenta ni envían mensajes. Para verificar una instalación se requiere evidencia separada del despliegue, el receptor y la acción del agente. Consultá [la cadena de entrega](./architecture/whatsapp.md).
 
+## Qué comprobar según el cambio
+
+| Cambio | Qué falla si hay deriva | Evidencia que requiere otro entorno |
+| --- | --- | --- |
+| [Catálogo](./contracts/catalogo.md) y [navegador](./contracts/nativo.md) | Identidad de herramientas, filtros y despacho, resultados y límites verificados en las fuentes, casos JavaScript de aprobación. | El comportamiento del binario, la UI y una sesión real en el sitio de destino. |
+| [WhatsApp](./contracts/eventos.md) y [entrega](./contracts/entrega.md) | Decisiones de observadores y colas, límites y permisos, aceptación, lógica de recibos y reglas de recuperación. | La entrega a una suscripción en uso, actividad efectiva de Dot, lectura remota de Folio o copia en Drive. |
+| [Servicios](./contracts/servicios.md) y [citas](./contracts/trazabilidad.md) | Digest y asignaciones por servicio, referencias inválidas y cambios de versión fuera del mapa. | Los valores instalados después de sustituir plantillas, las transformaciones externas y los perfiles activos. |
+
+Las pruebas detectan condiciones concretas. Una afirmación nueva o una rama que el contrato no ejercita requiere revisión frente a la fuente y, si es relevante para la operación, un caso propio. No incluyas datos de usuarios en las pruebas.
+
 ## Entrar desde una rama de despliegue o del conector
 
 El punto de entrada común está en `main` del fork `MauricioPerera/ladybird-agentic`. Si la rama operativa carece de este directorio, verificá que `origin` sea ese fork, actualizá `origin/main` y leé el índice sin cambiar de rama. Anotá la revisión candidata antes de pasar al checkout de desarrollo.

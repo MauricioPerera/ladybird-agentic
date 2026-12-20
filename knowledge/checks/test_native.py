@@ -95,6 +95,139 @@ class NativeArchitecture(unittest.TestCase):
         self.evidence(capacity, MCP, 3527, 3535,
                       "for (auto const& conn : m_connections)", "if (conn->is_sse_stream())", "++count")
 
+    def test_initialize_negotiates_version_and_reuses_the_server_session_id(self):
+        section = self.section("navegador", "Inicio de sesión MCP")
+        session = self.claim(section, "El servidor escucha en `127.0.0.1` y crea un UUID de sesión al arrancar.")
+        self.claim(section, "Si incluyen `Mcp-Session-Id`, el servidor recorta los espacios y devuelve HTTP 404 si el valor resulta vacío o difiere del UUID activo.")
+        self.claim(section, "`initialize` y la conexión SSE devuelven ese mismo UUID en el encabezado `Mcp-Session-Id`.")
+        self.evidence(session, MCP, 3422, 3435, "IPv4Address { 127, 0, 0, 1 }", "server->listen",
+                      "move(auth_token), generate_random_uuid()", "m_session_id(move(session_id))")
+        self.evidence(session, APP, 6032, 6043, "m_browser_options.mcp_token.has_value()",
+                      "!m_browser_options.mcp_token->is_empty()", "token = *m_browser_options.mcp_token",
+                      "Array<u8, 32> random_bytes", "encode_hex(random_bytes)",
+                      "MCP::MCPServer::create(*this, requested_port, token)")
+        self.evidence(session, MCP, 1671, 1695, 'find_header(request, "Authorization"sv)',
+                      'send_http_text_error(401, "Unauthorized: Missing Bearer token"',
+                      'bearer_prefix = "Bearer "sv', "m_server->auth_token().bytes()",
+                      'find_header(request, "Mcp-Session-Id"sv); session_header.has_value()',
+                      "session_header->trim_whitespace()", "m_server->session_id().bytes()",
+                      'send_http_text_error(404, "Invalid or expired Mcp-Session-Id"')
+        for first, last in ((1957, 1959), (3381, 3390)):
+            self.evidence(session, MCP, first, last, r'"Mcp-Session-Id: {}\r\n", m_server->session_id()')
+        version = self.claim(section, "`initialize` usa `2025-03-26` por defecto.")
+        self.claim(section, "Si `params.protocolVersion` es una cadena cuyos bytes son lexicográficamente mayores o iguales que los de `2026-07-28`, selecciona `2026-07-28`.")
+        self.claim(section, "Devuelve la versión elegida en `result.protocolVersion` y las capacidades en `result.capabilities`.")
+        self.claim(section, "En modo solo WebMCP anuncia únicamente `tools` con `listChanged: false`.")
+        self.evidence(version, MCP, 1933, 1948, 'method == "initialize"sv',
+                      'StringView negotiated_version = "2025-03-26"sv',
+                      'params->get_string("protocolVersion"sv); requested_version.has_value()',
+                      'requested_version->bytes_as_string_view() >= "2026-07-28"sv',
+                      'negotiated_version = "2026-07-28"sv',
+                      'result.set("protocolVersion"sv, negotiated_version)',
+                      'result.set("capabilities"sv, build_server_capabilities(webmcp_only))')
+        self.evidence(version, MCP, 1410, 1433, 'tools_cap.set("listChanged"sv, false)',
+                      'capabilities.set("tools"sv', "if (webmcp_only)", "return capabilities;",
+                      'resources_cap.set("subscribe"sv, true)', 'capabilities.set("logging"sv',
+                      'skills_ext.set("directoryRead"sv, true)')
+
+    def test_http_request_buffer_parser_and_rpc_statuses(self):
+        section = self.section("navegador", "Desde el arranque hasta la página")
+        raw = self.claim(section, "La conexión acumula hasta 4 MiB de bytes HTTP, con línea de petición, encabezados y cuerpo incluidos.")
+        self.claim(section, "Si la próxima lectura excede ese total, devuelve HTTP 413 antes de analizar la petición.")
+        self.claim(section, "El analizador aplica además 65.536 bytes por elemento de la línea de petición o por nombre o valor individual de encabezado, y 4 MiB para el cuerpo o su `Content-Length` declarado.")
+        self.claim(section, "La lectura de una petición sin terminar tiene un plazo de 30 segundos y, al vencer, devuelve HTTP 408.")
+        self.evidence(raw, MCP, 30, 35, "MAX_REQUEST_BYTES = 4 * 1024 * 1024")
+        self.evidence(raw, MCP, 1587, 1626,
+                      "m_remaining_request.length() + data.size() > MAX_REQUEST_BYTES",
+                      'send_http_text_error(413, "Request exceeded maximum allowed size"',
+                      "m_remaining_request.try_append", "HttpRequest::from_raw_request",
+                      "ParseError::RequestTooLarge", 'send_http_text_error(413, "Request body or header too large')
+        parser = "Libraries/LibHTTP/HttpRequest.cpp"
+        self.evidence(raw, parser, 90, 104,
+                      "MAX_HEADER_ELEMENT_BYTES = 65536", "MAX_BODY_BYTES = 4 * 1024 * 1024",
+                      "state != State::InBody && buffer.size() > MAX_HEADER_ELEMENT_BYTES",
+                      "return ParseError::RequestTooLarge;")
+        self.evidence(raw, parser, 145, 165, 'equals_ignoring_ascii_case("Content-Length"sv)',
+                      "*content_length > MAX_BODY_BYTES", "remaining.size() > MAX_BODY_BYTES",
+                      "remaining.size() < *content_length", "ParseError::RequestIncomplete")
+        self.evidence(raw, MCP, 1544, 1553, "Core::Timer::create_single_shot(AK::Duration::from_seconds(30)",
+                      "weak_self->m_request_handled", 'send_http_text_error(408, "Request Timeout"')
+        rpc = self.claim(section, "`POST /mcp` exige el tipo `application/json` y devuelve HTTP 415 para un tipo ausente o diferente.")
+        self.claim(section, "Si el JSON es inválido, devuelve HTTP 400 con error JSON-RPC `-32700`.")
+        self.claim(section, "Si el JSON-RPC es válido y se omite `id`, devuelve HTTP 202 sin despachar una llamada.")
+        self.claim(section, "Un `id` explícitamente nulo se rechaza con HTTP 400 y JSON-RPC `-32600`.")
+        self.evidence(rpc, MCP, 1883, 1924,
+                      'find_header(request, "Content-Type"sv)',
+                      'trim_whitespace().equals_ignoring_ascii_case("application/json"sv)',
+                      "send_http_text_error(415", 'send_json_rpc_error(JsonValue {}, -32700, "Parse error: Invalid JSON"sv, 400)',
+                      'if (!rpc.has("id"sv))', "send_raw_http_response(202", "if (id.is_null())",
+                      'send_json_rpc_error(id, -32600, "Invalid Request: Request id cannot be null"sv, 400)',
+                      "handle_json_rpc_request")
+
+    def test_catalog_reconciles_readme_inventory_with_native_schemas_and_methods(self):
+        catalog = (ROOT / "knowledge" / "architecture" / "catalogo.md").read_text(encoding="utf-8")
+        readme_path = "Libraries/LibMCP/README.md"
+        paragraph = self.claim(catalog, "El README de LibMCP de esta misma revisión conserva un inventario de 65 herramientas y enumera nueve métodos de protocolo y descubrimiento.")
+        self.claim(catalog, "Los 12 métodos JSON-RPC del servidor corresponden a los nueve enumerados más `initialize`, `tools/list` y `tools/call`.")
+        self.evidence(paragraph, readme_path, 41, 55,
+                      "(`65` Tools + `9` Protocol Methods + SSE)", "Protocol & Discovery JSON-RPC Methods (9)")
+        self.evidence(paragraph, MCP, 876, 919, '"capture_network_response"sv')
+        self.evidence(paragraph, MCP, 1197, 1264, '"open_artifact_preview"sv', '"list_downloads"sv',
+                      '"wait_for_download"sv', '"capture_download_artifact"sv', '"manage_download"sv')
+        self.evidence(paragraph, MCP, 1933, 2165, 'method == "initialize"sv',
+                      'method == "tools/list"sv', 'method == "tools/call"sv')
+        readme = pinned(readme_path).splitlines()
+        source = pinned(MCP).splitlines()
+        general = set(re.findall(r'make_tool_schema\(\s*"(\w+)"sv', "\n".join(source[459:1393])))
+        legacy = general.intersection(re.findall(r"`(\w+)`", "\n".join(readme[46:55])))
+        missing = {
+            "capture_network_response", "open_artifact_preview", "list_downloads",
+            "wait_for_download", "capture_download_artifact", "manage_download",
+        }
+        self.assertEqual(len(general), 71)
+        self.assertEqual(len(legacy), 65)
+        self.assertEqual(general - legacy, missing)
+        self.assertLessEqual(missing, set(re.findall(r"`(\w+)`", paragraph)))
+        methods = set(re.findall(r'\bmethod == "([^"]+)"sv', "\n".join(source[1932:2165])))
+        readme_methods = methods.intersection(re.findall(r"`([^`]+)`", readme[43]))
+        self.assertEqual(len(readme_methods), 9)
+        self.assertEqual(len(methods), 12)
+        self.assertEqual(methods - readme_methods, {"initialize", "tools/list", "tools/call"})
+
+    def test_artifact_http_publication_caps_body_and_lineage_independently(self):
+        section = self.section("artefactos", "Recorrido de un archivo")
+        transport = self.claim(section, "`POST /mcp/artifacts` aplica al cuerpo un máximo propio de 3 MiB. Devuelve HTTP 400 si el cuerpo está vacío y HTTP 413 si supera el máximo.")
+        self.claim(section, "el límite de 12 KiB se aplica al valor Base64 después de recortar espacios y antes de decodificarlo.")
+        self.claim(section, "Un linaje presente vacío, excesivo o inválido, o sin un entorno de ejecución, devuelve HTTP 400.")
+        self.evidence(transport, MCP, 1697, 1721, 'request.resource() == "/mcp/artifacts"sv',
+                      "MAX_PUBLISH_ARTIFACT_BYTES = 3 * 1024 * 1024", "request.body().is_empty()",
+                      "send_http_text_error(400", "request.body().size() > MAX_PUBLISH_ARTIFACT_BYTES",
+                      "send_http_text_error(413")
+        self.evidence(transport, MCP, 30, 35, "MAX_ARTIFACT_LINEAGE_HEADER_BYTES = 12 * 1024")
+        self.evidence(transport, MCP, 60, 92,
+                      "encoded.is_empty() || encoded.length() > MAX_ARTIFACT_LINEAGE_HEADER_BYTES",
+                      "decode_base64(encoded, AK::LastChunkHandling::Strict)",
+                      "parsed.is_error() || !parsed.value().is_object()")
+        self.evidence(transport, MCP, 1757, 1773,
+                      'find_header(request, "X-Ladybird-Artifact-Runtime"sv)',
+                      '!runtime.is_one_of("unkernel"sv, "berrry-wine"sv)', "send_http_text_error(400",
+                      'find_header(request, "X-Ladybird-Artifact-Lineage"sv)',
+                      "decode_artifact_lineage(lineage_header->trim_whitespace())",
+                      "sandbox_runtime.is_empty() || !sandbox_lineage.has_value()",
+                      'send_http_text_error(400, "Bad Request: Invalid X-Ladybird-Artifact-Lineage"')
+        schema = self.claim(section, "El linaje decodificado debe ser un objeto con solo `run_id` e `inputs`.")
+        self.claim(section, "Cada entrada de `inputs` debe tener `sha256` como 64 dígitos hexadecimales en minúscula y exactamente uno de `artifact_id` e `inline_path`.")
+        self.evidence(schema, MCP, 48, 58, "id.is_empty() || id.length() > 64",
+                      "(ch >= 'a' && ch <= 'z')", "(ch >= 'A' && ch <= 'Z')",
+                      "(ch >= '0' && ch <= '9')", "ch == '-' || ch == '_'")
+        self.evidence(schema, MCP, 60, 92, 'lineage.get_string("run_id"sv)',
+                      'lineage.get_array("inputs"sv)', "lineage.size() != 2", "!is_valid_artifact_id(*run_id)",
+                      "file.size() != 2", "digest->bytes().size() != 64",
+                      "artifact_id.has_value() == inline_path.has_value()",
+                      "(ch >= 'a' && ch <= 'f')", "inline_path->is_empty()")
+
+
+
     def test_session_delete_cleans_shared_state_and_unsubscribe_removes_one_uri(self):
         section = self.section("navegador", "Cierre de sesión y suscripciones nativas")
         paragraph = self.claim(section, "`DELETE /mcp` termina la sesión compartida del servidor. Cierra todos los flujos SSE, borra las suscripciones y rota `Mcp-Session-Id`.")

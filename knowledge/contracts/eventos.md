@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_routes.py
-tests_sha256: '9396b9c39d57fa1af847f0f5dbf0ec5c74f697591b705c07e7f8ef0a29e1f017'
+tests_sha256: 'e86834eb627fce07894f0cf596da7957d0d1ef510d00a59c541c6cb3ed5ee2eb'
 touch_only: ['knowledge/architecture/whatsapp.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib', 'Node 24']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']

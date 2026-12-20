@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_native.py
-tests_sha256: 'da9fee8b6d779d15d301a5d482822472b6496a205ab543f6891b1d63171a62b3'
+tests_sha256: '2cdc2fdd634f895686d66f8f862ec2bc7490fd6cccd8a9580f6af48b199646b7'
 touch_only: ['knowledge/architecture/navegador.md', 'knowledge/architecture/automatizacion.md', 'knowledge/architecture/artefactos.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib', 'Node 24']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']
@@ -46,7 +46,9 @@ Documentá únicamente las rutas y los estados comprobados. Conservá el comport
 
 `python -m unittest knowledge/checks/test_native.py`
 
-Compara afirmaciones y rangos de código en la revisión nativa. También ejecuta los casos JavaScript de aprobación de WebMCP en Node con un contexto de prueba. La interfaz nativa, el servidor del usuario y la publicación real en GitHub quedan fuera de esa ejecución. Las condiciones de exposición se cotejan también en el [contrato del catálogo](./catalogo.md).
+Compara afirmaciones y rangos de código de las operaciones descritas en este contrato. Examina filtros, transporte HTTP y SSE, negociación de protocolo, uso de credenciales, migración, borrado, validación de aplicaciones y ciclo de automatizaciones. También ejecuta los casos JavaScript de aprobación de WebMCP en Node con un contexto de prueba. La interfaz nativa, el servidor del usuario y la publicación real en GitHub quedan fuera de esa ejecución. Las condiciones de exposición se cotejan también en el [contrato del catálogo](./catalogo.md).
+
+Los enlaces al motor de descargas, la segmentación, la persistencia de cuentas y la grabación multimedia son puntos de entrada. Este contrato no reproduce esos ciclos ni ejecuta las pruebas compiladas de esas bibliotecas. Para verificar cambios en ellos usá las pruebas nativas citadas en cada nodo.
 
 ## Constraints
 
