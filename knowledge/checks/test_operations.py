@@ -67,10 +67,10 @@ EXPECTED = {
         "ee2d88331af2ca05f092768b9d8f602d79b484fec1a25de38af79bc2e65c0b5f"),
     "click": (2420, 2443, 10174, 10368, "click_element",
         ('check_mcp_mutation_allowed', 'clicked', "click 'button' must"),
-        "d324f2af7c0cfe6bbc82e93a46c601aa81ee02e49f80986cdd341ac467024d4e"),
+        "6cb6edefda5a7a409405e3748dbb68fe1d5b4ef3311ea564fbf254c0c6f57984"),
     "type_text": (2445, 2458, 10370, 10506, "type_text",
         ('check_mcp_mutation_allowed', 'perform_mcp_keyboard_text', 'Matched element response missing'),
-        "2bbe51c9aed71ef3813f33c7e34bd0ff6bce14e9356bdff5bcd9d135a9dbe9e5"),
+        "20349e38fd40447981657535aa4ee082f1e9d5c56bfdf5352e269cb68c7f5ef5"),
     "get_page_snapshot": (2460, 2470, 10547, 10909, "get_page_snapshot",
         ('check_mcp_read_allowed', 'diff_baseline_reset', 'mcp_vault_quarantine_message'),
         "11f00dd0e61d97c087060c94fbe13c0ad8756c99ed551a0d963f33c879297134"),
@@ -79,7 +79,7 @@ EXPECTED = {
         "413d755a58a7a31c0b938a7048fc2b87d7d2dd64dc57a33b227e178667dd047b"),
     "press_key": (2485, 2493, 11182, 11251, "press_key",
         ('check_mcp_mutation_allowed', 'pressed', 'Missing required parameters'),
-        "844f0740218b3a74f0d4436bbd8dfde05135b12d64100cabae747381303f4da8"),
+        "503b0a5ef17b5a5e5275ff584bfb6d0575f23bd48483fc7eebd99aa99fa2b635"),
     "scroll": (2495, 2503, 11253, 11308, "scroll_page",
         ('check_mcp_mutation_allowed', 'scrolled', 'res.error'),
         "80acef916b0f504c3dfa938aa56b3855bd13ae98e107d73effde95562e6d94e4"),
@@ -91,7 +91,7 @@ EXPECTED = {
         "af607efc851330caec43403032eb28bd91fe7ebfc63ee11801b6d97f6d00e46a"),
     "drag": (2540, 2571, 11452, 11643, "drag",
         ('validate_mcp_view_visible', 'dragged', 'drag requires source'),
-        "f53a771dc725a00d6128f37cff54177e322fa959f06b0879d3ef209efbd349cb"),
+        "b7771b3368f36fa6fe07cfb31cff8e9b5eeeabea49f8136136f09658d12bc877"),
     "upload_file": (2573, 2600, 11832, 12038, "upload_file",
         ('request_mcp_user_approval', 'file_count', 'upload_file requires'),
         "c23dd8e3f9a77091b3b62538591d357fa14e48791540499783600584c3578c1a"),
@@ -100,7 +100,7 @@ EXPECTED = {
         "b7d1335953df1cf88abac0ce23b7ecc03ef9db747cd8823175ed0bf8de27d34d"),
     "select_option": (2607, 2616, 12091, 12142, "select_option",
         ('check_mcp_mutation_allowed', 'selected_index', 'No matching <option>'),
-        "abf638301b183532897e0a994b640d92a604e723929bf937fe63bfb23f1e5d4c"),
+        "7e2a3e80bbb2252231b5c5f9a66eaa2cd94cf9a14492141d732ed977781f6f15"),
     "wait_for": (2618, 2625, 12144, 12283, "wait_for",
         ('check_mcp_read_allowed', 'poll_mcp_condition_wait', 'Provide at least one'),
         "597f899c5dc0c169b763813241d1dd17e42d82143a2306066b7808697702f2c7"),
@@ -130,7 +130,7 @@ EXPECTED = {
         "f67e008144c9fcd3d0c2d5fb472dc69c6cbb5f3f16afe4a9b3cea13de25b325a"),
     "eval_js": (2747, 2754, 13139, 13186, "evaluate_javascript",
         ('check_mcp_mutation_allowed', '__lb_eval_ok', 'eval_js is disabled'),
-        "9b4b660c7cf2b5879002a8c446719e3ec45d2cfac2585d4f7c942673a85deebb"),
+        "fab2cc778055316c1cc1b9deeb99eecec1482af6adc2504412c01814275119ee"),
     "take_screenshot": (2756, 2763, 13188, 13378, "take_screenshot",
         ('validate_mcp_view_visible', 'image_base64_png', 'refusing unredacted capture'),
         "720024c418f9694855229e2a4e7aecaf9ee5ad0c721f9899b7b16e9655f4bf1b"),
@@ -638,6 +638,45 @@ class Operations(unittest.TestCase):
                       "`diff_baseline_reset=true`", "A → B → A reinicia dos veces"):
             self.assertIn(claim, self.parts[name])
         self.assertIn("`removed_elements` describe hasta 50", self.doc)
+
+    def test_input_routes_and_egress(self):
+        guarded = set()
+        for name, (_, _, first, last, *_) in EXPECTED.items():
+            impl = "\n".join(self.app.splitlines()[first - 1:last])
+            if "run_mcp_egress_gated_mutation(*this," in impl:
+                self.assertIn("control de salida al origen", self.parts[name])
+                guarded.add(name)
+        self.assertEqual(guarded, {"click", "type_text", "press_key", "drag", "select_option", "eval_js"})
+        gate = self.app.split("static void run_mcp_egress_gated_mutation(", 1)[1].split("\n}", 1)[0]
+        self.assertEqual(gate.count("check_mcp_mutation_allowed("), 2)
+        self.assertLess(gate.index("request_mcp_user_approval("), gate.index("serialize() != expected_origin"))
+        _, _, first, last, *_ = EXPECTED["type_text"]
+        impl = "\n".join(self.app.splitlines()[first - 1:last])
+        steps = ("if (!has_ref && !has_selector && !has_element_id)", "perform_mcp_keyboard_text(",
+                 "if (use_keyboard && (has_ref || has_selector))", "resolve_mcp_target_center(",
+                 "perform_mcp_keyboard_text(", "if (has_ref)", "el.textContent = prev",
+                 "new Event('input'", "new Event('change'", '"element_send_keys"_string',
+                 '"element_clear"_string', "if (element_id.has_value()", '"find_element"_string')
+        cursor = 0
+        for step in steps:
+            cursor = impl.index(step, cursor) + len(step)
+        for term in ("Sin destino", "`use_keyboard=true`", "modifica el DOM", "`element_send_keys`"):
+            self.assertIn(term, self.parts["type_text"])
+
+    def test_eval_completion_and_timeout(self):
+        _, _, first, last, *_ = EXPECTED["eval_js"]
+        impl = "\n".join(self.app.splitlines()[first - 1:last])
+        self.assertEqual(impl.count("is_view_mcp_secret_tainted(tab_id)"), 2)
+        self.assertIn("build_async_eval_payload(move(script), 10000)", impl)
+        self.assertIn('obj.get_string("__lb_eval_err"sv)', impl)
+        self.assertIn("scrub_mcp_tool_result(mcp_error_result(*err))", impl)
+        wrapper = self.app.split("static JsonObject build_async_eval_payload(", 1)[1].split("\n}\n", 1)[0]
+        for token in ("if (__lb_settled) return;", "__lb_settled = true;", "clearTimeout(__lb_timer)",
+                      "setTimeout(() =>", "Script execution timed out after ' + __lb_timeout_ms + 'ms'",
+                      "val === undefined ? null : val"):
+            self.assertIn(token, wrapper)
+        self.assertIn("Script execution timed out after 10000ms", self.parts["eval_js"])
+        self.assertIn("Solo acepta la primera resolución", self.doc)
 
 
 if __name__ == "__main__":

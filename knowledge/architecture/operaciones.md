@@ -16,6 +16,14 @@ Elegí la operación por nombre. Cada ficha lleva al bloque que procesa sus argu
 - Una entrada MCP sin nombre válido falla antes del despacho. Dentro del despacho, el rechazo de parámetros y la denegación por modo WebMCP usan `isError` en el resultado de herramienta. Una llamada exitosa puede devolver una colección vacía. Véase la [construcción de la respuesta](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2146-L2221).
 - El acceso de cada ficha se suma a la sesión, el modo y los [permisos del navegador](./navegador.md). La política del [conector](./dot.md) puede restringir aún más la superficie. La condición marcada como límite es un caso concreto. Los ensayos locales del servidor usan el delegado de pruebas del proyecto. Los efectos en una pestaña real requieren comprobar también la aplicación.
 
+## Interacción y ejecución de scripts
+
+`click`, `type_text`, `press_key`, `drag`, `select_option` y `eval_js` comparten el [control de salida al origen](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L5812-L5864). La aplicación comprueba si requiere aprobación para ese origen. En ese caso espera la decisión, comprueba de nuevo pausa, permiso, vista y origen y solo entonces autoriza la acción. El rechazo o un cambio de origen la impiden.
+
+En la [ruta de teclado](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L10059-L10172), `clear=true` selecciona todo con el modificador del sistema y pulsa Retroceso. El texto se envía por puntos de código. Se omite el retorno de carro y se traducen el salto de línea y la tabulación a teclas. La respuesta indica `mode=keyboard` y `length`. En la ruta DOM por referencia, `clear` elige entre sustituir y agregar. En la ruta del elemento de WebDriver, `clear=true` ejecuta `element_clear` antes de enviar las teclas.
+
+El [temporizador de evaluación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L197-L232) comparte la respuesta con la promesa del script. Solo acepta la primera resolución. El plazo de `eval_js` corresponde a ese temporizador en la página. El hilo de JavaScript debe poder atenderlo. No establece un límite de reloj para toda la llamada ni garantiza que se interrumpa la tarea original.
+
 ## Diferencias entre capturas
 
 Cada pestaña conserva [una entrada con la última URL y raíz](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.h#L1139-L1146). Para una URL estable, una captura de A seguida de otra de A con `diff=true` permite comparar. Después de capturar B, volver a A reinicia la comparación. Otra pestaña mantiene su propia entrada.
@@ -197,18 +205,18 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 
 - **Entradas** `tab_id entero`, `ref? texto`, `selector? texto`, `element_id? texto`, `strategy? texto{css selector, xpath, link text, partial link text, tag name}="css selector"`, `x? entero`, `y? entero`, `button? texto{left, middle, right}="left"`, `click_count? entero(1..3)=1`, `modifiers? lista(texto)`
 - **Al omitir argumentos** `strategy="css selector"`, `button="left"`, `click_count=1`.
-- **Acceso** Mutación y vista disponible. Valida el objetivo según la ruta.
-- **Efecto** Envía el clic y devuelve `clicked` junto al destino resuelto. Ajusta `click_count` al intervalo 1–3.
-- **Límite** Falta un destino válido o el botón está fuera del conjunto admitido.
+- **Acceso** Mutación, vista disponible y control de salida al origen. La ruta de puntero exige visibilidad.
+- **Efecto** Ajusta `click_count` a 1–3. Sin referencia, selector ni ID, usa ambas coordenadas. Con `ref` o `selector`, si el botón no es el izquierdo, hay varios clics o hay modificadores, usa el puntero en el centro del objetivo. El clic simple en `ref` o selector CSS usa el DOM. En las demás rutas usa `element_click` de WebDriver, por ID o tras buscar el elemento.
+- **Límite** Rechaza la falta de destino o botón inválido. La ruta por `element_id` aislado no envía botón, modificadores ni recuento al comando `element_click`.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2420-L2443) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L10174-L10368)
 
 ### `type_text`
 
 - **Entradas** `tab_id entero`, `text texto`, `ref? texto`, `selector? texto`, `element_id? texto`, `clear? bool`, `strategy? texto{css selector, xpath, link text, partial link text, tag name}="css selector"`, `use_keyboard? bool`
 - **Al omitir argumentos** `clear=false`, `strategy="css selector"`, `use_keyboard=false`.
-- **Acceso** Mutación y vista permitida.
-- **Efecto** Escribe con teclado en el foco si falta destino. Con destino usa la ruta de teclado, referencia o elemento.
-- **Límite** Falla sin texto o si el elemento resuelto carece de identificador.
+- **Acceso** Mutación, vista permitida y control de salida al origen.
+- **Efecto** Sin destino usa el teclado sobre el foco actual. Con `use_keyboard=true` y `ref` o `selector`, resuelve y enfoca el destino antes de usar el teclado. Fuera de esas rutas, `ref` modifica el DOM y emite `input` y `change`. Si no hay `ref`, usa `element_id` o busca por `selector` y `strategy` para ejecutar `element_send_keys` en WebDriver. `element_id` por sí solo sigue esta última ruta incluso con `use_keyboard=true`.
+- **Límite** Requiere el campo `text` de tipo cadena. Admite la cadena vacía. Falla si el selector no se resuelve o la coincidencia carece de identificador.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2445-L2458) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L10370-L10506)
 
 ### `get_page_snapshot`
@@ -232,8 +240,8 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 ### `press_key`
 
 - **Entradas** `tab_id entero`, `key texto`, `ref? texto`, `selector? texto`, `modifiers? lista(texto)`
-- **Acceso** Mutación, vista autorizada y foco.
-- **Efecto** Envía la tecla con modificadores y devuelve pressed.
+- **Acceso** Mutación, vista autorizada y control de salida al origen.
+- **Efecto** Si hay `ref` o `selector`, resuelve el destino y solicita el foco. Sin ellos usa el foco actual. Presiona los modificadores, pulsa la tecla y libera los modificadores en orden inverso. Devuelve `pressed`.
 - **Límite** Falla si falta la tecla o el destino no se puede resolver.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2485-L2493) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L11182-L11251)
 
@@ -267,7 +275,7 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 
 - **Entradas** `tab_id entero`, `from_ref? texto`, `from_selector? texto`, `from_x? entero`, `from_y? entero`, `to_ref? texto`, `to_selector? texto`, `to_x? entero`, `to_y? entero`, `delta_x? entero`, `delta_y? entero`, `steps? entero(1..60)=10`, `duration_ms? entero(0..5000)=250`, `modifiers? lista(texto)`
 - **Al omitir argumentos** `steps=10`, `duration_ms=250`.
-- **Acceso** Mutación y vista visible.
+- **Acceso** Mutación y vista visible. Aplica el control de salida al origen.
 - **Efecto** Resuelve extremos y arrastra el puntero. Devuelve `dragged` con origen y destino. Ajusta `steps` a 1–60 y limita `duration_ms` a 5 000 ms.
 - **Límite** Falla si faltan el origen o un destino expresable como objetivo o desplazamiento.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2540-L2571) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L11452-L11643)
@@ -291,7 +299,7 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 ### `select_option`
 
 - **Entradas** `tab_id entero`, `ref? texto`, `selector? texto`, `value? texto`, `label? texto`, `index? entero(0..10000)`
-- **Acceso** Mutación permitida.
+- **Acceso** Mutación permitida. Aplica el control de salida al origen.
 - **Efecto** En un selector HTML elige por valor, etiqueta o índice y dispara los eventos de edición.
 - **Límite** Falla si el objetivo es de otro tipo o falta una opción coincidente.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2607-L2616) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12091-L12142)
@@ -379,9 +387,9 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 ### `eval_js`
 
 - **Entradas** `tab_id entero`, `script texto`
-- **Acceso** Requiere habilitación explícita, mutación y ausencia de cuarentena.
-- **Efecto** Ejecuta el script y depura el valor devuelto.
-- **Límite** Está deshabilitado de origen. Propaga los errores del script que detecta el envoltorio.
+- **Acceso** Requiere habilitación explícita, mutación y control de salida al origen. Comprueba la cuarentena antes de la autorización y después, antes de ejecutar.
+- **Efecto** Ejecuta el script dentro de una función asíncrona. Devuelve `value` y convierte `undefined` en `null`. Depura el resultado.
+- **Límite** Está deshabilitado de origen. El temporizador del script usa 10 segundos. Si gana la carrera, el error es `Script execution timed out after 10000ms`. También propaga excepciones y errores de WebDriver.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2747-L2754) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L13139-L13186)
 
 ### `take_screenshot`

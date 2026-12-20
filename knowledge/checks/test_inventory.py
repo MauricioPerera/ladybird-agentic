@@ -99,6 +99,8 @@ REQUIRED_CASES = {
         "Operations.test_object_input_compatibility_and_flow_selection",
         "Operations.test_secret_mark_precedes_field_or_form_error",
         "Operations.test_last_snapshot_is_per_tab_not_per_selector",
+        "Operations.test_input_routes_and_egress",
+        "Operations.test_eval_completion_and_timeout",
     ],
     "transfers": [
         "Transfers.test_schema_migrations_reopen_and_delete",
