@@ -95,6 +95,9 @@ REQUIRED_CASES = {
         "Operations.test_quarantine_blocks_reads",
         "Operations.test_deferred_waits_and_preview_limits",
         "Operations.test_application_limits_and_fallback_values",
+        "Operations.test_tab_capacity_and_buffer_scope",
+        "Operations.test_object_input_compatibility_and_flow_selection",
+        "Operations.test_secret_mark_precedes_field_or_form_error",
     ],
     "transfers": [
         "Transfers.test_schema_migrations_reopen_and_delete",

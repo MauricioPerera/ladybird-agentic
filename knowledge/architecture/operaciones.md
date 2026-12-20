@@ -16,9 +16,21 @@ Elegí la operación por nombre. Cada ficha lleva al bloque que procesa sus argu
 - Una entrada MCP sin nombre válido falla antes del despacho. Dentro del despacho, el rechazo de parámetros y la denegación por modo WebMCP usan `isError` en el resultado de herramienta. Una llamada exitosa puede devolver una colección vacía. Véase la [construcción de la respuesta](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2146-L2221).
 - El acceso de cada ficha se suma a la sesión, el modo y los [permisos del navegador](./navegador.md). La política del [conector](./dot.md) puede restringir aún más la superficie. La condición marcada como límite es un caso concreto. Los ensayos locales del servidor usan el delegado de pruebas del proyecto. Los efectos en una pestaña real requieren comprobar también la aplicación.
 
+## Entradas de compatibilidad
+
+Las firmas reproducen los objetos que anuncia el catálogo. El [lector de flujos](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2778-L2819) de `save_flow` y `run_flow` admite también un texto que se pueda interpretar como objeto JSON. Una cadena inválida, una lista o un número equivalen a no aportar ese objeto. Para ejecutar, el [motor elige primero la definición en línea](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Automation/FlowRunner.cpp#L276-L292) y después el identificador de un flujo guardado. Sin ambos, falla. En `run_flow` el despacho solo recoge `variables` si es objeto. La aplicación conserva las cadenas, convierte números y booleanos a texto y omite valores nulos, objetos y listas. Esto difiere del esquema declarado de cadenas. Véanse [preparación de la ejecución](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L13454-L13478) y [casos nativos de guardado](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Tests/LibWebView/TestMCPAutomation.cpp#L1805-L1827).
+
+`call_page_tool` y `capture_tab_artifact` permiten la misma representación de texto en el campo interno `arguments`. Ambos rechazan el texto inválido, las listas y los números antes de llamar al delegado. El objeto exterior de la llamada se trata por separado.
+
+## Notificaciones del navegador
+
+El [receptor de la aplicación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12339-L12424) valida el contexto de cada entrada, suprime los eventos derivados de avisos bloqueados y depura los campos de texto. Conserva las últimas 200 entradas admitidas. Al ingresar una notificación resuelve las esperas coincidentes y avisa de los cambios en los recursos correspondientes. Esta ruta describe avisos de páginas. Las [señales de WhatsApp](./whatsapp.md) tienen otra ruta.
+
 ## Bloqueo de lectura al introducir secretos
 
 Una pestaña en cuarentena por uso de credenciales bloquea las operaciones de lectura y evaluación que comprueban esa condición. La advertencia del navegador indica que el bloqueo dura hasta confirmar la navegación a un documento nuevo. El envío de un formulario por sí solo no acredita esa transición. Ver [mensaje de la bóveda y rechazo de lectura](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L8457-L8473) y [ciclo de la credencial](./navegador.md#resultado-al-usar-una-credencial).
+
+Al [marcar la pestaña](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L7463-L7516) se descarta la base de comparación de capturas, se vacían cuerpos de respuestas de red, se retiran sus notificaciones y se ponen en cuarentena sus artefactos y las descargas asociadas al contenedor identificado. Perder la marca de la pestaña no equivale a retirar la marca de los artefactos. La aprobación ocurre antes de resolver esos secretos. Si el campo o el formulario falla después, la vista puede continuar bloqueada.
 
 ## Tipos de vista previa
 
@@ -85,7 +97,7 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 
 - **Entradas** `tab_id entero`, `target_container_id texto`, `activate? bool`, `wait_for_load? bool`, `close_source_tab? bool`, `create_if_missing? bool`, `target_name? texto`, `target_color? texto`
 - **Al omitir argumentos** `activate=true`, `wait_for_load=true`, `close_source_tab=true`, `create_if_missing=false`.
-- **Acceso** Exige mutación, URL elegible, cupo y destino autorizado.
+- **Acceso** Exige mutación, URL elegible y destino autorizado. Comprueba el cupo de pestañas solo cuando conserva la de origen (`close_source_tab=false`).
 - **Efecto** Reabre la URL en otra pestaña y por defecto cierra la original. Informa ambos ID. Al crear el destino, si se omiten sus opciones usa el identificador resuelto como nombre y `target_color="#3b82f6"`.
 - **Límite** Rechaza un origen no migrable. No traslada las cookies del origen.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2305-L2322) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L8114-L8338)
@@ -293,17 +305,17 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 
 - **Entradas** `tab_id? entero`, `origin? texto`, `limit? entero(1..200)=50`, `clear? bool`
 - **Al omitir argumentos** `limit=50`, `clear=false`.
-- **Acceso** Comprueba pausa, origen y lectura si se indica la pestaña.
-- **Efecto** Ajusta `limit` a 1–200. Devuelve las notificaciones filtradas. Con `clear` elimina todas las coincidencias aunque la respuesta sea más corta.
-- **Límite** Un origen inválido o una pestaña en cuarentena impiden la consulta.
+- **Acceso** Rechaza la pausa, un filtro de origen inválido o un `tab_id` explícito sin lectura o en cuarentena. Con o sin ese filtro, cada entrada debe tener pestaña, permiso de lectura vigente, ausencia de cuarentena y origen permitido.
+- **Efecto** Ajusta `limit` a 1–200 y devuelve las coincidencias más recientes. Con `clear` elimina todas las coincidencias aunque la respuesta sea más corta.
+- **Límite** Sin `tab_id`, una entrada sin permiso se omite. Una lista vacía puede reflejar el filtro de acceso actual.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2627-L2644) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12429-L12499)
 
 ### `wait_for_notification`
 
 - **Entradas** `tab_id? entero`, `origin? texto`, `title_contains? texto`, `body_contains? texto`, `event_type? texto{shown, clicked, closed}`, `timeout_ms? entero(100..60000)=10000`
 - **Al omitir argumentos** `timeout_ms=10000`.
-- **Acceso** Comprueba pausa y, si hay pestaña, acceso de lectura y cuarentena.
-- **Efecto** Espera una notificación con los filtros solicitados.
+- **Acceso** Comprueba pausa y, si hay pestaña explícita, acceso de lectura y cuarentena. Al llegar un evento comprueba también su pestaña y origen.
+- **Efecto** Espera una notificación nueva. No busca en el historial. Compara el tipo y el origen normalizado, y busca las cadenas de título y cuerpo sin distinguir mayúsculas. Una misma entrada puede completar varias esperas.
 - **Límite** Rechaza un origen inválido y limita la espera a 100–60 000 ms. Al vencer devuelve `Timed out waiting for browser notification`.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2646-L2679) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12501-L12542)
 
@@ -312,7 +324,7 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 - **Entradas** `tab_id entero`, `limit? entero(1..200)=100`, `clear? bool`
 - **Al omitir argumentos** `limit=100`, `clear=false`.
 - **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
-- **Efecto** Devuelve entradas de consola y su cantidad, con `limit` ajustado a 1–200. Admite el vaciado solicitado.
+- **Efecto** Devuelve las últimas entradas de consola y su cantidad, con `limit` ajustado a 1–200. Con `clear=true` vacía todo el registro de la pestaña aunque la respuesta sea más corta.
 - **Límite** Deniega el acceso a la consola de una vista en cuarentena.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2681-L2689) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12544-L12586)
 
@@ -396,9 +408,9 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 ### `save_flow`
 
 - **Entradas** `flow objeto`
-- **Acceso** Valida la definición y la propiedad de una extensión existente.
+- **Acceso** Acepta `flow` como objeto o texto JSON de objeto. Valida la definición y la propiedad de una extensión existente.
 - **Efecto** Guarda y devuelve la definición.
-- **Límite** Impide sobrescribir un flujo de extensión por esta vía.
+- **Límite** Si no se obtiene un objeto devuelve `Missing object parameter 'flow'`. Impide sobrescribir un flujo de extensión por esta vía.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2789-L2795) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L13401-L13423)
 
 ### `delete_flow`
@@ -413,9 +425,9 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 
 - **Entradas** `flow_id? texto`, `flow? objeto`, `tab_id? entero`, `variables? objeto`, `open_new_tab? bool`, `wait? bool`, `close_tab_on_finish? bool`
 - **Al omitir argumentos** `open_new_tab=true`, `wait=true`, `close_tab_on_finish=false`.
-- **Acceso** Comprueba pausa y mutación cuando se aporta una pestaña.
+- **Acceso** Comprueba pausa y mutación cuando se aporta una pestaña. Acepta `flow` como objeto o texto JSON de objeto. La definición en línea tiene prioridad sobre `flow_id`.
 - **Efecto** Con `wait=false` responde con `started=true`, `run_id`, `status=running` y, si está disponible, `tab_id`. Con `wait=true` devuelve el registro final. Un estado diferente de `passed`, como `failed` o `cancelled`, produce `isError=true`.
-- **Límite** Un fallo al iniciar devuelve error de herramienta en las dos modalidades. El resultado `running` solo confirma el inicio.
+- **Límite** Sin objeto interpretable intenta usar `flow_id`. Una definición en línea que es objeto pero falla la validación detiene la ejecución. Un fallo al iniciar devuelve error de herramienta en las dos modalidades. El resultado `running` solo confirma el inicio.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2805-L2819) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L13442-L13523)
 
 ### `list_flow_runs`
@@ -508,7 +520,7 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 
 - **Entradas** `tab_id entero`, `name texto`, `arguments? objeto`, `confirm_consequential? bool=false`
 - **Al omitir argumentos** `confirm_consequential=false`.
-- **Acceso** Mutación WebMCP, política, integridad y documento vigente. El indicador del cliente no sustituye la autorización humana aplicable.
+- **Acceso** Mutación WebMCP, política, integridad y documento vigente. El indicador del cliente no sustituye la autorización humana aplicable. Acepta `arguments` como objeto o texto JSON de objeto. Omitido o nulo equivale a `{}`. Rechaza otros valores.
 - **Efecto** Inspecciona e invoca la herramienta de la página y depura el resultado.
 - **Límite** Falla si falta la herramienta o cambió el documento durante la inspección.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2907-L2930) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L14014-L14360)
@@ -519,7 +531,7 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 
 - **Entradas** `tab_id entero`, `kind? texto{markdown, text, webmcp_tool, screenshot}`, `label? texto`, `root_selector? texto`, `main_content_only? bool=true`, `include_links? bool=true`, `max_chars? entero=200000`, `tool_name? texto`, `arguments? objeto`, `redact_media? bool=false`
 - **Al omitir argumentos** `main_content_only=true`, `include_links=true`, `redact_media=false`, `kind="markdown"`, `max_chars=200000`.
-- **Acceso** Aplica la política del tipo elegido. WebMCP y captura de pantalla usan sus rutas propias.
+- **Acceso** Aplica la política del tipo elegido. WebMCP y captura de pantalla usan sus rutas propias. Acepta `arguments` como objeto o texto JSON de objeto. Omitido o nulo equivale a `{}`. Rechaza otros valores.
 - **Efecto** Conserva Markdown, texto, resultado de herramienta o PNG. Devuelve metadatos. Recorta texto a 2 MiB por caracteres UTF-8 completos y rechaza binarios de más de 8 MiB.
 - **Límite** El despacho rechaza `max_chars` fuera de 500–2 000 000. `webmcp_tool` exige herramienta. Una captura puede fallar al cambiar el documento.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L3097-L3156) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L14769-L15030)
@@ -641,8 +653,8 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 
 - **Entradas** `tab_id entero`, `credential_id texto`, `field texto{username, password, totp}`, `ref? texto`, `selector? texto`
 - **Acceso** Mutación, origen y contenedor válidos. Contraseña y TOTP requieren aprobación.
-- **Efecto** Rellena el campo en la página. Esos dos secretos ponen la vista en cuarentena.
-- **Límite** Aborta si cambian el origen o el contenedor durante la aprobación.
+- **Efecto** Intenta rellenar el campo. Al resolver la contraseña o el TOTP marca la vista antes de intentar el relleno. Un error posterior no revierte la cuarentena.
+- **Límite** Aborta si cambian el origen o el contenedor durante la aprobación. La falta del campo o un tipo de destino incompatible puede causar un error después de la marca.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L3016-L3043) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L16880-L17000)
 
 ### `login_with_credential`
@@ -650,7 +662,7 @@ Los límites de notificaciones, consola y solicitudes usan el [máximo común de
 - **Entradas** `tab_id entero`, `credential_id texto`, `username_ref? texto`, `username_selector? texto`, `password_ref? texto`, `password_selector? texto`, `totp_ref? texto`, `totp_selector? texto`, `submit_ref? texto`, `submit_selector? texto`, `wait_for_navigation? bool=true`
 - **Al omitir argumentos** `wait_for_navigation=true`.
 - **Acceso** Mutación, documento, origen, contenedor y aprobación de envío.
-- **Efecto** Rellena e intenta enviar. Devuelve `submitted`, `navigated` y `quarantined` tras un envío aceptado. Una navegación por sí sola no certifica el acceso a la cuenta.
+- **Efecto** Al resolver la contraseña o el TOTP marca la vista antes de buscar los campos. Un error posterior no revierte la cuarentena. Tras el envío devuelve `submitted`, `navigated` y `quarantined`. La navegación por sí sola no certifica el acceso a la cuenta.
 - **Límite** Aborta ante cambios durante la aprobación. Al vencer la espera de 4 segundos tras el envío responde con `navigated=false`. Un cierre o una denegación durante la espera se propagan como error.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L3045-L3095) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L17002-L17261)
 

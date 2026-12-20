@@ -34,7 +34,7 @@ EXPECTED = {
         "05b45176fe6e865b365b43d4cc8305c1bddcfa59e0c207ebbcbf925def657c95"),
     "migrate_tab_container": (2305, 2322, 8114, 8338, "migrate_tab_container",
         ('check_mcp_mutation_allowed', 'source_tab_closed', 'Source tab URL'),
-        "00c842f1b6475c140516394ce713e9090369fd883ad2e5ff4739fc12bc92ae71"),
+        "67de78567daa108097cf84cb72c9d3c72f110bf59431674c6dbb57eb074f3b62"),
     "switch_tab": (2324, 2330, 8074, 8092, "switch_tab",
         ('find_allowed_mcp_view', 'switched', 'mcp_denied_message'),
         "5f35693fd641c9ac4e9e4759c0fbc0443b9f511f4b86a97f9641662a4dbf174a"),
@@ -106,13 +106,13 @@ EXPECTED = {
         "597f899c5dc0c169b763813241d1dd17e42d82143a2306066b7808697702f2c7"),
     "list_notifications": (2627, 2644, 12429, 12499, "list_notifications",
         ('is_mcp_notification_origin_allowed', 'remove_all_matching(matches)', 'mcp_vault_quarantine_message'),
-        "a6e56384e2c52120fe1f2b755f07bee6f533a7fee6493490c35ba60e43ccaa5a"),
+        "7a4943b6c19f2b3edc312f99bac55a40de2e5c37d1836d8d4bdbfe221feb0ab2"),
     "wait_for_notification": (2646, 2679, 12501, 12542, "wait_for_notification",
         ('check_mcp_read_allowed', 'm_mcp_notification_waits', 'Timed out waiting for browser notification'),
-        "929689a1fd06d672b16fffa26202529ac0d3e1be8fe9a8e932df0694e6b70db5"),
+        "5ae03c5c287e167f3c75abeac48d511ba47ddef73ec72c445773ade34053b468"),
     "get_console_logs": (2681, 2689, 12544, 12586, "get_console_logs",
         ('check_mcp_read_allowed', 'logs', 'mcp_vault_quarantine_message'),
-        "c3f085ca0a89f0c77017f6f5d78e53226781dbc1523b214e58676534ba4c483f"),
+        "57c45f70c22e232de1ee72cedbdd1ea4c7f26e61601ab61a9fca9b4a52d01dc3"),
     "get_network_requests": (2691, 2700, 12588, 12650, "get_network_requests",
         ('check_mcp_read_allowed', 'entries->clear()', 'mcp_vault_quarantine_message'),
         "ed4725e79bbaf3c2b55733876e5333aa14a4b416b11c35910e1e8a0395368bfd"),
@@ -142,13 +142,13 @@ EXPECTED = {
         "7f7e78f4bdbc18e84118bb9dc54787ae3bc398e6632207dadc7448bcf4fd6276"),
     "save_flow": (2789, 2795, 13401, 13423, "save_flow",
         ('flow_store().get_flow', 'saved', 'Cannot overwrite extension-owned'),
-        "973a70aa47e49e240a983cd015298eeb737b4e3935eb14661a051ae1cb910669"),
+        "a51ae8331da58892b0098c9fd20709bb4fee3d79bce73c9a5070cb50cbdfd47f"),
     "delete_flow": (2797, 2803, 13425, 13440, "delete_flow",
         ('flow_store().get_flow', 'delete_flow(flow_id)', 'Failed to delete flow'),
         "1ed086ab9d293f4149521edeeb0cb613c61bdaaca08e4aee9a1c47369bbd4ec7"),
     "run_flow": (2805, 2819, 13442, 13523, "run_flow",
         ('check_mcp_mutation_allowed', 'start_run', 'Invalid inline flow'),
-        "e5c281a364970ef3229a509ddf3397ee66e811d05d7293c3b0fc29a8e697a0ce"),
+        "4a24f43b5966b3ec16e699e5b4c36d5c2fa04a6ae200fbc5da9f305d982e45b2"),
     "list_flow_runs": (2821, 2828, 13525, 13544, "list_flow_runs",
         ('check_mcp_read_allowed', 'runs', 'is_view_mcp_secret_tainted'),
         "b47020befa8c049129fbee9590e2f8008a5b726079f45432896c86ba0032fc55"),
@@ -181,10 +181,10 @@ EXPECTED = {
         "436f797810f526abcab365439851ed9ca174e26eb8b853c55b798a5224bbb948"),
     "call_page_tool": (2907, 2930, 14014, 14360, "call_page_tool",
         ('check_mcp_mutation_allowed', 'call_page_tool_impl', 'WebMCP document changed'),
-        "db59a183c959473fa2d85271b70d34045e2ed76ff352cab8d9fa343618615a27"),
+        "8a8a410890dd6fa5b0bd873ae0f9954a5360db400b5782aa5dea4b31643634e5"),
     "capture_tab_artifact": (3097, 3156, 14769, 15030, "capture_tab_artifact",
         ('call_page_tool_impl', 'store_and_finish', 'requires tool_name'),
-        "1031a3e93dcc5b38294f95fca7b9e01316331db6027d95930fa49cc30721e894"),
+        "a0b4aa85f6fe59bcec10108158c990bbc5d449df3e6ab9bacd8ed4000b969eeb"),
     "list_tab_artifacts": (3158, 3168, 15032, 15051, "list_tab_artifacts",
         ('check_mcp_artifact_source_container_allowed', 'artifacts', 'is_mcp_artifact_quarantined'),
         "96b703d7b849f7b157803a84764910c7ec4acab39d092ff0da45bf5fc18e4663"),
@@ -226,10 +226,10 @@ EXPECTED = {
         "80e095b948dfa92cedc253f10f773b10d1a226438f2be5335841a08558de9650"),
     "fill_credential": (3016, 3043, 16880, 17000, "fill_credential_tool",
         ('request_mcp_user_approval', 'mark_view_mcp_secret_tainted', 'origin or container changed'),
-        "dec52826157dcd252c2db04f67060a634d0f0c3beca8f5f09611b03cb64ac814"),
+        "698430f97d2f2b3f0458d7b147f278fbdfae494af77a697cec2513353fbb718b"),
     "login_with_credential": (3045, 3095, 17002, 17261, "login_with_credential_tool",
         ('request_mcp_user_approval', 'submitted: true', 'Navigation timeout'),
-        "f40cf98bbafddd22168a7907e023d12977f3cc367d5067dcebb68a6046646fe5"),
+        "007ffc220a5076023ef20f4ccc856da3c85b486edb543f2461374338099f466d"),
     "get_guest_screen": (2203, 2211, 9935, 10057, "control_unkernel_desktop",
         ('validate_mcp_view_visible', 'untrusted_visual_content', 'get_guest_screen takes no arguments'),
         "c2ac47ab868683c6319a5fe65f8fce3ecfcd11d422ff4b69ee1c70b38e8aab5c"),
@@ -533,6 +533,89 @@ class Operations(unittest.TestCase):
                      "e.top_level_document_id != active_top_level_document_id_for_mcp_view(tab_id)",
                      "!mcp_network_response_may_be_captured(e.source_origin, view->url())"):
             self.assertIn(term, implementation("capture_network_response"))
+
+    def test_tab_capacity_and_buffer_scope(self):
+        def impl(name):
+            _, _, first, last, *_ = EXPECTED[name]
+            return "\n".join(self.app.splitlines()[first - 1:last])
+
+        self.assertIn("if (!close_source_tab && list_allowed_tabs().size() >= policy.max_tabs)",
+                      impl("migrate_tab_container"))
+        self.assertIn("solo cuando conserva la de origen (`close_source_tab=false`)", self.parts["migrate_tab_container"])
+        logs = impl("get_console_logs")
+        self.assertLess(logs.index("entries->size() - clamped_limit"), logs.index("entries->clear()"))
+        self.assertRegex(logs, r"if \(clear\)\s+entries->clear\(\);")
+        self.assertIn("vacía todo el registro de la pestaña", self.parts["get_console_logs"])
+        notices = impl("list_notifications")
+        before, matches = notices.split("auto matches =", 1)
+        self.assertIn("check_mcp_read_allowed(*tab_id,", before)
+        self.assertIn("is_view_mcp_secret_tainted(*tab_id)", before)
+        for check in ("!entry.tab_id.has_value()", "check_mcp_read_allowed(*entry.tab_id,",
+                      "is_view_mcp_secret_tainted(*entry.tab_id)", "!is_mcp_notification_origin_allowed(entry.origin, policy)"):
+            self.assertLess(matches.index(check), matches.index("return false;"))
+        self.assertIn("m_mcp_notifications.remove_all_matching(matches)", matches)
+        self.assertIn("Con o sin ese filtro, cada entrada", self.parts["list_notifications"])
+        event = self.app.split("void Application::handle_browser_notification_event(", 1)[1].split("\n}", 1)[0]
+        for witness in ("allowed_context = entry.tab_id.has_value()", "m_mcp_notification_waits",
+                        "matched_wait_ids.append(wait_id)", "finish_mcp_notification_wait(wait_id,"):
+            self.assertIn(witness, event)
+        self.assertEqual(event.count("CaseSensitivity::CaseInsensitive"), 2)
+        self.assertNotIn("m_mcp_notifications", impl("wait_for_notification"))
+        self.assertIn("No busca en el historial", self.parts["wait_for_notification"])
+
+    def test_object_input_compatibility_and_flow_selection(self):
+        def dispatch(name):
+            first, last, *_ = EXPECTED[name]
+            return "\n".join(self.cpp.splitlines()[first - 1:last])
+
+        extract = self.cpp.split("auto extract_flow_value =", 1)[1].split("return {};", 1)[0]
+        for token in ('args.get_object("flow"sv)', 'args.get_string("flow"sv)', 'JsonValue::from_string(*flow_str)',
+                      '!parsed.is_error() && parsed.value().is_object()'):
+            self.assertIn(token, extract)
+        for name in ("save_flow", "run_flow"):
+            self.assertIn("extract_flow_value(arguments)", dispatch(name))
+            self.assertIn("`flow` como objeto o texto JSON de objeto", self.parts[name])
+        self.assertIn("Missing object parameter 'flow'", dispatch("save_flow"))
+        self.assertIn("move(inline_flow)", dispatch("run_flow"))
+        runner = read_git(ROOT, "show", NATIVE + ":Libraries/LibWebView/Automation/FlowRunner.cpp").decode()
+        self.assertIn("if (request.inline_flow.has_value())", runner)
+        self.assertIn("} else if (request.flow_id.has_value())", runner)
+        self.assertIn("Either 'flow_id' or inline 'flow' must be provided", runner)
+        self.assertIn("val.is_number() || val.is_bool()", self.app)
+        self.assertIn("request.variables.set(key, val.serialized())", self.app)
+        self.assertIn("omite valores nulos, objetos y listas", self.doc)
+        for name in ("call_page_tool", "capture_tab_artifact"):
+            with self.subTest(name=name):
+                handler = dispatch(name)
+                for token in ('JsonObject tool_args;', 'arguments.get_object("arguments"sv)',
+                              'arguments.get_string("arguments"sv)', "JsonValue::from_string(*arg_str)",
+                              'parsed.is_error() || !parsed.value().is_object()', 'tool_args = parsed.release_value().as_object()',
+                              'arguments.has("arguments"sv) && !arguments.get("arguments"sv)->is_null()'):
+                    self.assertIn(token, handler)
+                self.assertEqual(handler.count("Parameter 'arguments' must be"), 2)
+                self.assertIn("`arguments` como objeto o texto JSON de objeto", self.parts[name])
+                self.assertIn("Omitido o nulo equivale a `{}`", self.parts[name])
+
+    def test_secret_mark_precedes_field_or_form_error(self):
+        for name, marks, failure in (
+            ("fill_credential", ["resolved.value()"], "Refusing to inject password into non-password input"),
+            ("login_with_credential", ["*password_val", "*totp_val"], "No matching login inputs found on page")
+        ):
+            with self.subTest(name=name):
+                _, _, first, last, *_ = EXPECTED[name]
+                handler = "\n".join(self.app.splitlines()[first - 1:last])
+                for secret in marks:
+                    mark = handler.index(f"mark_view_mcp_secret_tainted(tab_id, {secret})")
+                    self.assertLess(handler.index("resolve_field_value("), mark)
+                    self.assertLess(mark, handler.index(failure))
+                    self.assertLess(mark, handler.index("execute_mcp_js_json("))
+                self.assertNotIn("clear_view_mcp_secret_taint(", handler)
+                self.assertIn("Un error posterior no revierte la cuarentena", self.parts[name])
+        taint = self.app.split("void Application::mark_view_mcp_secret_tainted(", 1)[1].split("\n}", 1)[0]
+        for effect in ("m_mcp_secret_tainted_views.set(view_id)", "m_mcp_snapshot_baselines.remove(view_id)",
+                       "entry.response_body.clear()", "art.tainted = true", "art.granted_to_app_mode = false",
+                       "m_mcp_notifications.remove_all_matching"):
+            self.assertIn(effect, taint)
 
 
 if __name__ == "__main__":

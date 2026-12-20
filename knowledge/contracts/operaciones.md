@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_operations.py
-tests_sha256: 'a52d753ffcb1ba6b421c7d5cc8abbd1459295ef3c49c2c50d845f157d997aa99'
+tests_sha256: '119a94528c17b1f52c7dd77875eabd2b34f3fb02915ce363890f98332f5aaee3'
 touch_only: ['knowledge/architecture/operaciones.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']
@@ -46,7 +46,7 @@ Conservá la distinción entre declarar, autorizar y ejecutar. Al actualizar una
 
 `python -m unittest knowledge/checks/test_operations.py`
 
-Lee el C++ de origen, contrasta los nombres y los parámetros obligatorios, comprueba la ruta al delegado y tres fragmentos seleccionados por operación. Contrasta además los valores escalares extraídos del despacho y las restricciones anidadas de los flujos. Hay comprobaciones específicas para bloqueo de lectura por credenciales, plazos de espera, vista previa y finalización de flujos. Las demás condiciones tienen cobertura estática parcial. Las huellas por ficha y por bloque anidado advierten de cambios en la descripción revisada. La concordancia semántica completa requiere leer el código. La [reproducción desde el constructor](../architecture/operaciones.md#cómo-reproducir-el-listado) compara además tipos, límites, enumeraciones y valores predeterminados declarados contra la exportación nativa. El comando ordinario funciona sin compilador y no incluye esa exportación. La interacción real requiere además las pruebas propias del componente.
+Lee el C++ de origen, contrasta los nombres y los parámetros obligatorios, comprueba la ruta al delegado y tres fragmentos seleccionados por operación. Contrasta además los valores escalares extraídos del despacho y las restricciones anidadas de los flujos. Se comprueban el orden de la cuarentena y los errores, el alcance del borrado, la selección de flujos, las entradas JSON, los plazos, los límites de red y la vista previa. Las demás condiciones tienen cobertura estática parcial. Las huellas por ficha y por bloque anidado advierten de cambios en la descripción revisada. La concordancia semántica completa requiere leer el código. La [reproducción desde el constructor](../architecture/operaciones.md#cómo-reproducir-el-listado) compara además tipos, límites, enumeraciones y valores predeterminados declarados contra la exportación nativa. El comando ordinario funciona sin compilador y no incluye esa exportación. La interacción real requiere además las pruebas propias del componente.
 
 ## Constraints
 
