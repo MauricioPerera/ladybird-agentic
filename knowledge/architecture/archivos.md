@@ -7,6 +7,12 @@ tags: ['audio', 'folio', 'adjuntos']
 
 # Archivos, audio y puente de Folio
 
+## Alcance de esta evidencia y versión de voz
+
+Las rutas y pruebas históricas de esta página describen el servicio `e40cf58b`. Para una instalación posterior, identificá la revisión efectiva y seguí la [validación por componente](../validacion.md) antes de diagnosticar un documento de audio.
+
+En el despliegue con Cohere Nano, la especificación y las pruebas de la variante acompañan al instalador en `Tools/Hostinger/voz.md` y `Tools/Hostinger/test_voice.py`. Para verificar esa versión, leé los archivos de la revisión fijada por el Compose. El envío de un audio como documento conserva su tipo de transporte y usa la cola de audio en el contexto privado. El motor principal puede recurrir a Whisper. Cotejá el identificador del mensaje y la huella del archivo por separado. El [acuse de entrega](./seguimiento.md) y el aviso que el agente dirige al titular requieren comprobaciones distintas.
+
 ## Adquisición, publicación y lectura del adjunto
 
 El publicador exige un `messageId` textual de 1 a 256 unidades UTF-16 inclusive. Un ID vacío o de 257 unidades se descarta antes de crear trabajo. [Admisión del ID](https://github.com/MauricioPerera/ladybird-agentic/blob/e40cf58bdb1b48a66489eab264e4bd42834ebc66/Tools/PrivateMcpDot/Deployment/sources/ladybird-dot-forwarder/dot-attachment-forwarding.mjs#L209-L226)
