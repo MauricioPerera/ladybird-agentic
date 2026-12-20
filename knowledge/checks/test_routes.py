@@ -600,6 +600,11 @@ class Routes(unittest.TestCase):
             "| Sobre excesivo | Los metadatos solos exceden el límite | No cabe el sobre. Si alcanza al broker, queda terminal sin recibo | `test_recipient_and_receipts` |",
             "| Callback | Aceptación 202, repetición y cambio de generación | Un recibo por suscripción, generación y evento aceptado | `test_recipient_and_receipts` |",
         ]
+        self.assertIn(
+            "Un 2xx interno puede corresponder a un rechazo definitivo. "
+            "Para acreditar aceptación hace falta el recibo de esa suscripción, generación y evento "
+            "o su callback correlacionado. Un turno y sus efectos requieren evidencia del cliente.", contract)
+        self.assertNotIn("Un 2xx interno acredita que Dot recibió", contract)
         self.assertEqual([s for s in contract.splitlines() if s.startswith("| ")][2:], expected)
         for row in expected:
             self.assertTrue(callable(getattr(self, row.split("`")[-2])))

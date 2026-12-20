@@ -1,5 +1,6 @@
 """Verify catalogue claims against pinned C++, HEAD and the working tree offline."""
 import os
+import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -228,3 +229,16 @@ class Catalog(unittest.TestCase):
         self.assertEqual(links, [(name, URL + "#L" + str(line)) for name, line in methods])
         self.assertRegex(handler, r'build_tool_definitions\(m_server->m_delegate\.webmcp_only_mode\(\), m_server->m_delegate\.unkernel_desktop_control_enabled\(\)\)')
         self.assertRegex(handler, r'dispatch_tool_call\(move\(id\), \*tool_name, arguments\)')
+
+    def test_reviewed_descriptions(self):
+        names = {name for group in SECTIONS.values() for name in group}
+        rows = [m[0] for m in re.finditer(r"(?m)^- \[`(\w+)`\]\([^\n)]+\) [^\n]+$", self.doc)
+                if m[1] in names]
+        self.assertEqual(len(rows), len(names))
+        self.assertIn("Enumera las pestañas accesibles.", next(l for l in rows if "[`list_tabs`]" in l))
+        branch = self.pinned.split('if (tool_name == "list_tabs"sv) {', 1)[1].split("\n        }", 1)[0]
+        self.assertIn("delegate.list_allowed_tabs()", branch)
+        self.assertIn('payload.set("tabs"sv', branch)
+        self.assertNotIn("delegate.close_tab(", branch)
+        self.assertEqual(hashlib.sha256("\n".join(rows).encode("utf8")).hexdigest(),
+                         "39feac2e747416cbec1cb5bb85861f731a5d92cc3da11aa6c07d9f212793347b", "Check the reviewed operation descriptions against the delegates")

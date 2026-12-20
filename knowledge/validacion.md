@@ -7,7 +7,7 @@ tags: ['kdd', 'validacion']
 
 # Validación y mantenimiento de KDD
 
-El [modo 2 de KDD](https://github.com/MauricioPerera/KDD/blob/efd4a04f24264d510b2cca09373e52e4abed0cb5/README.md#L126-L149) permite documentar un proyecto existente. Este mapa usa el validador oficial de la revisión enlazada. Las pruebas caracterizan esa implementación, incluidas sus limitaciones. El [índice](./index.md) distingue los siete contratos.
+El [modo 2 de KDD](https://github.com/MauricioPerera/KDD/blob/efd4a04f24264d510b2cca09373e52e4abed0cb5/README.md#L126-L149) permite documentar un proyecto existente. Este mapa usa el validador oficial de la revisión enlazada. Las pruebas caracterizan esa implementación, incluidas sus limitaciones. El [índice](./index.md) distingue los trece contratos.
 
 ## Preparación desde la raíz
 
@@ -35,15 +35,20 @@ python -B knowledge/checks/test_inventory.py --receipt ../kdd-casos.json
 
 El [inventario](./contracts/verificacion.md) es una lista revisada independiente de los contratos encontrados. Revisa las páginas, la correspondencia entre tarea, prueba y alcance, las huellas y los métodos obligatorios. El ejecutor oficial `python-unittest` recibe el módulo explícito de cada contrato y rechaza archivos ausentes, omitidos o con cero casos. El último comando coteja los identificadores efectivos por contrato. La huella de método del comprobante identifica la ejecución. La aprobación del contenido de la prueba se revisa en Git y por su sello.
 
+La comprobación ordinaria compara los objetos nativos enlazados contra `HEAD` y el contenido local de los archivos presentes. Normaliza CRLF solo al cotejar copias de trabajo. Admite un árbol disperso. No detecta en el árbol sin confirmar la ausencia de un archivo que podría estar sin materializar. El diff entre commits detecta su eliminación. Cada contrato conserva una huella independiente del texto de `Invariants` y las fichas de operaciones tienen controles de fuente y de integridad. Un cambio deliberado exige leer primero la implementación y decidir si cambió la obligación. Después de esa revisión se pueden actualizar las pruebas y sus sellos en el mismo cambio.
+
 El flujo manual **KDD Ladybird** comprueba el inventario antes de ejecutar la acción oficial con las pruebas activas. El comprobante detallado se genera con los comandos locales. El flujo se lanza a demanda. Los cambios en otras ramas no lo activan automáticamente.
 
-Las pruebas usan objetos Git, Node y SQLite en memoria. Ejecutan partes concretas de las variantes fijadas con entradas de prueba. No arrancan el navegador, acceden a una cuenta ni envían mensajes. Para verificar una instalación se requiere evidencia separada del despliegue, el receptor y la acción del agente. Consultá [la cadena de entrega](./architecture/whatsapp.md).
+Las pruebas usan objetos Git, Node y SQLite en memoria o en archivos temporales. Ejecutan partes concretas de las variantes fijadas con entradas de prueba. No arrancan el navegador, acceden a una cuenta ni envían mensajes. Para verificar una instalación se requiere evidencia separada del despliegue, el receptor y la acción del agente. Consultá [la cadena de entrega](./architecture/whatsapp.md).
 
 ## Qué comprobar según el cambio
 
 | Cambio | Qué falla si hay deriva | Evidencia que requiere otro entorno |
 | --- | --- | --- |
 | [Catálogo](./contracts/catalogo.md) y [navegador](./contracts/nativo.md) | Identidad de herramientas, filtros y despacho, resultados y límites verificados en las fuentes, casos JavaScript de aprobación. | El comportamiento del binario, la UI y una sesión real en el sitio de destino. |
+| [Operaciones](./contracts/operaciones.md) y [variantes](./contracts/variantes.md) | Parámetros, modos, resultados revisados, sesión, alcance y cambios de protocolo. | [Exportación desde el constructor](./architecture/operaciones.md#cómo-reproducir-el-listado) y efectos en una pestaña real. |
+| [Persistencia](./contracts/persistencia.md) y [transferencias](./contracts/transferencias.md) | Separación de directorios, esquemas y migraciones, reapertura de bases, límites de descarga y grabación. | Restaurar un perfil en una máquina, transferir datos por la red y grabar medios. |
+| [Identidad](./contracts/identidad.md) y [seguimiento](./contracts/seguimiento.md) | Renovación, revocación, aprobación, recibo por destinatario, generación y mensaje. | Verificar la interacción humana y el turno del cliente en un entorno desplegado. |
 | [WhatsApp](./contracts/eventos.md) y [entrega](./contracts/entrega.md) | Decisiones de observadores y colas, límites y permisos, aceptación, lógica de recibos y reglas de recuperación. | La entrega a una suscripción en uso, actividad efectiva de Dot, lectura remota de Folio o copia en Drive. |
 | [Servicios](./contracts/servicios.md) y [citas](./contracts/trazabilidad.md) | Digest y asignaciones por servicio, referencias inválidas y cambios de versión fuera del mapa. | Los valores instalados después de sustituir plantillas, las transformaciones externas y los perfiles activos. |
 
@@ -70,7 +75,7 @@ Desde el checkout de desarrollo con el índice actualizado, importá el commit c
 | Conector y herramientas de Hostinger | `e40cf58b` | `python -B knowledge/checks/test_sources.py --compare services SHA_CANDIDATO` |
 | Los anteriores más la entrada Compose | `35214717` | `python -B knowledge/checks/test_sources.py --compare compose SHA_CANDIDATO` |
 
-El comando compara objetos de Git en las rutas indicadas. Devuelve 0 si son iguales y 1 con las rutas diferentes si hay deriva. Una revisión ausente o una lectura fallida también detiene el proceso. Los cambios locales sin confirmar quedan fuera de esta comparación. El catálogo compara además el archivo C++ del árbol de trabajo con la fuente fijada. Compará por separado cualquier transformación de Pioneros o del proveedor que se aplique a esos objetos.
+El comando compara objetos de Git en las rutas indicadas. Devuelve 0 si son iguales y 1 con las rutas diferentes si hay deriva. Una revisión ausente o una lectura fallida también detiene el proceso. Los cambios locales sin confirmar quedan fuera de esta comparación. La comprobación ordinaria incluye también las copias de las fuentes nativas citadas cuando están presentes en el árbol de trabajo. Compará por separado cualquier transformación de Pioneros o del proveedor que se aplique a esos objetos.
 
 ## Mantener el mapa
 

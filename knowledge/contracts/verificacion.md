@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_inventory.py
-tests_sha256: '3bae645ae8d9dd11b354ec481897013ca7d90d08cd97e3db757c2d65e1211988'
+tests_sha256: 'b2307754eeab80f48136f64724f6c2870a610b30c9e4aed3a976d01da9b524ab'
 touch_only: ['knowledge/validacion.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']
@@ -30,7 +30,7 @@ registro revisado → contratos, tareas, alcance permitido, módulo y casos obli
 
 ## Invariants
 
-Cada obligación conserva su identificador, módulo, conjunto de pruebas, archivos objetivo y restricciones. Tanto el comando como la lista de pruebas apuntan al único módulo sellado.
+Cada obligación conserva su identificador, módulo, conjunto de pruebas, archivos objetivo y restricciones. Tanto el comando como la lista de pruebas apuntan al único módulo sellado. La sección normativa de cada contrato coincide con el texto revisado. Una huella comprueba su integridad. Para decidir si el contenido es correcto hay que cotejarlo con las pruebas y el código.
 
 ## Examples
 

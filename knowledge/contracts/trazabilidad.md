@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_sources.py
-tests_sha256: 'fa4be7fb290456810e7c7c0880ff63bbce6e67c0dd7e78f4b05d96025f07d73b'
+tests_sha256: '23c95bb64449c1c0c26a137db74885c1238dbd3cec89102316ce44ef44eed344'
 touch_only: ['knowledge/index.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']
@@ -30,7 +30,7 @@ nodo OKF → documento local o revisión Git, ruta y rango de líneas
 
 ## Invariants
 
-El índice enlaza cada nodo. Los enlaces técnicos usan SHA completos aprobados de Ladybird Agentic, Pioneros o KDD. Toda referencia se clasifica antes de aceptar su forma.
+El índice enlaza cada nodo. Los enlaces técnicos usan SHA completos aprobados de Ladybird Agentic, Pioneros o KDD. Toda referencia se clasifica antes de aceptar su forma. Los archivos nativos citados de la revisión base, salvo Markdown y reStructuredText, se comparan con el commit candidato y con sus copias locales presentes. Una diferencia exige revisión explícita.
 
 ## Examples
 
