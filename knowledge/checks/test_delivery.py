@@ -4,6 +4,7 @@ import ast
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -400,3 +401,70 @@ class Delivery(unittest.TestCase):
                              "if(result.found[i]===null){metric('no_longer_due');continue}",
                              "if(permitted(e.timestamp)&&authorized(e))offer(e,true)", "arm(Date.now()+660000)",
                              "for(let attempt=1;attempt<=3;attempt++)", "recovery_of:id")
+
+    def test_delivery_retry_clocks(self):
+        docs = section("dot", "De la cola al receptor")
+        self.assert_claims(table_row(docs, "Retirada o suspensión"),
+                           "Ante fallos reintentables en los intentos 1 a 4, espera 5, 15, 60 y 180 segundos respectivamente.")
+        forward = deployed("ladybird-dot-forwarder", "dot-forwarder.mjs")
+        reserve = deployed("ladybird-dot-forwarder", "event-queue-suspension.mjs")
+        limit = int(re.search(r"queueDeliveryAttemptLimit = (\d+)", reserve)[1])
+        self.assert_sequence(reserve, "UPDATE events SET attempts=attempts+1", "RETURNING attempts")
+        self.assert_sequence(forward, "queueSuspension.expireDue(", "queueSuspension.reserveAttempt(row.id)",
+                             "const waits = ", "if (attempt >= queueDeliveryAttemptLimit)",
+                             'queueSuspension.retire(row.id, "retry_exhausted")', "continue;",
+                             "waits[Math.min(attempt - 1, waits.length - 1)]")
+        configured = re.search(r"const waits = \[([^\]]+)\]", forward)[1]
+        waits = [math.prod(int(factor) for factor in term.split("*")) for term in configured.split(",")]
+        self.assertEqual(waits, [5000, 15000, 60000, 180000, 600000])
+        self.assertEqual([waits[n-1] if n < limit else None for n in range(1, 6)],
+                         [5000, 15000, 60000, 180000, None])
+        bridge = deployed("ladybird-folio-bridge", "personal.py")
+        formula = next(n for n in ast.walk(ast.parse(bridge)) if isinstance(n, ast.Call)
+                       and ast.unparse(n).startswith("min(900,"))
+        expr = compile(ast.Expression(formula), "personal.py", "eval")
+        self.assertEqual([eval(expr, {"__builtins__": {}, "min": min}, {"attempts": n}) for n in range(10)],
+                         [5, 10, 20, 40, 80, 160, 320, 640, 900, 900])
+        self.assertIn("5, 10, 20, 40, 80, 160, 320, 640 y luego 900", section("archivos", "Recorrido del texto y del audio"))
+
+    def test_attachment_offer_parts_and_enqueue(self):
+        docs = section("archivos", "Adquisición, publicación y lectura del adjunto")
+        self.assert_claims(table_row(docs, "Pendiente"),
+                           "Si ya hay un resultado listo o no disponible y falla su encolado, vuelve a intentar a los 4 segundos.")
+        self.assertIn("de 4, 12, 30 y luego 60 segundos", table_row(docs, "Pendiente"))
+        self.assertIn("messageId textual de 1 a 256 unidades UTF-16", docs)
+        self.assert_claims(table_row(docs, "Listo"),
+                           "Una parte corta, una codificación no canónica o una huella distinta impiden declarar listo el archivo.")
+        src = deployed("ladybird-dot-forwarder", "dot-attachment-forwarding.mjs")
+        self.assert_sequence(src, 'typeof event.messageId !== "string"', "!event.messageId", "event.messageId.length > 256",
+                             "return;", "put.run(")
+        limit = int(re.search(r"event.messageId.length > (\d+)", src)[1])
+        for candidate, expected in [("", False), ("x"*256, True), ("x"*257, False), ("\U0001f331"*128, True), ("\U0001f331"*129, False)]:
+            self.assertEqual(0 < len(candidate.encode("utf-16-le"))//2 <= limit, expected)
+        self.assert_sequence(src, "partBytes = 196608", "!/^[A-Za-z0-9+/]{43}=$/.test(metadata.filehash)",
+                             "!/^[A-Za-z0-9+/]+={0,2}$/.test(part)", 'Buffer.from(part, "base64")',
+                             "binary.length !== Math.min(partBytes, metadata.size - offset)",
+                             'binary.toString("base64") !== part', "digest.update(binary)",
+                             'metadata.filehash !== sha.toString("base64")')
+        for part, size, expected in [("YQ==", 1, True), ("YR==", 1, False), ("YQ==", 2, False)]:
+            raw = base64.b64decode(part, validate=True)
+            self.assertEqual(len(raw) == size and base64.b64encode(raw).decode() == part, expected)
+        self.assert_sequence(src, 'if (file?.status === "ready")', "await retire(file);", "retry.run(Date.now() + 4000",
+                             'file?.status === "too_large" || Date.now() - row.received >= 30 * 60_000',
+                             "else retry.run(Date.now() + 4000", "const waits = [4_000, 12_000, 30_000, 60_000]",
+                             "waits[Math.min(row.attempts, waits.length - 1)]")
+
+    def test_resource_exact_keys(self):
+        docs = section("dot", "Transportes y filtros")
+        self.assertIn("Una séptima clave invalida la entrega.", table_row(docs, "Webhook de recursos nativos"))
+        self.assertIn("additionalProperties: false", section("dot", "Alta y renovación en Personal"))
+        registration = deployed("codex-webhook", "mcp-events.ts")
+        self.assert_sequence(registration, "const filter = z.strictObject({", "const resourceFilter = z.strictObject({")
+        src = deployed("codex-webhook", "resource-event-contract.mjs")
+        self.assertIn('Object.keys(value).every(key => ["topic", "containerId", "resourceUri"].includes(key))', src)
+        self.assert_sequence(src, "Object.keys(value).length === 6", "Object.keys(value).every(key =>", "].includes(key)")
+        allowed = set(re.findall(r'"(\w+)"', src.split("Object.keys(value).length === 6")[1].split("].includes(key)")[0]))
+        exact = {"source", "tipo", "containerId", "resourceUri", "recipient_subscription_id", "recipient_generation"}
+        self.assertEqual(allowed, exact)
+        for keys, expected in [(exact, True), (exact | {"extra"}, False), (exact - {"tipo"}, False)]:
+            self.assertEqual(len(keys) == 6 and keys <= allowed, expected)

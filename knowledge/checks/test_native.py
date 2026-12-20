@@ -240,6 +240,17 @@ class NativeArchitecture(unittest.TestCase):
                       "cancel_all_mcp_approvals()", "m_flow_runner->cancel_mcp_runs",
                       "clear_mcp_network_intercept_rules()", "destroy_all_ephemeral_containers()",
                       "m_mcp_tab_artifacts.clear()")
+        tokens = self.claim(section, "La función `on_mcp_session_closed` vacía los artefactos sin vaciar explícitamente el mapa de tokens de previsualización.")
+        self.claim(section, "devuelve HTTP 404 con `Artifact no longer exists`.")
+        self.evidence(tokens, APP, 7849, 7857, "on_mcp_session_closed()", "m_mcp_tab_artifacts.clear()")
+        ending = pinned(APP).split("void Application::on_mcp_session_closed()", 1)[1].split("\n}", 1)[0]
+        self.assertNotIn("m_mcp_preview_tokens", ending)
+        self.assertNotIn("stop_mcp_artifact_preview_server", ending)
+        self.evidence(tokens, APP, 16039, 16055, "m_mcp_preview_tokens.get(token)",
+                      'send_text(404, "Preview token expired or unknown"sv)',
+                      "m_mcp_tab_artifacts", 'send_text(404, "Artifact no longer exists"sv)')
+        self.evidence(tokens, APP, 16114, 16120, "stop_mcp_artifact_preview_server", "m_mcp_preview_tokens.clear()")
+        self.evidence(tokens, APP, 15066, 15074, "m_mcp_tab_artifacts.clear()", "m_mcp_preview_tokens.clear()")
         self.evidence(paragraph, MCP, 1689, 1695,
                       'find_header(request, "Mcp-Session-Id"sv)', "m_server->session_id()",
                       'send_http_text_error(404, "Invalid or expired Mcp-Session-Id"')
@@ -492,6 +503,7 @@ class NativeArchitecture(unittest.TestCase):
         self.evidence(modes, APP_MODE + "AppManifest.cpp", 211, 238,
                       'get_bool("allowWebMCP"sv)', 'else if (*access == "webmcp-only"sv)',
                       "mcp.access == AppMCPAccess::WebMCPOnly && !mcp.allow_webmcp")
+        self.claim(section, "App Mode usa SQLite para almacenar pares clave-valor de forma persistente. Serializa cada valor como JSON. El almacén se crea si el manifiesto permite el almacenamiento y SQLite está habilitado.")
         storage = self.claim(section, "Las llamadas `kv.*` devuelven 403 si el manifiesto deniega el permiso y 503 si lo permite pero el almacén SQLite no está disponible.")
         self.claim(section, "Las claves deben tener entre 1 y 256 bytes y excluir el byte NUL. Cada valor JSON serializado admite hasta 4 MiB y el listado devuelve hasta 10.000 claves.")
         self.evidence(storage, APP_MODE + "AppModeServer.cpp", 3119, 3122,

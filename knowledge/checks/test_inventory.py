@@ -28,6 +28,9 @@ REQUIRED_CASES = {
         "Catalog.test_protocol_symbols_and_links",
     ],
     "delivery": [
+        "Delivery.test_delivery_retry_clocks",
+        "Delivery.test_attachment_offer_parts_and_enqueue",
+        "Delivery.test_resource_exact_keys",
         "Delivery.test_manifest_rejects_modified_content",
         "Delivery.test_sse_limits",
         "Delivery.test_webhook_input_boundaries",
@@ -75,6 +78,7 @@ REQUIRED_CASES = {
         "Routes.test_selected_filters_and_text_limits",
         "Routes.test_bridge_direction_fields_and_effective_scope",
         "Routes.test_attachment_selection_and_ack",
+        "Routes.test_attachment_job_admission",
         "Routes.test_bridge_order_and_permission_boundary",
         "Routes.test_inbox_models",
         "Routes.test_recipient_and_receipts",

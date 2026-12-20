@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_native.py
-tests_sha256: '2cdc2fdd634f895686d66f8f862ec2bc7490fd6cccd8a9580f6af48b199646b7'
+tests_sha256: 'f1d68f87e6a01941802a1594ceea1aa66433ae837f935abcb0351c02a9a8e760'
 touch_only: ['knowledge/architecture/navegador.md', 'knowledge/architecture/automatizacion.md', 'knowledge/architecture/artefactos.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib', 'Node 24']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']

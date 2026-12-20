@@ -301,6 +301,21 @@ class Routes(unittest.TestCase):
                 assert.deepEqual([row.kind,row.scope,row.sent,row.self],[kind,"group",true,false]);
             }
             assert.equal(read(model(self)).self,true);
+            for (const suffix of ["c.us","s.whatsapp.net","lid","g.us"]) {
+                const found=read(model("peer@"+suffix,false,0,"chat"));
+                assert.equal(found.scope,suffix==="g.us"?"group":"direct");
+            }
+            assert.equal(read(model("peer@unknown",false)),undefined);
+            assert.equal(read({...model(),chat:{contact:{isMe:true}}}).self,true);
+            assert.equal(read({...model(),chat:{contact:{id:self}}}).self,true);
+            me.getMaybeMeLidUser=()=>"lid@lid";
+            me.getMaybeMePnUser=()=>"pn@s.whatsapp.net";
+            assert.equal(read(model()).account,"pn@s.whatsapp.net");
+            for(const address of ["lid@lid",self,"pn@s.whatsapp.net"]) assert.equal(read(model(address)).self,true);
+            delete me.getMaybeMePnUser; assert.equal(read(model()).account,self);
+            delete me.getMaybeMeUser; assert.equal(read(model()).account,"lid@lid");
+            delete me.getMaybeMeLidUser; assert.equal(install(1000,true),null);
+            me.getMaybeMeUser=()=>self;
             assert.equal(read(model(other,null)),undefined);
             assert.equal(read(model(other,true,0)),undefined);
             const group=(isReadOnly,isNotParticipant)=>({...model(),chat:{
@@ -313,6 +328,36 @@ class Routes(unittest.TestCase):
                 assert.equal(read({...model(),...patch}),undefined);
             }
         """)
+
+    def test_attachment_job_admission(self):
+        media = installed("dot-attachment-forwarding.mjs")
+        node('import { createHash } from "node:crypto";',
+             line(media, "const kinds ="), between(media, "function permitted(timestamp)", "async function acquire("),
+             """
+            const watch={id:"chat_"+"a".repeat(36),since:1000000};
+            const directory={active:id=>id===watch.id && watch,selfChat:()=>null};
+            const grant={mode:"limited",events:true,documents:true,events_since:1000};
+            const currentPermission=()=>grant;
+            const owner="local",containerId="personal",subscriptionStart=1000000,scope=[];
+            const jobs=[], put={run:(...args)=>jobs.push(args)},encrypt=x=>x;
+            const wasScheduled=id=>jobs.some(row=>row[0]===id);
+            const legacyWasScheduled=e=>e.messageId==="legacy";
+            const event={messageId:"x".repeat(256),kind:"image",timestamp:1000,watchId:watch.id};
+            for(const patch of [{messageId:""},{messageId:2},{messageId:"x".repeat(257)},
+                                {messageId:"😀".repeat(129)}, {kind:"chat"},{timestamp:999},{timestamp:1000.5},
+                                {watchId:"missing"},{self:true}]) {
+                assert.equal(offer({...event,...patch}),undefined);
+            }
+            grant.documents=false; assert.equal(offer(event),undefined); grant.documents=true;
+            grant.events=false; assert.equal(offer(event),undefined); grant.events=true;
+            assert.equal(offer({...event,messageId:"legacy"}),"legacy"); assert.equal(jobs.length,0);
+            assert.equal(offer(event),event.messageId); assert.equal(offer(event),event.messageId);
+            assert.equal(jobs.length,1);
+            const input=JSON.stringify(["ladybird-attachment",owner,containerId,watch.id,event.messageId]);
+            assert.equal(jobs[0][0],"wa_file_"+createHash("sha256").update(input).digest("hex"));
+        """)
+        self.assertIn("de 1 a 256 unidades UTF-16", self.doc)
+        self.assertIn("devuelve el ID de mensaje sin crear otro trabajo.", self.doc)
 
     def test_recipient_and_receipts(self):
         delivery = installed("event-delivery.ts", HOOK)
@@ -572,6 +617,8 @@ class Routes(unittest.TestCase):
             "Actividad de Dot vinculada al evento, incluso si agrupó varios.",
             "las conversaciones con duración efímera positiva y los grupos de solo lectura si la cuenta ya no participa.",
             "Una escucha propia y una de bandeja no se sustituyen entre sí.",
+            "el identificador de teléfono (PN), el de usuario y el local (LID).",
+            "El recolector admite los sufijos `@c.us`, `@s.whatsapp.net`, `@lid` y `@g.us`.",
         ):
             self.assertEqual(self.doc.count(claim), 1, claim)
         for contradiction in ("Antes de esa aceptación ejecuta", "siempre produce un aviso",
