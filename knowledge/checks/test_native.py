@@ -271,7 +271,15 @@ class NativeArchitecture(unittest.TestCase):
         self.claim(section, "La aplicación cancela las aprobaciones y las ejecuciones MCP de flujos, limpia las reglas de red y la colección de artefactos, cierra las pestañas efímeras y elimina sus contenedores.")
         self.evidence(paragraph, MCP, 1869, 1875,
                       "Method::DELETE", "close_all_sse_streams()", "m_subscribed_resources.clear()",
-                      "on_mcp_session_closed()", "m_session_id = generate_random_uuid()")
+                      "on_mcp_session_closed()", "m_session_id = generate_random_uuid()",
+                      r'send_raw_http_response(200, "application/json; charset=utf-8"sv, "{\"ok\":true}"sv);')
+        self.claim(section, 'El cierre responde HTTP 200 con `{"ok":true}` y sin el nuevo encabezado `Mcp-Session-Id`.')
+        self.claim(section, "Para obtener el nuevo ID, repetí `initialize` con un Bearer válido y un `id` de solicitud no nulo, omitiendo el encabezado de sesión anterior.")
+        self.evidence(paragraph, MCP, 3348, 3369, "StringView extra_headers = {}",
+                      "if (!extra_headers.is_empty())", "builder.append(extra_headers)", "builder.append(body)")
+        self.assertNotIn("mcp-session-id", "\n".join(pinned(MCP).splitlines()[3347:3369]).lower())
+        self.evidence(paragraph, MCP, 1957, 1959, "Mcp-Session-Id", "m_server->session_id()",
+                      "send_json_rpc_result(id, move(result), extra_headers)")
         self.evidence(paragraph, APP, 7849, 7857,
                       "cancel_all_mcp_approvals()", "m_flow_runner->cancel_mcp_runs",
                       "clear_mcp_network_intercept_rules()", "destroy_all_ephemeral_containers()",
