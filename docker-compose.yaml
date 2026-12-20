@@ -21,7 +21,7 @@ services:
       - /bin/bash
       - -euc
       - |
-        revision=e40cf58bdb1b48a66489eab264e4bd42834ebc66
+        revision=2e092b056c68d26ccd293eca7551654663edf660
         if ! command -v git >/dev/null; then
           apt-get -o Acquire::Retries=3 update -qq
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends git ca-certificates >/dev/null
