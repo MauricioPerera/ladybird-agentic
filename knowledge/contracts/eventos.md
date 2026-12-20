@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_routes.py
-tests_sha256: '832d461faed0953ecc470c14a2ee8f6d9de511f395306c2912a46295a0e9c781'
+tests_sha256: '9396b9c39d57fa1af847f0f5dbf0ec5c74f697591b705c07e7f8ef0a29e1f017'
 touch_only: ['knowledge/architecture/whatsapp.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib', 'Node 24']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']
@@ -60,7 +60,7 @@ Documentá únicamente las rutas y los estados comprobados. Conservá el comport
 
 `python -m unittest knowledge/checks/test_routes.py`
 
-Ejecuta funciones y bloques de las variantes seleccionadas por el manifiesto, con entradas locales y dependencias de prueba en memoria. Los casos no establecen la actividad de una cuenta. Compará también las pruebas propias de Ladybird sobre [observación](https://github.com/MauricioPerera/ladybird-agentic/blob/e40cf58bdb1b48a66489eab264e4bd42834ebc66/Tools/PrivateMcpDot/test/selected-chats.test.mjs#L38), [adjuntos de chats elegidos](https://github.com/MauricioPerera/ladybird-agentic/blob/e40cf58bdb1b48a66489eab264e4bd42834ebc66/Tools/PrivateMcpDot/test/attachment-push-contract.test.mjs#L137), [enrutamiento por cliente](https://github.com/MauricioPerera/ladybird-agentic/blob/e40cf58bdb1b48a66489eab264e4bd42834ebc66/Tools/PrivateMcpDot/test/event-routing.test.mjs#L49) y [baja de receptor](https://github.com/MauricioPerera/ladybird-agentic/blob/e40cf58bdb1b48a66489eab264e4bd42834ebc66/Tools/PrivateMcpDot/test/event-delivery.test.mjs#L330). Esas suites de integración se consultan como referencia, su ejecución es independiente.
+Ejecuta funciones y bloques de las variantes seleccionadas por el manifiesto, con entradas locales y dependencias de prueba en memoria. También contrasta altas, lecturas repetidas y descartes bajo ráfaga. Para el puente invoca los manejadores aislados con credenciales de proceso ficticias, un flujo HTTP en memoria y SQLite en memoria. Los casos no establecen la actividad de una cuenta. Compará también las pruebas propias de Ladybird sobre [observación](https://github.com/MauricioPerera/ladybird-agentic/blob/e40cf58bdb1b48a66489eab264e4bd42834ebc66/Tools/PrivateMcpDot/test/selected-chats.test.mjs#L38), [adjuntos de chats elegidos](https://github.com/MauricioPerera/ladybird-agentic/blob/e40cf58bdb1b48a66489eab264e4bd42834ebc66/Tools/PrivateMcpDot/test/attachment-push-contract.test.mjs#L137), [enrutamiento por cliente](https://github.com/MauricioPerera/ladybird-agentic/blob/e40cf58bdb1b48a66489eab264e4bd42834ebc66/Tools/PrivateMcpDot/test/event-routing.test.mjs#L49) y [baja de receptor](https://github.com/MauricioPerera/ladybird-agentic/blob/e40cf58bdb1b48a66489eab264e4bd42834ebc66/Tools/PrivateMcpDot/test/event-delivery.test.mjs#L330). Esas suites de integración se consultan como referencia, su ejecución es independiente.
 
 ## Constraints
 

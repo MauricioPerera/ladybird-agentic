@@ -13,6 +13,7 @@ import unittest
 from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,8 +36,11 @@ def manifest():
 
 
 def deployed(service, name):
-    path, _ = manifest()[service][name]
-    return git_source(ROOT, VPS, BASE + path)
+    path, expected = manifest()[service][name]
+    source = git_source(ROOT, VPS, BASE + path)
+    if hashlib.sha256(source.encode("utf-8")).hexdigest() != expected:
+        raise ValueError(f"SHA-256 incorrecto para {service}/{name}")
+    return source
 
 
 def external(path):
@@ -76,12 +80,72 @@ class Delivery(unittest.TestCase):
         for claim in claims:
             self.assertRegex(text, r"(?m)(?:^|[.|] |^\d+\. )" + re.escape(claim) + r"(?=\s|$)")
 
+    def test_manifest_rejects_modified_content(self):
+        service = "ladybird-folio-bridge"
+        original = deployed(service, "migracion.py")
+        with patch(__name__ + ".git_source", return_value=original + "\\n"):
+            with self.assertRaisesRegex(ValueError, "SHA-256 incorrecto"):
+                deployed(service, "migracion.py")
+        self.assert_sequence(original, "def mirror(", "if not 0<n<=262144", "abs(time.time()-int(ts))>300",
+                             "hmac.compare_digest", "INSERT OR IGNORE INTO legacy_receipts", "def reconcile(",
+                             "path.is_symlink()", "hashlib.sha256(path.read_bytes()).hexdigest()!=sha",
+                             "BEGIN IMMEDIATE", "UPDATE events SET done=", "DELETE FROM jobs")
+        docs = section("hostinger", "Fuentes efectivas de los servicios")
+        self.assert_claims(docs, "Registra un recibo idempotente en legacy_receipts.",
+                           "Marca el evento y retira el trabajo en una transacción, conservando el archivo original.")
+
+    def test_sse_limits(self):
+        src = deployed("codex-webhook", "mcp-resource-http.mjs")
+        self.assert_sequence(src, "maxSessions = 64", 'req.method === "GET" && entry?.activeGet) return res.sendStatus(409)',
+                             "sessions.size + reservations.size >= maxSessions) return res.sendStatus(503)",
+                             "!entry.activeGet ||", "++entry.notifications > 128 ||",
+                             "entry.response?.writableLength > 256 * 1024", "broker.disconnect();", "return false;")
+        count_limit = int(re.search(r"\+\+entry\.notifications > (\d+)", src)[1])
+        kib_limit = int(re.search(r"writableLength > (\d+) \* 1024", src)[1])
+        for count, size, blocked in [(128, 262144, False), (129, 262144, True), (1, 262145, True)]:
+            with self.subTest(count=count, size=size):
+                self.assertEqual(count > count_limit or size > kib_limit * 1024, blocked)
+        docs = section("dot", "Transportes y filtros")
+        self.assert_claims(docs, "El máximo predeterminado es de 64 sesiones, incluidas las reservas de alta.",
+                           "Un segundo GET sobre una sesión con GET activo devuelve 409.",
+                           "Al emitir una notificación el servidor desconecta si falta el GET activo, si el contador supera 128 o si hay más de 256 KiB pendientes de escritura.",
+                           "Con 128 notificaciones y exactamente 256 KiB esas guardas aún permiten el envío.")
+
+    def test_webhook_input_boundaries(self):
+        src = deployed("codex-webhook", "mcp-events.ts")
+        profiles = deployed("codex-webhook", "dot-whatsapp-profiles.mjs")
+        for pattern, candidates in [
+            (re.search(r"profilePattern = /(.*?)/;", profiles)[1],
+             {"a": True, "": False, "a"*64: True, "a"*65: False, "-a": False, "A": False}),
+            (re.search(r"chatId: z.*?regex\(/(.*?)/\)", src, re.S)[1],
+             {"chat_"+"a"*36: True, "chat_"+"0"*35: False, "chat_"+"f"*37: False, "chat_"+"G"*36: False}),
+            (re.search(r"operationId: z.*?regex\(/(.*?)/\)", src, re.S)[1],
+             {"_"*43: True, "-"*42: False, "a"*44: False, "/"*43: False}),
+        ]:
+            for value, expected in candidates.items():
+                with self.subTest(value=value):
+                    self.assertEqual(re.fullmatch(pattern, value) is not None, expected)
+        for name, limit in [("topic", 64), ("resourceUri", 512)]:
+            lower, upper = map(int, re.search(name + r": z\.string\(\)\.min\((\d+)\)\.max\((\d+)\)", src).groups())
+            for length, expected in [(0, False), (1, True), (limit, True), (limit+1, False)]:
+                self.assertEqual(lower <= length <= upper, expected)
+        self.assert_sequence(src, 'Buffer.from(secret.slice(6), "base64")', 'key.toString("base64").replace(/=+$/, "")',
+                             "!/^whsec_[A-Za-z0-9+/]+={0,2}$/.test(secret)", "key.length < 24", "key.length > 64",
+                             '![normalized, key.toString("base64")].includes(secret.slice(6))')
+        docs = section("dot", "Alta y renovación en Personal")
+        self.assert_claims(docs, "El secreto lleva el prefijo whsec_ seguido de Base64 canónico, con relleno correcto o sin relleno, y debe decodificar de 24 a 64 bytes, ambos inclusive.")
+        for field in ("^[a-z0-9][a-z0-9_-]{0,63}$", "36 dígitos hexadecimales minúsculos",
+                      "43 caracteres de [A-Za-z0-9_-]", "Una operación exige perfil y excluye chat y self."):
+            self.assertIn(field, docs)
+        self.assertIn("resourceUri tiene de 1 a 512 caracteres", docs)
+        self.assertIn("topic de 1 a 64 caracteres", docs)
+
     def test_services_and_transports(self):
         docs = section("hostinger", "Fuentes efectivas de los servicios")
         for service, names in {
             "codex-webhook": ("mcp-events.ts", "event-routing.ts"),
             "ladybird-dot-forwarder": ("dot-forwarder.mjs", "personal.mjs", "whatsapp-attachment-events.js"),
-            "ladybird-folio-bridge": ("personal.py", "bridge.py"),
+            "ladybird-folio-bridge": tuple(manifest()["ladybird-folio-bridge"]),
         }.items():
             row = table_row(docs, service)
             for name in names:

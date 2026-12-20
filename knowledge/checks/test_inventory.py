@@ -28,6 +28,9 @@ REQUIRED_CASES = {
         "Catalog.test_protocol_symbols_and_links",
     ],
     "delivery": [
+        "Delivery.test_manifest_rejects_modified_content",
+        "Delivery.test_sse_limits",
+        "Delivery.test_webhook_input_boundaries",
         "Delivery.test_services_and_transports",
         "Delivery.test_host_startup_boundaries_and_account_scope",
         "Delivery.test_verified_registration_with_source_unavailable",
@@ -45,6 +48,8 @@ REQUIRED_CASES = {
         "Inventory.test_verification_path",
     ],
     "native": [
+        "NativeArchitecture.test_sse_requires_accept_and_enforces_transport_connection_limits",
+        "NativeArchitecture.test_resource_subscription_size_capacity_and_duplicate_at_limit",
         "NativeArchitecture.test_login_reports_submission_navigation_and_quarantine",
         "NativeArchitecture.test_session_delete_cleans_shared_state_and_unsubscribe_removes_one_uri",
         "NativeArchitecture.test_artifact_clear_scope_capacity_and_transport_limits",
@@ -59,6 +64,9 @@ REQUIRED_CASES = {
         "NativeArchitecture.test_local_actions_uses_guest_for_manifest_and_host_for_github_statuses",
     ],
     "routes": [
+        "Routes.test_observer_capacity_and_snapshots",
+        "Routes.test_unix_peer_and_post_boundary",
+        "Routes.test_bridge_payload_boundaries",
         "Routes.test_selected_identity_and_cutoffs",
         "Routes.test_attachment_selection_and_ack",
         "Routes.test_bridge_order_and_permission_boundary",

@@ -75,6 +75,26 @@ class NativeArchitecture(unittest.TestCase):
         catalog = self.section("catalogo", "Credenciales")
         self.claim(catalog, "Intenta enviar el acceso con la credencial vinculada y devuelve `submitted`, `navigated` y `quarantined`. La autenticación se confirma con una señal del sitio.")
 
+    def test_sse_requires_accept_and_enforces_transport_connection_limits(self):
+        section = self.section("navegador", "Desde el arranque hasta la página")
+        accept = self.claim(section, "`GET /mcp` requiere que `Accept` incluya `text/event-stream` para abrir un flujo SSE nativo. Si falta el encabezado o el tipo requerido, responde HTTP 406.")
+        self.evidence(accept, MCP, 1858, 1866,
+                      "Method::GET", 'find_header(request, "Accept"sv)',
+                      'accept->contains("text/event-stream"sv, CaseSensitivity::CaseInsensitive)',
+                      "if (!accepts_sse)", "send_http_text_error(406", "return;", "open_sse_stream();")
+        capacity = self.claim(section, "El servidor admite hasta 64 conexiones activas en total, incluidos hasta 8 flujos SSE activos.")
+        self.claim(section, "Al alcanzar 64 conexiones activas, una conexión adicional recibe HTTP 503 y se cierra.")
+        self.claim(section, "Al alcanzar 8 flujos SSE activos, una petición para abrir otro flujo recibe HTTP 503.")
+        self.evidence(capacity, MCP, 32, 35, "MAX_ACTIVE_CONNECTIONS = 64", "MAX_SSE_CLIENTS = 8")
+        self.evidence(capacity, MCP, 3461, 3471,
+                      "m_connections.size() >= MAX_ACTIVE_CONNECTIONS", "HTTP/1.1 503 Service Unavailable",
+                      "Too many MCP connections", "client->close()", "m_connections.set(move(connection))")
+        self.evidence(capacity, MCP, 3371, 3384,
+                      "sse_client_count() >= MAX_SSE_CLIENTS", 'send_http_text_error(503, "Too many active MCP SSE streams"sv)',
+                      "return;", "m_is_sse_stream = true")
+        self.evidence(capacity, MCP, 3527, 3535,
+                      "for (auto const& conn : m_connections)", "if (conn->is_sse_stream())", "++count")
+
     def test_session_delete_cleans_shared_state_and_unsubscribe_removes_one_uri(self):
         section = self.section("navegador", "Cierre de sesión y suscripciones nativas")
         paragraph = self.claim(section, "`DELETE /mcp` termina la sesión compartida del servidor. Cierra todos los flujos SSE, borra las suscripciones y rota `Mcp-Session-Id`.")
@@ -95,6 +115,29 @@ class NativeArchitecture(unittest.TestCase):
         self.evidence(other, MCP, 1531, 1540, "close();", "weak_server->remove_connection(*weak_self);")
         self.evidence(other, MCP, 2076, 2091,
                       'method == "resources/unsubscribe"sv', "m_subscribed_resources.remove(*normalized)")
+
+    def test_resource_subscription_size_capacity_and_duplicate_at_limit(self):
+        section = self.section("navegador", "Cierre de sesión y suscripciones nativas")
+        paragraph = self.claim(section, "La sesión compartida admite hasta 128 URI de recursos distintas después de normalizarlas. Cada URI de entrada admite hasta 512 bytes.")
+        self.claim(section, "Si la URI es inválida o supera ese tamaño, `resources/subscribe` devuelve el error JSON-RPC `-32602`.")
+        self.claim(section, "Si el conjunto está lleno, una URI normalizada nueva recibe `-32000`")
+        self.claim(section, "Suscribir de nuevo una URI normalizada que ya existe funciona incluso con el conjunto lleno.")
+        self.evidence(paragraph, MCP, 32, 35, "MAX_SUBSCRIBED_RESOURCES = 128", "MAX_RESOURCE_URI_LENGTH = 512")
+        self.evidence(paragraph, MCP, 119, 138,
+                      "if (uri.length() > MAX_RESOURCE_URI_LENGTH)", "return {};",
+                      'uri.starts_with("ladybird://notifications/origin/"sv)', "parsed->origin().serialize()")
+        self.evidence(paragraph, MCP, 2052, 2073,
+                      "normalize_subscribable_resource_uri(*uri)", "if (!normalized.has_value())",
+                      'send_json_rpc_error(id, -32602, "Invalid params: Unsupported subscribable resource URI',
+                      "!m_server->m_subscribed_resources.contains(*normalized) && m_server->m_subscribed_resources.size() >= MAX_SUBSCRIBED_RESOURCES",
+                      'send_json_rpc_error(id, -32000, "Subscription limit exceeded"sv)',
+                      "m_subscribed_resources.set(*normalized)", "send_json_rpc_result")
+        methods = self.section("catalogo", "Métodos que compara el servidor")
+        catalog = self.claim(methods, "con un máximo de 128 URI normalizadas distintas y 512 bytes por URI de entrada.")
+        self.claim(methods, "`resources/subscribe` devuelve `-32602` para una URI inválida o demasiado larga y `-32000` al intentar añadir una URI nueva al conjunto lleno.")
+        self.evidence(catalog, MCP, 32, 35, "MAX_SUBSCRIBED_RESOURCES = 128", "MAX_RESOURCE_URI_LENGTH = 512")
+        self.evidence(catalog, MCP, 119, 122, "if (uri.length() > MAX_RESOURCE_URI_LENGTH)", "return {};")
+        self.evidence(catalog, MCP, 2052, 2073, "send_json_rpc_error(id, -32602", "send_json_rpc_error(id, -32000")
 
     def test_artifact_clear_scope_capacity_and_transport_limits(self):
         section = self.section("artefactos", "Recorrido de un archivo")
@@ -176,6 +219,13 @@ class NativeArchitecture(unittest.TestCase):
         self.evidence(resources, MCP, 2094, 2120,
                       'method == "resources/read"sv', "send_json_rpc_error(id, -32003",
                       'method == "resources/directory/read"sv', "send_json_rpc_error(id, -32003")
+        skills = self.claim(methods, "En ese mismo modo, `skills/list` y `skills/get` devuelven el error JSON-RPC de política `-32003`.")
+        self.evidence(skills, MCP, 1989, 1993,
+                      'method == "skills/list"sv', "if (m_server->m_delegate.webmcp_only_mode())",
+                      'send_json_rpc_error(id, -32003, "Blocked by WebMCP-only privacy policy')
+        self.evidence(skills, MCP, 2011, 2015,
+                      'method == "skills/get"sv', "if (m_server->m_delegate.webmcp_only_mode())",
+                      'send_json_rpc_error(id, -32003, "Blocked by WebMCP-only privacy policy')
         errors = self.claim(methods, "En `tools/call`, parámetros iniciales inválidos producen un error JSON-RPC.")
         self.claim(methods, "una pausa del agente o un bloqueo de la herramienta por el modo puede producir un resultado JSON-RPC con `isError: true`.")
         self.claim(methods, "Comprobá además el resultado propio de la operación")
@@ -285,10 +335,17 @@ class NativeArchitecture(unittest.TestCase):
                       "id() != expected_document_id || current_view->url().to_string() != expected_url",
                       "if (scopes.is_empty())", 'existing.get_u64("tab_id"sv) == tab_id && existing.get_string("id"sv) == rule_id',
                       "m_mcp_network_intercept_rules.size() >= 128 && !replaces_existing_rule")
-        load = self.claim(section, "El inicio de una carga principal retira las reglas de la vista.")
+        load = self.claim(section, "Al confirmar una navegación que cambia el documento activo, el gestor de carga retira las reglas de red y limpia la marca de cuarentena de secretos de la vista si esta carece de `owner_view_id`.")
+        self.claim(section, "Las vistas con `owner_view_id` salen de este gestor antes de esas limpiezas.")
+        self.claim(section, "ambas limpiezas se ejecutan antes de filtrar por esquema. El paso posterior de inyección de WebMCP solo se alcanza con URLs HTTP o HTTPS.")
+        self.evidence(load, "Libraries/LibWebView/CanonicalTraversable.cpp", 1757, 1764,
+                      "if (did_change_document)", "did_start_load_for_extensions(*view, target_entry.url)")
         self.evidence(load, APP, 7533, 7541,
                       "did_start_load_for_extensions", "if (view.owner_view_id().has_value())",
-                      "return;", "clear_mcp_network_intercept_rules_for_view(view.view_id())")
+                      "return;", "clear_mcp_network_intercept_rules_for_view(view.view_id())",
+                      "clear_view_mcp_secret_taint(view.view_id())",
+                      'url.scheme() != "http"sv && url.scheme() != "https"sv', "return;",
+                      "inject_webmcp_shim_if_needed(view, url)")
         self.evidence(load, APP, 13080, 13102,
                       "has_full_mcp_network_rule_access(*this, *view)", 'rule.get_u64("tab_id"sv) == tab_id')
 
@@ -321,7 +378,7 @@ class NativeArchitecture(unittest.TestCase):
     def test_local_actions_uses_guest_for_manifest_and_host_for_github_statuses(self):
         section = self.section("artefactos", "Antes de integrar")
         guest = self.claim(section, "El host exporta el manifiesto del commit indicado.")
-        self.claim(section, "El huésped Unkernel compara el SHA del commit consignado en el archivo exportado con el solicitado y valida el manifiesto y escribe `run.json`.")
+        self.claim(section, "El huésped Unkernel compara el SHA del commit consignado en el archivo exportado con el solicitado, valida el manifiesto y escribe `run.json`.")
         self.claim(section, "lo publica en el bus de artefactos de Ladybird y recibe un `artifact_id` para previsualizarlo.")
         self.evidence(guest, LOCAL_ACTIONS + "local-actions.mjs", 245, 266,
                       '"archive", "--format=tar", input.sha, "--", manifest', "input: archive")
@@ -331,6 +388,31 @@ class NativeArchitecture(unittest.TestCase):
         self.evidence(guest, LOCAL_ACTIONS + "run-check.mjs", 47, 77,
                       "sandbox.exec", 'sandbox.readOutput("run.json")', "report.sha !== job.sha",
                       'sandbox.publishOutput("run.json"', "artifact_id: published.artifact_id")
+        config = self.claim(section, "`.ladybird/workflows.json` exige `version: 1`, un campo `manifest` con una ruta relativa a un archivo `.json` y una lista `required` de 1 a 32 nombres de campo.")
+        self.claim(section, "La ruta excluye los segmentos `.` y `..`. Cada nombre admite entre 1 y 80 caracteres ASCII entre letras, dígitos, guion, guion bajo y punto.")
+        self.claim(section, "El campo opcional `reconciliation` debe ser booleano y activa la conciliación solo cuando vale `true`.")
+        self.evidence(config, LOCAL_ACTIONS + "local-actions.mjs", 197, 210,
+                      "workflow?.version !== 1", '!/^[A-Za-z0-9_.-]+',
+                      'part === "." || part === ".."', "required.length === 0 || required.length > 32",
+                      "[A-Za-z0-9_.-]{1,80}", 'typeof workflow.reconciliation !== "boolean"',
+                      "reconciliation: workflow.reconciliation === true")
+        self.evidence(config, ".ladybird/workflows.json", 1, 6)
+        self.assertEqual(json.loads(pinned(".ladybird/workflows.json")), {
+            "version": 1,
+            "manifest": "Examples/Win32SandboxApp/ladybird-app.json",
+            "required": ["name", "version"],
+            "reconciliation": True,
+        })
+        manifest = self.claim(section, "El manifiesto referenciado debe ser un archivo regular de hasta 256 KiB.")
+        self.claim(section, "exige un objeto JSON con los campos de `required` presentes como cadenas con al menos un carácter que no sea espacio en blanco.")
+        self.evidence(manifest, LOCAL_ACTIONS + "local-actions.mjs", 247, 259,
+                      '["100644", "100755"].includes(mode)', "size === null || size > 256 * 1024",
+                      'return { state: "failed"', '"archive", "--format=tar"')
+        self.evidence(manifest, LOCAL_ACTIONS + "validate-manifest.py", 23, 39,
+                      "not member.isfile() or member.size > 256 * 1024",
+                      "data = json.load(manifest", "not isinstance(data, dict)",
+                      'not isinstance(data.get(key), str) or not data[key].strip()',
+                      'report.update(state="failed"')
         publish = self.claim(section, "la publicación se ejecuta en el host desde el mismo checkout de confianza de Local Actions")
         self.claim(section, "El comando `publish` coteja el resultado guardado con el historial local para el SHA exacto y la revisión actual del verificador.")
         self.claim(section, "Publica por separado los estados `ladybird/local-actions/manifest` y `ladybird/local-actions/reconciliation`.")

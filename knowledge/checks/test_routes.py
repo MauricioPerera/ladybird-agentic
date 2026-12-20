@@ -3,12 +3,18 @@
 Network, clocks at the boundaries, storage and credentials are not under test.
 No server or browser is started. A callback below is just a test double.
 """
+import ast
+import base64
 from functools import lru_cache
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import sqlite3
+import struct
 import subprocess
+from types import SimpleNamespace
 import unittest
 
 
@@ -260,6 +266,12 @@ class Routes(unittest.TestCase):
             assert.equal(read(model(self)).self,true);
             assert.equal(read(model(other,null)),undefined);
             assert.equal(read(model(other,true,0)),undefined);
+            const group=(isReadOnly,isNotParticipant)=>({...model(),chat:{
+                isGroup:true,groupMetadata:{isReadOnly},isNotParticipant}});
+            assert.equal(read(group(true,true)),undefined);
+            assert.equal(read(group(false,true)).scope,"group");
+            assert.equal(read(group(true,false)).scope,"group");
+            assert.equal(read({...model(),chat:{ephemeralDuration:10}}),undefined);
             for(const patch of [{t:999},{type:"protocol"},{isViewOnce:true},{isEphemeral:true}]){
                 assert.equal(read({...model(),...patch}),undefined);
             }
@@ -325,6 +337,126 @@ class Routes(unittest.TestCase):
         """)
 
 
+    def test_observer_capacity_and_snapshots(self):
+        node(observer_fixture(), installed("whatsapp-selected-chats.js"),
+             installed("whatsapp-attachment-events.js"), """
+            let scans=0;
+            Msg.getModelsArray=()=>{ scans++; return [] };
+            const message=(n,type="chat")=>{
+                const m=model(other,false,1,type);
+                m.id._serialized="m"+n; m.id.id="s"+n;
+                return m;
+            };
+            observeSelectedChats(Msg);
+            const text=globalThis[Symbol.for("ladybird.whatsapp.selected-chats.observer.v3")];
+            text.update([]); assert.equal(scans,0);
+            text.update([selected]); text.update([selected]); assert.equal(scans,2);
+            for(let i=0;i<=512;i++) Msg.emit("add",message(i));
+            assert.equal(text.read().length,150);
+            assert.equal(text.read()[0].messageId,"m363");
+            Msg.emit("add",message(1));
+            assert.equal(text.read().at(-1).messageId,"m512");
+            Msg.emit("add",message(0));
+            assert.equal(text.read().at(-1).messageId,"m0");
+            const clock=Date.now;
+            try {
+                Date.now=()=>2000000;
+                for(let i=600;i<=856;i++) Msg.emit("add",message(i,"ciphertext"));
+                Date.now=()=>2000001;
+                Msg.emit("change:type",message(601)); Msg.emit("change:type",message(600));
+                assert.deepEqual(text.read().slice(-2).map(m=>m.observed),[2000000,2000001]);
+            } finally { Date.now=clock; }
+            assert.equal(scans,2); text.stop();
+
+            const files=observeWhatsAppAttachments(Msg,new Set([self]));
+            assert.equal(files.update([selected],0,0),true);
+            assert.equal(files.update([selected],0,0),false);
+            assert.equal(scans,3);
+            for(let i=0;i<=256;i++) Msg.emit("add",message(i,"image"));
+            assert.equal(files.read().length,256);
+            assert.equal(files.read()[0].messageId,"m1");
+            files.acknowledge(Array.from({length:1025},(_,i)=>"m"+i));
+            Msg.emit("add",message(1,"image"));
+            assert.equal(files.read().length,0);
+            Msg.emit("add",message(0,"image"));
+            assert.equal(files.read()[0].messageId,"m0");
+            assert.equal(scans,3);
+            files.update([selected],0,1000); assert.equal(scans,4);
+            files.stop();
+        """)
+        for claim in ("Cada `update` con selección no vacía", "**150 salidas**", "**512 identidades vistas**",
+                      "**256 observaciones pendientes de descifrado**", "**256 registros**",
+                      "**1024 identificadores confirmados**", "Repetir la misma configuración no los recorre."):
+            self.assertIn(claim, self.doc)
+        self.assertIn("if(seen.size>8192)", self.personal)
+        self.assertIn("i<32&&item?.a", self.personal)
+        self.assertIn("profile.watchedVersion !== profile.directory.version", self.fwd)
+
+    def test_unix_peer_and_post_boundary(self):
+        # Call just the two methods. The socket, passwd database and HTTP stream are in-memory fixtures.
+        source_code = installed("personal.py", "ladybird-folio-bridge")
+        tree = ast.parse(source_code)
+        methods = [member for cls in tree.body if isinstance(cls, ast.ClassDef)
+                   for member in cls.body if isinstance(member, ast.FunctionDef)
+                   and (cls.name, member.name) in {("Inbox", "verify_request"), ("Handler", "do_POST")}]
+        self.assertEqual(len(methods), 2)
+        accepted = []
+        env = dict(socket=SimpleNamespace(SOL_SOCKET=1, SO_PEERCRED=2), struct=struct, json=json,
+                   pwd=SimpleNamespace(getpwnam=lambda name: {"ladybird-ui": SimpleNamespace(pw_uid=10)}[name]),
+                   accept=accepted.append)
+        exec(compile(ast.Module(methods, []), "personal.py", "exec"), env)
+        for uid in (10, 11):
+            limits = []
+            peer = SimpleNamespace(settimeout=limits.append,
+                                   getsockopt=lambda *args: {(1, 2, 12): struct.pack("3i", 9, uid, 12)}[args])
+            self.assertEqual(env["verify_request"](None, peer, None), uid == 10)
+            self.assertEqual(limits, [20])
+        for url, length, data, expected in [
+            ("/personal", "2", b"{}", 204), ("/personal", "0", b"", 400),
+            ("/personal", "2", b"??", 400), ("/other", "2", b"{}", 400),
+            ("/personal", "46000000", b"{}", 400), ("/personal", "x", b"{}", 400),
+        ]:
+            statuses = []
+            handler = SimpleNamespace(path=url, headers={"Content-Length": length}, rfile=io.BytesIO(data),
+                                      send_response=statuses.append, end_headers=lambda: None)
+            env["do_POST"](handler)
+            self.assertEqual(statuses, [expected])
+        self.assertEqual(accepted, [{}])
+        self.assertIn("res.statusCode===204", self.personal)
+        for assertion in ("UID de `SO_PEERCRED` con el de `ladybird-ui`", "`POST /personal`",
+                          "`0 < Content-Length < 46 000 000`", "`do_POST` devuelve **400**"):
+            self.assertIn(assertion, self.doc)
+
+    def test_bridge_payload_boundaries(self):
+        code = installed("personal.py", "ladybird-folio-bridge")
+        methods = [f for f in ast.parse(code).body if isinstance(f, ast.FunctionDef)
+                   and f.name in {"digest", "init", "accept"}]
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        disk = SimpleNamespace(free=1024**3)
+        env = dict(START=100, time=SimpleNamespace(time=lambda: 500), hashlib=hashlib, base64=base64,
+                   json=json, bridge=SimpleNamespace(db=lambda: db), shutil=SimpleNamespace(disk_usage=lambda _: disk))
+        exec(compile(ast.Module(methods, []), "personal.py", "exec"), env)
+        env["init"]()
+        item = dict(ts=100, scope="direct", sent=False, kind="text", chat="local", id="first",
+                    account="a", title="fixture", sender="s", author="s", text=" á" + "á"*127499 + "\0 ")
+        env["accept"](item)
+        self.assertEqual(db.execute("SELECT length(CAST(body AS BLOB)) FROM personal").fetchone()[0], 255000)
+        clip = dict(item, kind="audio", text="", ts=800, id="second", clip="YQ==")
+        env["accept"](clip)
+        for patch in ({"ts":99}, {"ts":801}, {"ts":100.0}, {"text":item["text"]+"a"},
+                      {"account":"b"}, {"id":""}, {"scope":"unknown"}, {"sent":1}, {"kind":"other-kind"},
+                      {"kind":"audio","clip":"?"}):
+            with self.subTest(fields=list(patch)), self.assertRaises(ValueError):
+                env["accept"]({**item, **patch})
+        disk.free -= 1
+        with self.assertRaises(ValueError):
+            env["accept"]({**clip, "id":"third"})
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM personal").fetchone()[0], 2)
+        for claim in ("**300 segundos**", "**255 000 bytes UTF-8**", "al menos 1 GiB de espacio libre",
+                      "Una cuenta distinta queda rechazada."):
+            self.assertIn(claim, self.doc)
+
     def test_documented_decisions(self):
         # Bind the operational table and crucial assertions to the cases above.
         contract = Path("knowledge/contracts/eventos.md").read_text(encoding="utf8")
@@ -357,6 +489,7 @@ class Routes(unittest.TestCase):
             "Recibo en `mcp_event_delivery_receipts` por suscripción, generación y evento",
             "Un 2xx interno de `deliverEvent` cierra trabajo local y no confirma un turno del cliente.",
             "Actividad de Dot vinculada al evento, incluso si agrupó varios.",
+            "las conversaciones con duración efímera positiva y los grupos de solo lectura si la cuenta ya no participa.",
             "Una escucha propia y una de bandeja no se sustituyen entre sí.",
         ):
             self.assertEqual(self.doc.count(claim), 1, claim)

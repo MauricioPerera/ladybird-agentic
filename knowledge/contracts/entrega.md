@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_delivery.py
-tests_sha256: '75f55a591a353ce46552b8fdfe766e9ff4ae240a7cad48b5690e449bd055294f'
+tests_sha256: '3fb521f775080b9f52c33be1f281b080c96d466bb16f24033bcd099dbfbcae7f'
 touch_only: ['knowledge/architecture/dot.md', 'knowledge/architecture/archivos.md', 'knowledge/architecture/hostinger.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']
@@ -46,7 +46,7 @@ Documentá únicamente las rutas y los estados comprobados. Conservá el comport
 
 `python -m unittest knowledge/checks/test_delivery.py`
 
-Coteja los servicios elegidos por el manifiesto y la revisión separada de Pioneros. Ejecuta la aceptación y deduplicación del puente en SQLite en memoria. Comprueba guardas y estados por lectura de las otras fuentes. No conecta con cuentas, servicios de transcripción ni almacenamiento remoto.
+Coteja los servicios elegidos por el manifiesto, la huella de cada fuente usada, los límites de las sesiones y el formato de alta y la revisión separada de Pioneros. Ejecuta la aceptación y deduplicación del puente en SQLite en memoria. Comprueba guardas y estados por lectura de las otras fuentes. No conecta con cuentas, servicios de transcripción ni almacenamiento remoto.
 
 ## Constraints
 
