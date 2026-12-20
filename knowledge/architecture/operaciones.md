@@ -36,7 +36,7 @@ Una pestaña en cuarentena por uso de credenciales bloquea las operaciones de le
 
 En `flow.variables` los valores predeterminados de la definición son texto y `flow.steps` exige al menos un paso. El parámetro `variables` de una llamada `run_flow` es independiente. La aplicación también convierte en texto los números y booleanos de ese parámetro. [Construcción de la solicitud](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L13454-L13479).
 
-El recorrido del historial compara otra vez el destino antes de solicitar el desplazamiento. Véase [traverse_mcp_history](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L6724-L6769). Para investigar una acción que afecta a otros lectores, consultá [flujos y extensiones](./automatizacion.md), [artefactos](./artefactos.md), [transferencias](./transferencias.md) y [persistencia](./persistencia.md).
+Los límites de notificaciones, consola y solicitudes usan el [máximo común de 200 entradas](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L8613-L8616). El recorrido del historial compara otra vez el destino antes de solicitar el desplazamiento. Véase [traverse_mcp_history](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L6724-L6769). Para investigar una acción que afecta a otros lectores, consultá [flujos y extensiones](./automatizacion.md), [artefactos](./artefactos.md), [transferencias](./transferencias.md) y [persistencia](./persistencia.md).
 
 ## Pestañas y navegación
 
@@ -60,7 +60,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** Sin parámetros.
 - **Acceso** Filtra por la lista de contenedores del perfil.
-- **Efecto** Informa perfil, opciones efímeras, contenedor predeterminado y política por entrada.
+- **Efecto** Informa perfil, opciones efímeras, política por entrada y contenedor MCP predeterminado. Parte de `agent` y elige el primer contenedor marcado como predeterminado, si lo hay.
 - **Límite** Un contenedor bloqueado puede figurar con mcp_allowed falso.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2245-L2276) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L7859-L7895)
 
@@ -68,7 +68,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** `name texto`, `color? texto`, `id? texto`
 - **Acceso** Automatización activa, almacén y aislamiento permitido.
-- **Efecto** Crea un contenedor persistente y devuelve sus datos.
+- **Efecto** Crea un contenedor persistente y devuelve sus datos. Si se omite el color aplica `color="#3b82f6"` en la aplicación.
 - **Límite** Falla sin nombre o si la política impide la creación.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2278-L2290) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L7897-L7938)
 
@@ -77,7 +77,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `url? texto`, `activate? bool`, `wait_for_load? bool`, `container_id? texto`
 - **Al omitir argumentos** `activate=true`, `wait_for_load=true`.
 - **Acceso** Valida URL, cupo, contenedor y aprobación cuando corresponde.
-- **Efecto** Abre una pestaña con el acceso efectivo y puede esperar la carga.
+- **Efecto** Abre una pestaña con el acceso efectivo. Sin URL o con `about:blank` la ruta de respuesta omite la espera de carga.
 - **Límite** Rechaza un prefijo efímero reservado o el límite de pestañas.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2292-L2303) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L7940-L8072)
 
@@ -86,7 +86,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id entero`, `target_container_id texto`, `activate? bool`, `wait_for_load? bool`, `close_source_tab? bool`, `create_if_missing? bool`, `target_name? texto`, `target_color? texto`
 - **Al omitir argumentos** `activate=true`, `wait_for_load=true`, `close_source_tab=true`, `create_if_missing=false`.
 - **Acceso** Exige mutación, URL elegible, cupo y destino autorizado.
-- **Efecto** Reabre la URL en otra pestaña y por defecto cierra la original. Informa ambos ID.
+- **Efecto** Reabre la URL en otra pestaña y por defecto cierra la original. Informa ambos ID. Al crear el destino, si se omiten sus opciones usa el identificador resuelto como nombre y `target_color="#3b82f6"`.
 - **Límite** Rechaza un origen no migrable. No traslada las cookies del origen.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2305-L2322) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L8114-L8338)
 
@@ -180,7 +180,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id entero`, `ref? texto`, `selector? texto`, `element_id? texto`, `strategy? texto{css selector, xpath, link text, partial link text, tag name}="css selector"`, `x? entero`, `y? entero`, `button? texto{left, middle, right}="left"`, `click_count? entero(1..3)=1`, `modifiers? lista(texto)`
 - **Al omitir argumentos** `strategy="css selector"`, `button="left"`, `click_count=1`.
 - **Acceso** Mutación y vista disponible. Valida el objetivo según la ruta.
-- **Efecto** Envía el clic y devuelve clicked junto al destino resuelto.
+- **Efecto** Envía el clic y devuelve `clicked` junto al destino resuelto. Ajusta `click_count` al intervalo 1–3.
 - **Límite** Falta un destino válido o el botón está fuera del conjunto admitido.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2420-L2443) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L10174-L10368)
 
@@ -198,7 +198,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id entero`, `max_elements? entero(1..500)=150`, `include_text? bool`, `root_selector? texto`, `diff? bool`
 - **Al omitir argumentos** `max_elements=150`, `include_text=true`, `diff=false`.
 - **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
-- **Efecto** Guarda una base por vista y raíz para las diferencias. Puede indicar diff_baseline_reset.
+- **Efecto** La aplicación limita `max_elements` a 500. En el script un cero se interpreta como 150. Guarda una base por vista y raíz para diferencias. Puede indicar `diff_baseline_reset`.
 - **Límite** La cuarentena bloquea la lectura. Una base incompatible obliga a empezar de nuevo.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2460-L2470) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L10547-L10909)
 
@@ -207,7 +207,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id entero`, `root_selector? texto`, `main_content_only? bool`, `include_links? bool`, `include_images? bool`, `max_chars? entero(500..200000)=40000`
 - **Al omitir argumentos** `main_content_only=true`, `include_links=true`, `include_images=false`, `max_chars=40000`.
 - **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
-- **Efecto** Convierte el contenido seleccionado a Markdown con las opciones de enlaces, imágenes y tamaño.
+- **Efecto** Convierte el contenido seleccionado a Markdown. Ajusta `max_chars` al intervalo 500–200 000 antes de pasarlo al documento.
 - **Límite** La vista inaccesible o en cuarentena impide la extracción.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2472-L2483) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L11137-L11180)
 
@@ -233,7 +233,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id entero`, `x? entero`, `y? entero`, `ref? texto`, `selector? texto`, `delta_x? entero(-10000..10000)=0`, `delta_y? entero(-10000..10000)=0`, `modifiers? lista(texto)`, `duration_ms? entero(0..2000)=0`
 - **Al omitir argumentos** `delta_x=0`, `delta_y=0`, `duration_ms=0`.
 - **Acceso** Mutación en una vista visible.
-- **Efecto** Envía una acción de rueda e informa sus desplazamientos.
+- **Efecto** Envía una acción de rueda e informa sus desplazamientos. El valor de `duration_ms` se limita a 2 000 ms.
 - **Límite** Rechaza ambos deltas en cero.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2505-L2521) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L11310-L11376)
 
@@ -250,7 +250,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id entero`, `from_ref? texto`, `from_selector? texto`, `from_x? entero`, `from_y? entero`, `to_ref? texto`, `to_selector? texto`, `to_x? entero`, `to_y? entero`, `delta_x? entero`, `delta_y? entero`, `steps? entero(1..60)=10`, `duration_ms? entero(0..5000)=250`, `modifiers? lista(texto)`
 - **Al omitir argumentos** `steps=10`, `duration_ms=250`.
 - **Acceso** Mutación y vista visible.
-- **Efecto** Resuelve extremos y arrastra el puntero. Devuelve dragged y la trayectoria solicitada.
+- **Efecto** Resuelve extremos y arrastra el puntero. Devuelve `dragged` con origen y destino. Ajusta `steps` a 1–60 y limita `duration_ms` a 5 000 ms.
 - **Límite** Falla si faltan el origen o un destino expresable como objetivo o desplazamiento.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2540-L2571) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L11452-L11643)
 
@@ -294,7 +294,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id? entero`, `origin? texto`, `limit? entero(1..200)=50`, `clear? bool`
 - **Al omitir argumentos** `limit=50`, `clear=false`.
 - **Acceso** Comprueba pausa, origen y lectura si se indica la pestaña.
-- **Efecto** Devuelve las notificaciones filtradas. Con clear elimina todas las coincidencias aunque se limite la respuesta.
+- **Efecto** Ajusta `limit` a 1–200. Devuelve las notificaciones filtradas. Con `clear` elimina todas las coincidencias aunque la respuesta sea más corta.
 - **Límite** Un origen inválido o una pestaña en cuarentena impiden la consulta.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2627-L2644) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12429-L12499)
 
@@ -312,7 +312,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id entero`, `limit? entero(1..200)=100`, `clear? bool`
 - **Al omitir argumentos** `limit=100`, `clear=false`.
 - **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
-- **Efecto** Devuelve las entradas de consola y su cantidad. Admite el vaciado solicitado.
+- **Efecto** Devuelve entradas de consola y su cantidad, con `limit` ajustado a 1–200. Admite el vaciado solicitado.
 - **Límite** Deniega el acceso a la consola de una vista en cuarentena.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2681-L2689) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12544-L12586)
 
@@ -321,7 +321,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id entero`, `limit? entero(1..200)=100`, `clear? bool`, `only_errors? bool`
 - **Al omitir argumentos** `limit=100`, `clear=false`, `only_errors=false`.
 - **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
-- **Efecto** Devuelve metadatos de red. Con clear vacía el registro de la pestaña incluso si se filtró por errores.
+- **Efecto** Devuelve metadatos con `limit` ajustado a 1–200. `only_errors` incluye errores registrados o un estado HTTP de 400 en adelante. Con `clear` vacía el registro de la pestaña, incluso al filtrar.
 - **Límite** Rechaza una vista en cuarentena.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2691-L2700) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12588-L12650)
 
@@ -329,8 +329,8 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** `tab_id entero`, `request_id? entero`, `url_contains? texto`, `method? texto`, `label? texto`, `only_2xx? bool`
 - **Al omitir argumentos** `only_2xx=true`.
-- **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
-- **Efecto** Convierte una respuesta terminada con cuerpo en memoria en un artefacto. Indica si el cuerpo estaba truncado.
+- **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación. Exige URL admitida, origen autorizado, respuesta final expuesta y el mismo documento superior activo.
+- **Efecto** Busca desde la entrada más reciente una respuesta terminada con cuerpo. Usa `application/octet-stream` si falta el tipo. La guarda como artefacto e indica si el cuerpo estaba truncado.
 - **Límite** Falla sin respuesta compatible con los filtros.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2702-L2718) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12719-L12874)
 
@@ -339,7 +339,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id entero`, `url_pattern texto`, `action texto{block, fulfill, modify_headers}="block"`, `id? texto`, `methods? lista(texto)`, `status_code? entero(100..599)=200`, `content_type? texto`, `body? texto`, `headers? objeto`
 - **Acceso** Mutación, acceso completo de pestaña y contenedor, aprobación en la vista y revalidación.
 - **Efecto** Registra la regla para el documento e informa `rule_count`. Con `fulfill` sin `status_code` usa 200. Un código aportado se limita al intervalo 100 a 599.
-- **Límite** Rechaza más de 2 MiB de cuerpo o el cambio de documento durante la aprobación.
+- **Límite** Con **128 reglas activas** en el navegador, solo permite reemplazar una regla con el mismo `tab_id` e `id`. También rechaza un cuerpo mayor de 2 MiB o el cambio de documento durante la aprobación.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2720-L2728) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12962-L13078)
 
 ### `list_network_rules`
@@ -520,8 +520,8 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id entero`, `kind? texto{markdown, text, webmcp_tool, screenshot}`, `label? texto`, `root_selector? texto`, `main_content_only? bool=true`, `include_links? bool=true`, `max_chars? entero=200000`, `tool_name? texto`, `arguments? objeto`, `redact_media? bool=false`
 - **Al omitir argumentos** `main_content_only=true`, `include_links=true`, `redact_media=false`, `kind="markdown"`, `max_chars=200000`.
 - **Acceso** Aplica la política del tipo elegido. WebMCP y captura de pantalla usan sus rutas propias.
-- **Efecto** Conserva Markdown, texto, resultado de herramienta o PNG. Devuelve metadatos.
-- **Límite** El tipo webmcp_tool exige herramienta. Una captura puede fallar al cambiar el documento.
+- **Efecto** Conserva Markdown, texto, resultado de herramienta o PNG. Devuelve metadatos. Recorta texto a 2 MiB por caracteres UTF-8 completos y rechaza binarios de más de 8 MiB.
+- **Límite** El despacho rechaza `max_chars` fuera de 500–2 000 000. `webmcp_tool` exige herramienta. Una captura puede fallar al cambiar el documento.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L3097-L3156) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L14769-L15030)
 
 ### `list_tab_artifacts`
@@ -555,7 +555,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Al omitir argumentos** `limit=50`.
 - **Acceso** Aplica la política del contenedor y de cada descarga.
 - **Efecto** Lista los registros permitidos e informa el total coincidente antes del límite.
-- **Límite** Rechaza un filtro de estado desconocido.
+- **Límite** El despacho rechaza un filtro de estado desconocido o un `limit` fuera de 1–200.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L3182-L3209) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L15426-L15473)
 
 ### `wait_for_download`
@@ -563,8 +563,8 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `download_id? entero`, `filename_contains? texto`, `container_id? texto`, `since_ms? entero`, `timeout_ms? entero(100..60000)=30000`
 - **Al omitir argumentos** `timeout_ms=30000`.
 - **Acceso** Comprueba el contenedor y el acceso a la descarga.
-- **Efecto** Devuelve una coincidencia terminal o queda esperando. Un estado terminal también puede ser de fallo.
-- **Límite** Falla por ID inaccesible. Cuando debe esperar, limita el plazo a 100–60 000 ms y al vencer devuelve `Timed out waiting for download`.
+- **Efecto** Con ID comprueba el estado de la descarga. Sin ID y con `since_ms` busca la coincidencia terminal más reciente desde ese instante. Un estado terminal también puede ser de fallo. Sin resultado inmediato queda esperando.
+- **Límite** El despacho rechaza `timeout_ms` fuera de 100–60 000 ms. Un ID inaccesible falla. Al vencer el plazo devuelve `Timed out waiting for download`.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L3211-L3249) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L15475-L15584)
 
 ### `capture_download_artifact`
@@ -590,7 +590,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id entero`, `include_content? bool=true`, `max_bytes_per_manifest? entero=16384`
 - **Al omitir argumentos** `include_content=true`, `max_bytes_per_manifest=16384`.
 - **Acceso** Requiere lectura y origen HTTP o HTTPS válido. La cuarentena de secretos bloquea la operación.
-- **Efecto** Sondea manifiestos e indica los límites de confianza. El contenido requiere revisión manual.
+- **Efecto** Sondea `/llms.txt`, `/agents.txt`, `/.well-known/agents.txt`, `/skills.txt` y `/prompts.md`. El despacho y la aplicación ajustan `max_bytes_per_manifest` al intervalo 1 024–65 536 bytes. La importación requiere revisión manual.
 - **Límite** Falla con un origen incompatible o respuesta inesperada.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2932-L2940) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L13829-L14012)
 
@@ -650,8 +650,8 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Entradas** `tab_id entero`, `credential_id texto`, `username_ref? texto`, `username_selector? texto`, `password_ref? texto`, `password_selector? texto`, `totp_ref? texto`, `totp_selector? texto`, `submit_ref? texto`, `submit_selector? texto`, `wait_for_navigation? bool=true`
 - **Al omitir argumentos** `wait_for_navigation=true`.
 - **Acceso** Mutación, documento, origen, contenedor y aprobación de envío.
-- **Efecto** Rellena e intenta enviar. Esperar navegación no certifica el acceso a la cuenta.
-- **Límite** Aborta ante cambios durante la aprobación. La espera puede vencer.
+- **Efecto** Rellena e intenta enviar. Devuelve `submitted`, `navigated` y `quarantined` tras un envío aceptado. Una navegación por sí sola no certifica el acceso a la cuenta.
+- **Límite** Aborta ante cambios durante la aprobación. Al vencer la espera de 4 segundos tras el envío responde con `navigated=false`. Un cierre o una denegación durante la espera se propagan como error.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L3045-L3095) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L17002-L17261)
 
 ## Escritorio Unkernel

@@ -94,6 +94,7 @@ REQUIRED_CASES = {
         "Operations.test_dispatch_fallbacks_and_completion",
         "Operations.test_quarantine_blocks_reads",
         "Operations.test_deferred_waits_and_preview_limits",
+        "Operations.test_application_limits_and_fallback_values",
     ],
     "transfers": [
         "Transfers.test_schema_migrations_reopen_and_delete",

@@ -25,16 +25,16 @@ EXPECTED = {
         "b8c6f4af82fc7ad1ede2c924bedaed0f69a8571593e8ef4ced4d76b0dd48c114"),
     "list_containers": (2245, 2276, 7859, 7895, "list_containers",
         ('mcp_container_is_allowed_by_policy', 'ephemeral_default', 'blocked'),
-        "9821e23051214458e10d0b4e5ef6002453617405b82caef667d0b9c7205cdb4f"),
+        "94c6ad225516c4cac45536b15c821444fcb988b7c7ae53806e62221db02d9cfe"),
     "create_container": (2278, 2290, 7897, 7938, "create_container_tool",
         ('mcp_container_policy_mode', 'created', 'Container store is unavailable'),
-        "9649ffec03e6835a624379e077fc6629b843fcfc4f088062e635b8bd0cf44b9c"),
+        "d8aa4ad94f87ed88fc946d34fab4ef2e95e7ad98795f24c66edffa619c52320b"),
     "open_tab": (2292, 2303, 7940, 8072, "open_tab",
         ('validate_mcp_url', 'tab_id', 'Maximum concurrent MCP tabs'),
-        "7d19036083ed043e41d56c9d78940ece3ed3015e5e397452d6c1e5e8df3c79b9"),
+        "05b45176fe6e865b365b43d4cc8305c1bddcfa59e0c207ebbcbf925def657c95"),
     "migrate_tab_container": (2305, 2322, 8114, 8338, "migrate_tab_container",
         ('check_mcp_mutation_allowed', 'source_tab_closed', 'Source tab URL'),
-        "409371be55f05675644a93d79dad21ed68f49fec61ffa4f6b6728488159c20fc"),
+        "00c842f1b6475c140516394ce713e9090369fd883ad2e5ff4739fc12bc92ae71"),
     "switch_tab": (2324, 2330, 8074, 8092, "switch_tab",
         ('find_allowed_mcp_view', 'switched', 'mcp_denied_message'),
         "5f35693fd641c9ac4e9e4759c0fbc0443b9f511f4b86a97f9641662a4dbf174a"),
@@ -67,16 +67,16 @@ EXPECTED = {
         "ee2d88331af2ca05f092768b9d8f602d79b484fec1a25de38af79bc2e65c0b5f"),
     "click": (2420, 2443, 10174, 10368, "click_element",
         ('check_mcp_mutation_allowed', 'clicked', "click 'button' must"),
-        "d3ff28462c5ae8d44c054f36f6ef954a5825bc068bb319dbeb073ec55997722e"),
+        "d324f2af7c0cfe6bbc82e93a46c601aa81ee02e49f80986cdd341ac467024d4e"),
     "type_text": (2445, 2458, 10370, 10506, "type_text",
         ('check_mcp_mutation_allowed', 'perform_mcp_keyboard_text', 'Matched element response missing'),
         "2bbe51c9aed71ef3813f33c7e34bd0ff6bce14e9356bdff5bcd9d135a9dbe9e5"),
     "get_page_snapshot": (2460, 2470, 10547, 10909, "get_page_snapshot",
         ('check_mcp_read_allowed', 'diff_baseline_reset', 'mcp_vault_quarantine_message'),
-        "520a2142094245dbd36030ee261940f4b78ce9387ead2788d49ce8956c4f67f9"),
+        "9e52624e3a0a0c41cc28459b957ea39d081e77620387c08f8e5457c511dbdf5c"),
     "get_page_markdown": (2472, 2483, 11137, 11180, "get_page_markdown",
         ('check_mcp_read_allowed', 'mcp_page_markdown_js', 'mcp_vault_quarantine_message'),
-        "4ff467e2eb43522549d3f6ecf1499776ca61e4ced0b3ad57f00c3c54dccfffd5"),
+        "413d755a58a7a31c0b938a7048fc2b87d7d2dd64dc57a33b227e178667dd047b"),
     "press_key": (2485, 2493, 11182, 11251, "press_key",
         ('check_mcp_mutation_allowed', 'pressed', 'Missing required parameters'),
         "844f0740218b3a74f0d4436bbd8dfde05135b12d64100cabae747381303f4da8"),
@@ -85,13 +85,13 @@ EXPECTED = {
         "80acef916b0f504c3dfa938aa56b3855bd13ae98e107d73effde95562e6d94e4"),
     "wheel": (2505, 2521, 11310, 11376, "wheel",
         ('validate_mcp_view_visible', 'wheeled', 'wheel requires non-zero'),
-        "1bb42df42aac4a2c50184ff74f3dfadd6ca63eda55f8dbd12b15e7fc04aeab9f"),
+        "b7956584025e410873f516fbc95ceb02ccce67bd4057103185c3a4f68eab6cb2"),
     "hover": (2523, 2538, 11378, 11450, "hover_element",
         ('check_mcp_mutation_allowed', 'hovered', 'hover requires'),
         "af607efc851330caec43403032eb28bd91fe7ebfc63ee11801b6d97f6d00e46a"),
     "drag": (2540, 2571, 11452, 11643, "drag",
         ('validate_mcp_view_visible', 'dragged', 'drag requires source'),
-        "2f3456b79f74acea1afea861164ce80a1ffeb94abcbb3fd05a9ceedefba41eb4"),
+        "f53a771dc725a00d6128f37cff54177e322fa959f06b0879d3ef209efbd349cb"),
     "upload_file": (2573, 2600, 11832, 12038, "upload_file",
         ('request_mcp_user_approval', 'file_count', 'upload_file requires'),
         "c23dd8e3f9a77091b3b62538591d357fa14e48791540499783600584c3578c1a"),
@@ -106,22 +106,22 @@ EXPECTED = {
         "597f899c5dc0c169b763813241d1dd17e42d82143a2306066b7808697702f2c7"),
     "list_notifications": (2627, 2644, 12429, 12499, "list_notifications",
         ('is_mcp_notification_origin_allowed', 'remove_all_matching(matches)', 'mcp_vault_quarantine_message'),
-        "9ae1a60baa0e503ceb133b10bc93a668ed826561257443cd8920fca0539c4c0a"),
+        "a6e56384e2c52120fe1f2b755f07bee6f533a7fee6493490c35ba60e43ccaa5a"),
     "wait_for_notification": (2646, 2679, 12501, 12542, "wait_for_notification",
         ('check_mcp_read_allowed', 'm_mcp_notification_waits', 'Timed out waiting for browser notification'),
         "929689a1fd06d672b16fffa26202529ac0d3e1be8fe9a8e932df0694e6b70db5"),
     "get_console_logs": (2681, 2689, 12544, 12586, "get_console_logs",
         ('check_mcp_read_allowed', 'logs', 'mcp_vault_quarantine_message'),
-        "d94ed7769d1fd3d1c628e93c71e0f72aecef6cf59514b8a7d21e8b8d6cb838dd"),
+        "c3f085ca0a89f0c77017f6f5d78e53226781dbc1523b214e58676534ba4c483f"),
     "get_network_requests": (2691, 2700, 12588, 12650, "get_network_requests",
         ('check_mcp_read_allowed', 'entries->clear()', 'mcp_vault_quarantine_message'),
-        "19e78ffa40bc674dac2247c057fd37fe61a37bbd8f4228389cc92bf04114f496"),
+        "ed4725e79bbaf3c2b55733876e5333aa14a4b416b11c35910e1e8a0395368bfd"),
     "capture_network_response": (2702, 2718, 12719, 12874, "capture_network_response",
         ('check_mcp_read_allowed', 'body_truncated', 'No matching finished'),
-        "0ea6f84e33e4922d9871cc70b32442ed25c32d41e14aa2850ea9eea8ecd259bf"),
+        "b634b28eb3314c6f65823dccb787000f95b1493e4b4d6e2f8d76173733648649"),
     "add_network_rule": (2720, 2728, 12962, 13078, "add_network_rule",
         ('request_mcp_approval_on_view', 'rule_count', 'Tab document changed'),
-        "2e52198bbab6ee4c0578da422d42d39a99c6eaeaac8bab831019e20578a541a8"),
+        "1e99d6df2f231b351ff6c0f93fe225bfa8aafe012bc84fc87fd3c0a9fe261673"),
     "list_network_rules": (2730, 2736, 13080, 13103, "list_network_rules",
         ('has_full_mcp_network_rule_access', 'rules', 'requires Full MCP'),
         "241fe792c564732adb8945954f59f92814e58be2c829f6429ac426057bae02fa"),
@@ -184,7 +184,7 @@ EXPECTED = {
         "db59a183c959473fa2d85271b70d34045e2ed76ff352cab8d9fa343618615a27"),
     "capture_tab_artifact": (3097, 3156, 14769, 15030, "capture_tab_artifact",
         ('call_page_tool_impl', 'store_and_finish', 'requires tool_name'),
-        "a60bedb6ba587add66521ea27841c06bdc730c7a18cabf64b1cdacea683be057"),
+        "1031a3e93dcc5b38294f95fca7b9e01316331db6027d95930fa49cc30721e894"),
     "list_tab_artifacts": (3158, 3168, 15032, 15051, "list_tab_artifacts",
         ('check_mcp_artifact_source_container_allowed', 'artifacts', 'is_mcp_artifact_quarantined'),
         "96b703d7b849f7b157803a84764910c7ec4acab39d092ff0da45bf5fc18e4663"),
@@ -196,10 +196,10 @@ EXPECTED = {
         "a398eaddbb2cadc7a233d1456444bfcb910f3b3299e179b0597efaabb732f700"),
     "list_downloads": (3182, 3209, 15426, 15473, "list_downloads",
         ('check_mcp_download_allowed', 'total_matching', 'must be one of'),
-        "de99328336a4c354bb8e5bdc64d3ca4ab3dcdab4fe0c695e3aa56f560aeb8f3c"),
+        "c20631ca27da77029e2b52e60e7a8512c9c804e73404c64f5ced948b08f42259"),
     "wait_for_download": (3211, 3249, 15475, 15584, "wait_for_download",
         ('check_mcp_download_allowed', 'download_status_is_terminal', 'Timed out waiting for download'),
-        "7eb4e778e85b837c05b74e13826887e3998ba24502574a89b4177a6cc712b06e"),
+        "da53ad96f6c9d027d9f9a4f885f3859dc708aed745046739a815653516b84016"),
     "capture_download_artifact": (3251, 3264, 15586, 15732, "capture_download_artifact",
         ('check_mcp_download_allowed', 'artifact_count', 'exceeds 8 MiB'),
         "007c2b1e8c4dc60e67e83416766e9ce0f5c912bc68dd0762ed9483f6c44af20d"),
@@ -208,7 +208,7 @@ EXPECTED = {
         "0b318d0494eec2d2ab3957dabf10b6273a74ef4ec07deecf0b19329c20a74d56"),
     "inspect_site_manifests": (2932, 2940, 13829, 14012, "inspect_site_manifests",
         ('check_mcp_read_allowed', 'auto_trust_allowed', 'Unexpected manifest'),
-        "bfa8035490bd9def11a145c4e62759c9fbc14fc947f4590148dd431d871562b6"),
+        "a94fa8ebe98544d7ffe8db5defd6ea07393ccb68640037a76a86ecc0f1021000"),
     "list_skills": (2942, 2959, 16587, 16632, "list_skills_tool",
         ('check_mcp_read_allowed', 'matching_skills_for_url', 'Invalid URL filter'),
         "8c2c13013bea379843ebd38104ba2d612f447e4ef196bc8ee8f6d9db766c5071"),
@@ -229,7 +229,7 @@ EXPECTED = {
         "dec52826157dcd252c2db04f67060a634d0f0c3beca8f5f09611b03cb64ac814"),
     "login_with_credential": (3045, 3095, 17002, 17261, "login_with_credential_tool",
         ('request_mcp_user_approval', 'submitted: true', 'Navigation timeout'),
-        "4c21cbb51b091a2737a88b91fa7442d84e378bda0e4ff591d2f19ab7c752c431"),
+        "f40cf98bbafddd22168a7907e023d12977f3cc367d5067dcebb68a6046646fe5"),
     "get_guest_screen": (2203, 2211, 9935, 10057, "control_unkernel_desktop",
         ('validate_mcp_view_visible', 'untrusted_visual_content', 'get_guest_screen takes no arguments'),
         "c2ac47ab868683c6319a5fe65f8fce3ecfcd11d422ff4b69ee1c70b38e8aab5c"),
@@ -501,6 +501,38 @@ class Operations(unittest.TestCase):
             self.assertIn(token, branch)
         for term in ("cuarentena", "modo exclusivo WebMCP", "tipos MIME", "64 accesos", "solo lectura"):
             self.assertIn(term, self.parts["open_artifact_preview"])
+
+    def test_application_limits_and_fallback_values(self):
+        def implementation(name):
+            _, _, first, last, *_ = EXPECTED[name]
+            return "\n".join(self.app.splitlines()[first - 1:last])
+
+        for name, field in (("create_container", "color"), ("migrate_tab_container", "target_color")):
+            with self.subTest(operation=name):
+                self.assertIn(field + '.value_or("#3b82f6"_string)', implementation(name))
+                self.assertIn(f'`{field}="#3b82f6"`', self.parts[name])
+        self.assertIn("target_name.value_or(target_id)", implementation("migrate_tab_container"))
+        rules = implementation("add_network_rule")
+        self.assertIn('existing.get_u64("tab_id"sv) == tab_id && existing.get_string("id"sv) == rule_id', rules)
+        self.assertRegex(rules, r"if \(m_mcp_network_intercept_rules.size\(\) >= 128 && !replaces_existing_rule\) \{\s*"
+                                r'on_complete\(mcp_error_result\("Maximum of 128 active network intercept rules reached"sv\)\);\s*return;')
+        self.assertIn("clamp(*status_code, static_cast<u64>(100), static_cast<u64>(599))", rules)
+        self.assertIn("body->bytes().size() > 2 * 1024 * 1024", rules)
+        for term in ("128 reglas activas", "mismo `tab_id` e `id`", "100 a 599", "2 MiB"):
+            self.assertIn(term, self.parts["add_network_rule"])
+        manifests = implementation("inspect_site_manifests")
+        self.assertIn('clamp(arguments.get_u64("max_bytes_per_manifest"sv).value_or(16384), 1024ULL, 65536ULL)', self.cpp)
+        self.assertIn("clamp(max_bytes_per_manifest, static_cast<size_t>(1024), static_cast<size_t>(65536))", manifests)
+        self.assertIn("Math.max(1024, Math.min(65536, Number(cfg.max_bytes || 16384)))", manifests)
+        self.assertIn("1 024–65 536 bytes", self.parts["inspect_site_manifests"])
+        first, last, *_ = EXPECTED["wait_for_download"]
+        dispatch = "\n".join(self.cpp.splitlines()[first - 1:last])
+        self.assertIn("!parsed_timeout.has_value() || *parsed_timeout < 100 || *parsed_timeout > 60000", dispatch)
+        self.assertIn("El despacho rechaza `timeout_ms` fuera", self.parts["wait_for_download"])
+        for term in ("!e.response_body_source_allowed", "!e.response_body_is_final_exposed",
+                     "e.top_level_document_id != active_top_level_document_id_for_mcp_view(tab_id)",
+                     "!mcp_network_response_may_be_captured(e.source_origin, view->url())"):
+            self.assertIn(term, implementation("capture_network_response"))
 
 
 if __name__ == "__main__":
