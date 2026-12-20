@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import unittest
@@ -20,15 +21,24 @@ class Services(unittest.TestCase):
             manifest = json.load(tree.extractfile(ROOT + "Deployment/sources.json"))
             self.assertEqual(set(manifest), {"codex-webhook", "ladybird-private-browser",
                              "ladybird-dot-forwarder", "ladybird-folio-bridge", "ladybird-private-mcp-gateway"})
+            preamble, *sections = re.split(r"(?m)^## (.+)\n", page)
+            headings = sections[::2]
+            self.assertCountEqual(headings, manifest.keys())
+            self.assertNotIn("| ", preamble)
+            by_service = dict(zip(headings, sections[1::2]))
             total = 0
             for service, files in manifest.items():
-                self.assertIn("## " + service + "\n", page)
+                rows = [line for line in by_service[service].splitlines() if line.strip()]
+                self.assertEqual(rows[:2], [
+                    "| Servicio | Destino relativo | Fuente verificada |", "| --- | --- | --- |"])
+                expected = []
                 for dest, (src, digest) in files.items():
                     with self.subTest(service=service, file=dest):
                         data = tree.extractfile(ROOT + src).read()
                         self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
                         row = f"| {service} | {chr(96)}{dest}{chr(96)} | [{src}]("
-                        self.assertIn(row + f"https://github.com/MauricioPerera/ladybird-agentic/blob/{REV}/{ROOT}{src})", page)
+                        expected.append(row + f"https://github.com/MauricioPerera/ladybird-agentic/blob/{REV}/{ROOT}{src}) |")
                         total += 1
+                self.assertCountEqual(rows[2:], expected, service)
             self.assertEqual(total, 269)
             self.assertEqual(total, sum(line.startswith("| ") and " | [" in line for line in page.splitlines()))

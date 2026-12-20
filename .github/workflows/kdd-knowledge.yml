@@ -14,11 +14,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - name: Fetch the browser, Dot and Hostinger source revisions
         run: |
           git fetch --no-tags --depth=4 https://github.com/MauricioPerera/ladybird-agentic.git \
             833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc \
             352147177a652172ce835a78b4c9c0ab4ce7ab1e
+          repo="$(mktemp -d "$RUNNER_TEMP/pioneros.XXXXXX")"
+          git -C "$repo" init --quiet
+          git -C "$repo" fetch --no-tags --depth=1 https://github.com/MauricioPerera/pioneros-ia.git \
+            04e39cddc91a8561c06c5094e38ae14946e94824
+          echo "KDD_PIONEROS=$repo" >> "$GITHUB_ENV"
+      - name: Check obligations before discovering contracts
+        run: python3 -B -m unittest knowledge/checks/test_inventory.py
       - uses: MauricioPerera/KDD/.github/actions/validate-contracts@efd4a04f24264d510b2cca09373e52e4abed0cb5
         with:
           kdd-ref: efd4a04f24264d510b2cca09373e52e4abed0cb5

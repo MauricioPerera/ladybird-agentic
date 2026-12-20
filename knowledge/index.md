@@ -18,8 +18,11 @@ El punto de partida es la pregunta que querés resolver. Cada enlace al código 
 ## Contratos KDD
 
 - [Catálogo y modos](./contracts/catalogo.md)
+- [Operaciones del navegador y del host](./contracts/nativo.md)
 - [Rutas de eventos](./contracts/eventos.md)
+- [Entrega, archivos y recuperación](./contracts/entrega.md)
 - [Archivos de servicio](./contracts/servicios.md)
 - [Integridad de las fuentes](./contracts/trazabilidad.md)
+- [Inventario independiente de obligaciones](./contracts/verificacion.md)
 
 El alcance de este mapa es la funcionalidad del fork Agentic y su integración privada. La documentación del motor de Ladybird se enlaza desde los nodos correspondientes. El conocimiento de una revisión no implica que esté desplegada en una cuenta concreta.
