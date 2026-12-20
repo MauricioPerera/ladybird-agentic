@@ -37,7 +37,7 @@ El [inventario](./contracts/verificacion.md) es una lista revisada independiente
 
 La comprobación ordinaria compara los objetos nativos enlazados contra `HEAD` y el contenido local de los archivos presentes. Normaliza CRLF solo al cotejar copias de trabajo. Admite un árbol disperso. No detecta en el árbol sin confirmar la ausencia de un archivo que podría estar sin materializar. El diff entre commits detecta su eliminación. Cada contrato conserva una huella independiente del texto de `Invariants` y las fichas de operaciones tienen controles de fuente y de integridad. Un cambio deliberado exige leer primero la implementación y decidir si cambió la obligación. Después de esa revisión se pueden actualizar las pruebas y sus sellos en el mismo cambio.
 
-El flujo manual **KDD Ladybird** comprueba el inventario antes de ejecutar la acción oficial con las pruebas activas. El comprobante detallado se genera con los comandos locales. El flujo se lanza a demanda. Los cambios en otras ramas no lo activan automáticamente.
+El flujo manual **KDD Ladybird** configura y comprueba Python 3.11 también en el paso inicial. Ejecuta el inventario antes de ejecutar la acción oficial con las pruebas activas. El comprobante detallado se genera con los comandos locales. El flujo se lanza a demanda. Los cambios en otras ramas no lo activan automáticamente.
 
 Las pruebas usan objetos Git, Node y SQLite en memoria o en archivos temporales. Ejecutan partes concretas de las variantes fijadas con entradas de prueba. No arrancan el navegador, acceden a una cuenta ni envían mensajes. Para verificar una instalación se requiere evidencia separada del despliegue, el receptor y la acción del agente. Consultá [la cadena de entrega](./architecture/whatsapp.md).
 

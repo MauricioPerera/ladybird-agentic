@@ -14,6 +14,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Set up Python for the independent inventory
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
@@ -29,7 +33,9 @@ jobs:
             04e39cddc91a8561c06c5094e38ae14946e94824
           echo "KDD_PIONEROS=$repo" >> "$GITHUB_ENV"
       - name: Check obligations before discovering contracts
-        run: python3 -B -m unittest knowledge/checks/test_inventory.py
+        run: |
+          python3 -c 'import sys; assert sys.version_info[:2] == (3, 11)'
+          python3 -B -m unittest knowledge/checks/test_inventory.py
       - uses: MauricioPerera/KDD/.github/actions/validate-contracts@efd4a04f24264d510b2cca09373e52e4abed0cb5
         with:
           kdd-ref: efd4a04f24264d510b2cca09373e52e4abed0cb5

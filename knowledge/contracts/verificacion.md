@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_inventory.py
-tests_sha256: 'a36cd22ff4c835aca0ad12f17c16c2a1e890c5040ddf4be59e28780fe92802f4'
+tests_sha256: '0fa8c94ea5feae3dbff401437d446867829bad6e1bc5d5ac4e8205a348f949e7'
 touch_only: ['knowledge/validacion.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']

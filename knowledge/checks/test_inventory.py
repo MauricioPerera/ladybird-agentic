@@ -92,6 +92,8 @@ REQUIRED_CASES = {
         "Operations.test_nested_declarations_and_documented_exceptions",
         "Operations.test_schemas_with_multiple_visibility_modes",
         "Operations.test_dispatch_fallbacks_and_completion",
+        "Operations.test_quarantine_blocks_reads",
+        "Operations.test_deferred_waits_and_preview_limits",
     ],
     "transfers": [
         "Transfers.test_schema_migrations_reopen_and_delete",
@@ -266,6 +268,12 @@ class Inventory(unittest.TestCase):
                      "--receipt", "git show origin/main:knowledge/index.md", "--compare"):
             self.assertIn(item, procedure)
         workflow = (ROOT / ".github/workflows/kdd-knowledge.yml").read_text(encoding="utf8")
+        setup = "uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+        self.assertEqual(workflow.count(setup), 1)
+        inventory = workflow.index(command.replace("python ", "python3 "))
+        previous = workflow[workflow.index(setup):inventory]
+        self.assertRegex(previous, r"(?m)^          python-version: '3\.11'$")
+        self.assertIn("assert sys.version_info[:2] == (3, 11)", previous)
         self.assertLess(workflow.index(command.replace("python ", "python3 ")),
                         workflow.index("uses: MauricioPerera/KDD/"))
         self.assertIn("run-test-commands: 'true'", workflow)

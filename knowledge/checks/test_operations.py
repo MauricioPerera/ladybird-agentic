@@ -55,16 +55,16 @@ EXPECTED = {
         "aba82a2032484bfe45755e22614b43a27c9e252dac45bb4093a26b893ba11822"),
     "get_accessibility_tree": (2375, 2381, 8459, 8495, "get_accessibility_tree",
         ('check_mcp_read_allowed', 'finish_mcp_tree_wait', 'Timed out waiting for accessibility tree'),
-        "bb7dea0ba8690ca83666f24e0333a5ff1d0d44eb73b7f914402b82c799e0a8b5"),
+        "33e82b93806d32015ef5971d7156c29c9f9bc20a13e619165a14a0c128bc3374"),
     "get_dom_tree": (2383, 2389, 8497, 8535, "get_dom_tree",
         ('check_mcp_read_allowed', 'scrub_mcp_tool_result', 'Timed out waiting for DOM tree'),
-        "52f490962d02907d3faf8a416db3a0c1557ca35e1a32c76157a8decf3e6968c0"),
+        "f66c5230ffbdab4f015d5d7fd7010cb3d075bb38ec63be8a439634f31902a460"),
     "get_page_source": (2391, 2397, 8537, 8571, "get_page_source",
         ('check_mcp_read_allowed', 'framed_source', 'mcp_vault_quarantine_message'),
-        "98621193ea1bc6f086f570eb90ed7155c0ed0a88087364cf91e4d3c0bb0040f5"),
+        "3fc0d531befdcd158942f95cfe4b22b1d34d016a51fed0fee9230eafe68237ba"),
     "find_elements": (2399, 2407, 8573, 8611, "find_elements",
         ('check_mcp_read_allowed', 'elements', 'Missing required parameters'),
-        "1a633fa9c1bc446e554c2ddf50a7d12012901ef129e3fc85f6535a2f1606bf9e"),
+        "ee2d88331af2ca05f092768b9d8f602d79b484fec1a25de38af79bc2e65c0b5f"),
     "click": (2420, 2443, 10174, 10368, "click_element",
         ('check_mcp_mutation_allowed', 'clicked', "click 'button' must"),
         "d3ff28462c5ae8d44c054f36f6ef954a5825bc068bb319dbeb073ec55997722e"),
@@ -73,10 +73,10 @@ EXPECTED = {
         "2bbe51c9aed71ef3813f33c7e34bd0ff6bce14e9356bdff5bcd9d135a9dbe9e5"),
     "get_page_snapshot": (2460, 2470, 10547, 10909, "get_page_snapshot",
         ('check_mcp_read_allowed', 'diff_baseline_reset', 'mcp_vault_quarantine_message'),
-        "32ac9122e0df036d771cf94724e87a05188abb0c49b239954df834bd3af80b46"),
+        "520a2142094245dbd36030ee261940f4b78ce9387ead2788d49ce8956c4f67f9"),
     "get_page_markdown": (2472, 2483, 11137, 11180, "get_page_markdown",
         ('check_mcp_read_allowed', 'mcp_page_markdown_js', 'mcp_vault_quarantine_message'),
-        "e0512c956a12d9b8aa541da6e63a3990e351f60226815fd9682a5fda335259e5"),
+        "4ff467e2eb43522549d3f6ecf1499776ca61e4ced0b3ad57f00c3c54dccfffd5"),
     "press_key": (2485, 2493, 11182, 11251, "press_key",
         ('check_mcp_mutation_allowed', 'pressed', 'Missing required parameters'),
         "844f0740218b3a74f0d4436bbd8dfde05135b12d64100cabae747381303f4da8"),
@@ -101,24 +101,24 @@ EXPECTED = {
     "select_option": (2607, 2616, 12091, 12142, "select_option",
         ('check_mcp_mutation_allowed', 'selected_index', 'No matching <option>'),
         "abf638301b183532897e0a994b640d92a604e723929bf937fe63bfb23f1e5d4c"),
-    "wait_for": (2618, 2625, 12253, 12283, "wait_for",
+    "wait_for": (2618, 2625, 12144, 12283, "wait_for",
         ('check_mcp_read_allowed', 'poll_mcp_condition_wait', 'Provide at least one'),
-        "94f7a2daacc89be09937f263a9a016c69492e9f9da317a515987fc1c8b6ddda9"),
+        "597f899c5dc0c169b763813241d1dd17e42d82143a2306066b7808697702f2c7"),
     "list_notifications": (2627, 2644, 12429, 12499, "list_notifications",
         ('is_mcp_notification_origin_allowed', 'remove_all_matching(matches)', 'mcp_vault_quarantine_message'),
         "9ae1a60baa0e503ceb133b10bc93a668ed826561257443cd8920fca0539c4c0a"),
     "wait_for_notification": (2646, 2679, 12501, 12542, "wait_for_notification",
         ('check_mcp_read_allowed', 'm_mcp_notification_waits', 'Timed out waiting for browser notification'),
-        "1f1814405e59ee913fc49f2a95b41a5c38972c6fc2754e65b039a35db9fc16cd"),
+        "929689a1fd06d672b16fffa26202529ac0d3e1be8fe9a8e932df0694e6b70db5"),
     "get_console_logs": (2681, 2689, 12544, 12586, "get_console_logs",
         ('check_mcp_read_allowed', 'logs', 'mcp_vault_quarantine_message'),
-        "205f9003756123d8c929487d2de6295970673f4ebd09baee9af7cba1cf5c581c"),
+        "d94ed7769d1fd3d1c628e93c71e0f72aecef6cf59514b8a7d21e8b8d6cb838dd"),
     "get_network_requests": (2691, 2700, 12588, 12650, "get_network_requests",
         ('check_mcp_read_allowed', 'entries->clear()', 'mcp_vault_quarantine_message'),
-        "231e5be5d561bcf3b425c04a31ac6fbe6a291fd1155e658531f559c7b2c4ca12"),
+        "19e78ffa40bc674dac2247c057fd37fe61a37bbd8f4228389cc92bf04114f496"),
     "capture_network_response": (2702, 2718, 12719, 12874, "capture_network_response",
         ('check_mcp_read_allowed', 'body_truncated', 'No matching finished'),
-        "b6260bc28e782f2a9c0ea65e5cea0b0a75f3cd495b7328effcf8d5c6e6f2604f"),
+        "0ea6f84e33e4922d9871cc70b32442ed25c32d41e14aa2850ea9eea8ecd259bf"),
     "add_network_rule": (2720, 2728, 12962, 13078, "add_network_rule",
         ('request_mcp_approval_on_view', 'rule_count', 'Tab document changed'),
         "2e52198bbab6ee4c0578da422d42d39a99c6eaeaac8bab831019e20578a541a8"),
@@ -178,7 +178,7 @@ EXPECTED = {
         "9054d86ac654d3722123c6e2d23c96d56973b85db1779a5505607263021c6d76"),
     "list_page_tools": (2898, 2905, 13790, 13827, "list_page_tools",
         ('check_mcp_read_allowed', 'ensure_webmcp_invocation_token', 'mcp_vault_quarantine_message'),
-        "7ce60e5a9ea2729df9c653f3c37e8d8fdaabdc12ac1aff41a4e89fa74872305f"),
+        "436f797810f526abcab365439851ed9ca174e26eb8b853c55b798a5224bbb948"),
     "call_page_tool": (2907, 2930, 14014, 14360, "call_page_tool",
         ('check_mcp_mutation_allowed', 'call_page_tool_impl', 'WebMCP document changed'),
         "db59a183c959473fa2d85271b70d34045e2ed76ff352cab8d9fa343618615a27"),
@@ -193,13 +193,13 @@ EXPECTED = {
         "2c7d2d7b7bf9d34ffb025111c3e8709ea2f750a14ce15d309f431d92e6a9063e"),
     "open_artifact_preview": (3266, 3274, 16147, 16281, "open_artifact_preview",
         ('check_mcp_artifact_source_container_allowed', 'preview_url', 'Artifact not found'),
-        "74cba18c523b36007bcca771ba2a22756149dd4c24043086ec83ec8e5517b5b4"),
+        "a398eaddbb2cadc7a233d1456444bfcb910f3b3299e179b0597efaabb732f700"),
     "list_downloads": (3182, 3209, 15426, 15473, "list_downloads",
         ('check_mcp_download_allowed', 'total_matching', 'must be one of'),
         "de99328336a4c354bb8e5bdc64d3ca4ab3dcdab4fe0c695e3aa56f560aeb8f3c"),
     "wait_for_download": (3211, 3249, 15475, 15584, "wait_for_download",
         ('check_mcp_download_allowed', 'download_status_is_terminal', 'Timed out waiting for download'),
-        "faa7dc48aa8debc2ec55464f4b3056bd4995c40023beabe1890dc4e34f237b41"),
+        "7eb4e778e85b837c05b74e13826887e3998ba24502574a89b4177a6cc712b06e"),
     "capture_download_artifact": (3251, 3264, 15586, 15732, "capture_download_artifact",
         ('check_mcp_download_allowed', 'artifact_count', 'exceeds 8 MiB'),
         "007c2b1e8c4dc60e67e83416766e9ce0f5c912bc68dd0762ed9483f6c44af20d"),
@@ -208,7 +208,7 @@ EXPECTED = {
         "0b318d0494eec2d2ab3957dabf10b6273a74ef4ec07deecf0b19329c20a74d56"),
     "inspect_site_manifests": (2932, 2940, 13829, 14012, "inspect_site_manifests",
         ('check_mcp_read_allowed', 'auto_trust_allowed', 'Unexpected manifest'),
-        "9716620c02eae2e2b1c9037cecf99f679f175fb7a188aed637da97bcacf20249"),
+        "bfa8035490bd9def11a145c4e62759c9fbc14fc947f4590148dd431d871562b6"),
     "list_skills": (2942, 2959, 16587, 16632, "list_skills_tool",
         ('check_mcp_read_allowed', 'matching_skills_for_url', 'Invalid URL filter'),
         "8c2c13013bea379843ebd38104ba2d612f447e4ef196bc8ee8f6d9db766c5071"),
@@ -458,6 +458,49 @@ class Operations(unittest.TestCase):
         for status, expected_error in (("passed", False), ("failed", True), ("cancelled", True)):
             self.assertEqual(status != rule[0][1], expected_error)
         self.assertIn('stored.set("status_code"sv, static_cast<u64>(200))', self.app)
+
+    def test_quarantine_blocks_reads(self):
+        methods = ("get_accessibility_tree get_dom_tree get_page_source find_elements get_page_snapshot "
+                   "get_page_markdown wait_for get_console_logs get_network_requests capture_network_response "
+                   "list_page_tools inspect_site_manifests").split()
+        for name in methods:
+            with self.subTest(name=name):
+                _, _, first, last, *_ = EXPECTED[name]
+                block = "\n".join(self.app.splitlines()[first - 1:last])
+                self.assertRegex(block, r"if \(is_view_mcp_secret_tainted\(tab_id\)\) \{\s*"
+                                        r"on_complete\(mcp_error_result\(mcp_vault_quarantine_message\)\);\s*return;")
+                self.assertIn("La cuarentena de secretos bloquea la operación.", self.parts[name])
+        self.assertIn("until navigation commits to a new document.", self.app)
+        self.assertIn("hasta confirmar la navegación a un documento nuevo", self.doc)
+
+    def test_deferred_waits_and_preview_limits(self):
+        for name, timeout in (("wait_for", "condition"), ("wait_for_download", "download"),
+                              ("wait_for_notification", "browser notification")):
+            with self.subTest(name=name):
+                _, _, first, last, *_ = EXPECTED[name]
+                block = "\n".join(self.app.splitlines()[first - 1:last])
+                self.assertIn("clamp(timeout_ms, 100u, 60000u)", block)
+                self.assertIn("100–60 000 ms", self.parts[name])
+                self.assertIn("Timed out waiting for " + timeout, block)
+                self.assertIn("Timed out waiting for " + timeout, self.parts[name])
+                if name == "wait_for":
+                    self.assertLess(block.index("if (satisfied)"), block.index("MonotonicTime::now() >="))
+                    self.assertIn("from_milliseconds(150)", block)
+                    self.assertIn("mcp_error_result(reason.value_or(", block)
+        preview = self.doc.split("\n## Tipos de vista previa\n", 1)[1].split("\n## ", 1)[0]
+        supported = self.app.split("static bool preview_base_mime_is_supported(", 1)[1].split("\n}", 1)[0]
+        types = re.findall(r'equals_ignoring_ascii_case\("([^"]+)"sv\)', supported)
+        self.assertEqual(len(types), 10)
+        self.assertEqual(re.findall(r"`([a-z]+/[\w+.-]+)`", preview), types)
+        _, _, first, last, *_ = EXPECTED["open_artifact_preview"]
+        branch = "\n".join(self.app.splitlines()[first - 1:last])
+        for token in ("webmcp-only mode", "policy.max_tabs", "is_mcp_artifact_quarantined(*found)",
+                      "check_mcp_artifact_source_container_allowed(*found)", "!preview_base_mime_is_supported(base_mime)",
+                      "resolved_container.is_error()", "m_mcp_preview_tokens.size() >= 64",
+                      "m_mcp_preview_tokens.remove(*oldest_key)", "set_mcp_access_mode(MCPAccessMode::ReadOnly)"):
+            self.assertIn(token, branch)
+        for term in ("cuarentena", "modo exclusivo WebMCP", "tipos MIME", "64 accesos", "solo lectura"):
+            self.assertIn(term, self.parts["open_artifact_preview"])
 
 
 if __name__ == "__main__":

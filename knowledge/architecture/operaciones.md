@@ -16,6 +16,14 @@ Elegí la operación por nombre. Cada ficha lleva al bloque que procesa sus argu
 - Una entrada MCP sin nombre válido falla antes del despacho. Dentro del despacho, el rechazo de parámetros y la denegación por modo WebMCP usan `isError` en el resultado de herramienta. Una llamada exitosa puede devolver una colección vacía. Véase la [construcción de la respuesta](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2146-L2221).
 - El acceso de cada ficha se suma a la sesión, el modo y los [permisos del navegador](./navegador.md). La política del [conector](./dot.md) puede restringir aún más la superficie. La condición marcada como límite es un caso concreto. Los ensayos locales del servidor usan el delegado de pruebas del proyecto. Los efectos en una pestaña real requieren comprobar también la aplicación.
 
+## Bloqueo de lectura al introducir secretos
+
+Una pestaña en cuarentena por uso de credenciales bloquea las operaciones de lectura y evaluación que comprueban esa condición. La advertencia del navegador indica que el bloqueo dura hasta confirmar la navegación a un documento nuevo. El envío de un formulario por sí solo no acredita esa transición. Ver [mensaje de la bóveda y rechazo de lectura](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L8457-L8473) y [ciclo de la credencial](./navegador.md#resultado-al-usar-una-credencial).
+
+## Tipos de vista previa
+
+`open_artifact_preview` compara el tipo base sin parámetros y sin distinguir mayúsculas ASCII. Admite `text/html`, `image/svg+xml`, `image/png`, `image/jpeg`, `image/webp`, `text/markdown`, `text/plain`, `application/json`, `text/csv` y `application/pdf`. Que el navegador conserve un archivo no garantiza que pueda abrirlo en esta vista. Ver [lista de tipos admitidos](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L15796-L15808) y [validación y apertura](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L16147-L16244).
+
 ## Entradas anidadas
 
 `save_flow` y `run_flow` comparten la [estructura del flujo](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L272-L421). La descripción del segundo contempla una ejecución en línea. `save_skill` publica la [estructura de una habilidad](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L1298-L1333). En los campos que siguen, `?` tiene el mismo significado en cada nivel.
@@ -137,23 +145,23 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 ### `get_accessibility_tree`
 
 - **Entradas** `tab_id entero`
-- **Acceso** Lectura sin cuarentena de secretos.
+- **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
 - **Efecto** Entrega el árbol de accesibilidad en JSON.
-- **Límite** Falla al agotarse la espera del árbol.
+- **Límite** Falla al agotarse la espera de 10 segundos del árbol.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2375-L2381) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L8459-L8495)
 
 ### `get_dom_tree`
 
 - **Entradas** `tab_id entero`
-- **Acceso** Lectura sin cuarentena de secretos.
+- **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
 - **Efecto** Entrega el árbol DOM y depura el resultado.
-- **Límite** Falla al agotarse la espera del DOM.
+- **Límite** Falla al agotarse la espera de 10 segundos del DOM.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2383-L2389) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L8497-L8535)
 
 ### `get_page_source`
 
 - **Entradas** `tab_id entero`
-- **Acceso** Lectura sin cuarentena de secretos.
+- **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
 - **Efecto** Devuelve el HTML junto a la versión delimitada y el contexto de seguridad.
 - **Límite** La cuarentena impide exponer la fuente.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2391-L2397) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L8537-L8571)
@@ -162,7 +170,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** `tab_id entero`, `selector texto`, `strategy? texto{css selector, xpath, link text, partial link text, tag name}="css selector"`
 - **Al omitir argumentos** `strategy="css selector"`.
-- **Acceso** Lectura sin cuarentena de secretos.
+- **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
 - **Efecto** Busca con la estrategia solicitada. Informa los elementos y sus identificadores disponibles.
 - **Límite** Falla sin pestaña o selector. Una lista vacía no es un fallo de acceso.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2399-L2407) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L8573-L8611)
@@ -189,7 +197,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** `tab_id entero`, `max_elements? entero(1..500)=150`, `include_text? bool`, `root_selector? texto`, `diff? bool`
 - **Al omitir argumentos** `max_elements=150`, `include_text=true`, `diff=false`.
-- **Acceso** Lectura sin cuarentena de secretos.
+- **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
 - **Efecto** Guarda una base por vista y raíz para las diferencias. Puede indicar diff_baseline_reset.
 - **Límite** La cuarentena bloquea la lectura. Una base incompatible obliga a empezar de nuevo.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2460-L2470) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L10547-L10909)
@@ -198,7 +206,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** `tab_id entero`, `root_selector? texto`, `main_content_only? bool`, `include_links? bool`, `include_images? bool`, `max_chars? entero(500..200000)=40000`
 - **Al omitir argumentos** `main_content_only=true`, `include_links=true`, `include_images=false`, `max_chars=40000`.
-- **Acceso** Lectura sin cuarentena de secretos.
+- **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
 - **Efecto** Convierte el contenido seleccionado a Markdown con las opciones de enlaces, imágenes y tamaño.
 - **Límite** La vista inaccesible o en cuarentena impide la extracción.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2472-L2483) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L11137-L11180)
@@ -274,10 +282,10 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** `tab_id entero`, `ref? texto`, `selector? texto`, `text? texto`, `timeout_ms? entero(100..60000)=10000`
 - **Al omitir argumentos** `timeout_ms=10000`.
-- **Acceso** Lectura sin cuarentena de secretos.
-- **Efecto** Registra la espera de una condición y comienza a comprobarla.
-- **Límite** Rechaza una solicitud sin referencia, selector ni texto.
-- [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2618-L2625) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12253-L12283)
+- **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
+- **Efecto** Comprueba la condición. Si se satisface devuelve `satisfied=true` y la URL. Mientras sigue pendiente programa una nueva comprobación tras 150 ms.
+- **Límite** Exige referencia, selector o texto. Limita la espera a 100–60 000 ms. Si la condición sigue sin cumplirse al comprobar el vencimiento devuelve error con el motivo o `Timed out waiting for condition`.
+- [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2618-L2625) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12144-L12283)
 
 ## Notificaciones, red y ejecución
 
@@ -296,14 +304,14 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Al omitir argumentos** `timeout_ms=10000`.
 - **Acceso** Comprueba pausa y, si hay pestaña, acceso de lectura y cuarentena.
 - **Efecto** Espera una notificación con los filtros solicitados.
-- **Límite** Rechaza un origen inválido o termina por tiempo agotado.
+- **Límite** Rechaza un origen inválido y limita la espera a 100–60 000 ms. Al vencer devuelve `Timed out waiting for browser notification`.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2646-L2679) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12501-L12542)
 
 ### `get_console_logs`
 
 - **Entradas** `tab_id entero`, `limit? entero(1..200)=100`, `clear? bool`
 - **Al omitir argumentos** `limit=100`, `clear=false`.
-- **Acceso** Lectura sin cuarentena de secretos.
+- **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
 - **Efecto** Devuelve las entradas de consola y su cantidad. Admite el vaciado solicitado.
 - **Límite** Deniega el acceso a la consola de una vista en cuarentena.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2681-L2689) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12544-L12586)
@@ -312,7 +320,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** `tab_id entero`, `limit? entero(1..200)=100`, `clear? bool`, `only_errors? bool`
 - **Al omitir argumentos** `limit=100`, `clear=false`, `only_errors=false`.
-- **Acceso** Lectura sin cuarentena de secretos.
+- **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
 - **Efecto** Devuelve metadatos de red. Con clear vacía el registro de la pestaña incluso si se filtró por errores.
 - **Límite** Rechaza una vista en cuarentena.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2691-L2700) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12588-L12650)
@@ -321,7 +329,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** `tab_id entero`, `request_id? entero`, `url_contains? texto`, `method? texto`, `label? texto`, `only_2xx? bool`
 - **Al omitir argumentos** `only_2xx=true`.
-- **Acceso** Lectura sin cuarentena de secretos.
+- **Acceso** Requiere permiso de lectura. La cuarentena de secretos bloquea la operación.
 - **Efecto** Convierte una respuesta terminada con cuerpo en memoria en un artefacto. Indica si el cuerpo estaba truncado.
 - **Límite** Falla sin respuesta compatible con los filtros.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2702-L2718) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L12719-L12874)
@@ -491,7 +499,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** `tab_id entero`, `include_declarative? bool=true`
 - **Al omitir argumentos** `include_declarative=true`.
-- **Acceso** Lectura WebMCP sin cuarentena en una vista permitida.
+- **Acceso** Requiere lectura WebMCP en una vista permitida. La cuarentena de secretos bloquea la operación.
 - **Efecto** Inspecciona herramientas de la página. Puede incluir las declarativas.
 - **Límite** La cuarentena impide la inspección.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2898-L2905) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L13790-L13827)
@@ -536,9 +544,9 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** `artifact_id texto`, `activate? bool`, `wait_for_load? bool`
 - **Al omitir argumentos** `activate=true`, `wait_for_load=true`.
-- **Acceso** Requiere cupo, acceso al origen, artefacto permitido y modo general.
-- **Efecto** Abre una pestaña con la vista previa local aislada y comunica la URL.
-- **Límite** Falla si falta el artefacto o no puede iniciarse el servicio local.
+- **Acceso** Comprueba pausa, modo general, cupo de pestañas y política de origen. Rechaza el modo exclusivo WebMCP, los artefactos en cuarentena y los tipos MIME sin vista previa.
+- **Efecto** Abre la vista previa local en una pestaña de solo lectura y devuelve su URL. Al llegar a 64 accesos temporales retira el más antiguo antes de registrar otro.
+- **Límite** Falla si falta el artefacto, no se puede resolver el contenedor de destino, iniciar el servicio local o abrir la pestaña. Los tipos admitidos se enumeran en la sección de vista previa.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L3266-L3274) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L16147-L16281)
 
 ### `list_downloads`
@@ -556,7 +564,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 - **Al omitir argumentos** `timeout_ms=30000`.
 - **Acceso** Comprueba el contenedor y el acceso a la descarga.
 - **Efecto** Devuelve una coincidencia terminal o queda esperando. Un estado terminal también puede ser de fallo.
-- **Límite** Falla por tiempo agotado o por ID inaccesible.
+- **Límite** Falla por ID inaccesible. Cuando debe esperar, limita el plazo a 100–60 000 ms y al vencer devuelve `Timed out waiting for download`.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L3211-L3249) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L15475-L15584)
 
 ### `capture_download_artifact`
@@ -581,7 +589,7 @@ El recorrido del historial compara otra vez el destino antes de solicitar el des
 
 - **Entradas** `tab_id entero`, `include_content? bool=true`, `max_bytes_per_manifest? entero=16384`
 - **Al omitir argumentos** `include_content=true`, `max_bytes_per_manifest=16384`.
-- **Acceso** Lectura sin cuarentena y origen HTTP o HTTPS válido.
+- **Acceso** Requiere lectura y origen HTTP o HTTPS válido. La cuarentena de secretos bloquea la operación.
 - **Efecto** Sondea manifiestos e indica los límites de confianza. El contenido requiere revisión manual.
 - **Límite** Falla con un origen incompatible o respuesta inesperada.
 - [Despacho](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibMCP/MCPServer.cpp#L2932-L2940) · [Implementación](https://github.com/MauricioPerera/ladybird-agentic/blob/833a4029421ba8dd8a7ff79f9ebfe68d6cacf1dc/Libraries/LibWebView/Application.cpp#L13829-L14012)
