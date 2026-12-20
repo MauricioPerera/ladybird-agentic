@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_routes.py
-tests_sha256: 'faf58db0389e46964588c08ed33421090c5578a8d8123cf85fbe3c4ed93fc596'
+tests_sha256: 'ce98332562da8771a2d1628f42f80d7411b66e866060bbcdc648eb294296b588'
 touch_only: ['knowledge/architecture/whatsapp.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib', 'Node 24']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']
@@ -31,6 +31,8 @@ observación → selección → sobre o publicador de medios → receptor
 ## Invariants
 
 La aceptación local precede a la publicación de la bandeja. La ruta de medios exige su propia selección. Un 2xx interno puede corresponder a un rechazo definitivo. Para acreditar aceptación hace falta el recibo de esa suscripción, generación y evento o su callback correlacionado. Un turno y sus efectos requieren evidencia del cliente.
+
+El [cotejo por mensaje](./seguimiento.md) conserva por separado las evidencias de origen, recepción, ejecución y efecto.
 
 ## Examples
 

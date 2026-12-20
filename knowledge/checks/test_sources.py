@@ -148,6 +148,43 @@ class Evidence(unittest.TestCase):
                 for first, last, name, n in ranges[repo][spec]:
                     self.assertTrue(1 <= first <= last <= length, (name, n, spec, length))
 
+    def test_reviewed_native_candidate(self):
+        """Check the candidate automatically, not just the historical reference."""
+        # Only the native implementation is expected at HEAD on this branch.
+        # The connector, Hostinger and Pioneros have independent Git trees.
+        paths = set()
+        for text in self.nodes.values():
+            for _, url in destinations(text):
+                if "://" not in url:
+                    continue
+                repo, kind, spec, _, _ = pinned_link(url)
+                if repo == "ladybird-agentic" and kind == "blob" and spec.startswith(NATIVE + ":"):
+                    path = spec.split(":", 1)[1]
+                    if not path.endswith((".md", ".rst")):
+                        paths.add(path)
+        self.assertTrue({"Libraries/LibMCP/MCPServer.cpp", "Libraries/LibWebView/Application.cpp",
+                         "Libraries/LibWebView/Automation/FlowStore.cpp"} <= paths)
+        # Tree comparison also sees removals, mode changes and symlinks. No
+        # ancestry assumption, so this works in the shallow Actions checkout.
+        changed = read_git(ROOT, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                           "--name-only", "-z", NATIVE, "HEAD", "--")
+        names = {os.fsdecode(p) for p in changed.split(b"\0") if p}
+        self.assertEqual(sorted(names & paths), [], "Review the changed native sources before advancing the baseline")
+        # An export or sparse checkout may omit sources. Compare every
+        # materialized source as well, including uncommitted editor changes.
+        available = []
+        for path in sorted(paths):
+            local = ROOT / path
+            self.assertFalse(local.is_symlink(), path)
+            if local.exists():
+                self.assertTrue(local.is_file() and local.resolve().is_relative_to(ROOT), path)
+                available.append(f"{NATIVE}:{path}")
+        for spec, kind, contents in batch("ladybird-agentic", available, contents=True):
+            self.assertEqual(kind, "blob")
+            path = spec.split(":", 1)[1]
+            self.assertEqual((ROOT / path).read_bytes().replace(b"\r\n", b"\n"),
+                             contents.replace(b"\r\n", b"\n"), path)
+
     def test_noncanonical_links_are_reported(self):
         prefix = f"https://github.com/MauricioPerera/ladybird-agentic/blob/{NATIVE}/"
         for url in (prefix + "a?plain=1", prefix.replace(NATIVE, "main") + "file",

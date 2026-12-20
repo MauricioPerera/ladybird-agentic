@@ -18,10 +18,97 @@ OBLIGATIONS = {
     "entrega": ("delivery", ["knowledge/architecture/dot.md", "knowledge/architecture/archivos.md", "knowledge/architecture/hostinger.md"]),
     "servicios": ("services", ["knowledge/data_models/servicios.md"]),
     "trazabilidad": ("sources", ["knowledge/index.md"]),
+    "seguimiento": ("tracking", ["knowledge/architecture/seguimiento.md"]),
+    "variantes": ("variants", ["knowledge/architecture/variantes.md"]),
+    "persistencia": ("persistence", ["knowledge/architecture/persistencia.md"]),
+    "identidad": ("identity", ["knowledge/architecture/identidad.md"]),
+    "operaciones": ("operations", ["knowledge/architecture/operaciones.md"]),
+    "transferencias": ("transfers", ["knowledge/architecture/transferencias.md"]),
     "verificacion": ("inventory", ["knowledge/validacion.md"]),
 }
+# Only change after comparing the normative text with source evidence.
+INVARIANTS = {
+    "catalogo": "8bd68f35f238d3c542913a82951e3bc9be7beb38cda57e8e25c8bd6c21159b7a",
+    "entrega": "306e97d52e6f1153d11febe71544656d75c518042b2604a3ddbabb82668f63cf",
+    "eventos": "e1b2de092c6205f653be73e0125f20bfb8d5a3db73fac69082786209db0735a6",
+    "identidad": "985f97f957e9de6383d5b89fda591986c1261db4d09adc2b7bb6362887fb4c14",
+    "nativo": "9e450d15adf6c2c6d86d90f0e995a93b0605b43703d48ac9ad3cb5b4ab856596",
+    "operaciones": "ded3f3617108c1ab4e8aa58609aa1a2a426642807de4e002915db71dc1bb8774",
+    "persistencia": "732a13684d5e3e2b5f76dda636abd6c07cec285ce9f6f780f7f7070864b9f5f5",
+    "seguimiento": "cc3c500195644985f226d6ea55325e09629a4319b42d0b8ed5c262a259e50f12",
+    "servicios": "9cd740e38d6143042db8c2d32eca5380752872076e4413247ec17595ace40e39",
+    "transferencias": "9a34951efe7f2413e8e40e900755c71f32e0818e04d97e673f8cc7044c3e06ff",
+    "trazabilidad": "f4133b4a0921965b1921b0a0d6d4e7381fb072a264e6998dd47ddccd06c97315",
+    "variantes": "7170da12a89953a2b41ad2726312675df800ed9bd417f0d537f70af86d97a472",
+    "verificacion": "eef5db8929e082716beb73c6e9b1e11e920d734eee4da0be3d3f99ac6eb4fd7e",
+}
 REQUIRED_CASES = {
+    "tracking": [
+        "Tracking.test_grouped_turn_and_effects_are_per_event",
+        "Tracking.test_wrong_profile_recipient_generation_and_event_do_not_join",
+        "Tracking.test_registration_local_ack_stops_and_proved_omissions",
+        "Tracking.test_scope_and_bridge_read_are_independent",
+        "Tracking.test_unavailable_attachment_and_client_turn_do_not_prove_other_stages",
+        "Tracking.test_retries_duplicates_and_a_new_message_with_the_same_file",
+        "Tracking.test_shared_channel_and_capture_route_do_not_cross",
+        "Tracking.test_revision_window_and_permission_at_attempt_are_independent",
+        "Tracking.test_incomplete_or_incompatible_evidence_never_supplies_a_missing_key",
+        "Tracking.test_original_event_identifiers",
+        "Tracking.test_original_attachment_keeps_one_job_per_selection_and_model",
+        "Tracking.test_original_renewal_generation_and_secret_rotation",
+        "Tracking.test_original_attempt_budget_and_revocation_survive_reopen",
+        "Tracking.test_original_generation_change_suspends_old_queue_across_reopen",
+    ],
+    "variants": [
+        "Variants.test_revision_sources_and_hostinger_package",
+        "Variants.test_method_inventory_and_negotiation",
+        "Variants.test_private_notification_and_json_rpc_errors",
+        "Variants.test_roles_and_dispatch_authorization",
+        "Variants.test_resource_subscriptions_and_delivery",
+        "Variants.test_session_close_and_revocation",
+        "Variants.test_human_http_and_native_input",
+        "Variants.test_tool_surface_and_changed_results",
+        "Variants.test_original_regressions_and_documented_evidence",
+    ],
+    "persistence": [
+        "Persistence.test_indexeddb_reopen_rollback_and_key_cleanup",
+        "Persistence.test_cookie_migrations_partition_expiry_and_reopen",
+        "Persistence.test_memory_sql_and_documented_evidence",
+    ],
+    "identity": [
+        "Identity.test_reference_and_installed_identity_wiring",
+        "Identity.test_registration_enrollment_expiry_and_relink",
+        "Identity.test_authenticator_counter_and_cooldown_boundaries",
+        "Identity.test_oauth_rotation_revocation_and_resource_lifetime",
+        "Identity.test_human_session_cookie_expiry_logout_and_authority",
+        "Identity.test_session_events_notify_logout_and_deadline",
+        "Identity.test_operation_credential_dispatch_and_original_result",
+        "Identity.test_operation_recipient_and_single_dispatch",
+        "Identity.test_decision_matches_live_document_actor_and_deadline",
+    ],
+    "operations": [
+        "Operations.test_every_schema_and_required_parameter",
+        "Operations.test_permissions_effects_and_limits",
+        "Operations.test_nested_declarations_and_documented_exceptions",
+        "Operations.test_schemas_with_multiple_visibility_modes",
+        "Operations.test_dispatch_fallbacks_and_completion",
+        "Operations.test_quarantine_blocks_reads",
+        "Operations.test_deferred_waits_and_preview_limits",
+        "Operations.test_application_limits_and_fallback_values",
+        "Operations.test_tab_capacity_and_buffer_scope",
+        "Operations.test_object_input_compatibility_and_flow_selection",
+        "Operations.test_secret_mark_precedes_field_or_form_error",
+        "Operations.test_last_snapshot_is_per_tab_not_per_selector",
+        "Operations.test_input_routes_and_egress",
+        "Operations.test_eval_completion_and_timeout",
+    ],
+    "transfers": [
+        "Transfers.test_schema_migrations_reopen_and_delete",
+        "Transfers.test_source_invariants",
+        "Transfers.test_evidence_links_and_coverage",
+    ],
     "catalog": [
+        "Catalog.test_reviewed_descriptions",
         "Catalog.test_visibility_and_dispatch",
         "Catalog.test_candidate_and_working_tree",
         "Catalog.test_documented_count_and_sections",
@@ -49,6 +136,8 @@ REQUIRED_CASES = {
         "Inventory.test_contracts_and_nodes",
         "Inventory.test_approved_scope_and_oracles",
         "Inventory.test_verification_path",
+        "Inventory.test_project_revisions",
+        "Inventory.test_reviewed_invariants",
     ],
     "native": [
         "NativeArchitecture.test_initialize_negotiates_version_and_reuses_the_server_session_id",
@@ -88,6 +177,7 @@ REQUIRED_CASES = {
         "Services.test_manifest_and_documented_variants",
     ],
     "sources": [
+        "Evidence.test_reviewed_native_candidate",
         "Evidence.test_index_and_local_targets",
         "Evidence.test_pinned_objects_and_ranges",
         "Evidence.test_noncanonical_links_are_reported",
@@ -130,6 +220,23 @@ def inspect_receipt(path):
         print(f"{name}: {len(expected)} verified cases")
 
 
+def check_revisions(mode):
+    """Check project commits before discovery. The composite action fetches and verifies its KDD checkout."""
+    from knowledge.checks.test_sources import REPOS, batch
+
+    checked = set()
+    for name, (directory, pins) in REPOS.items():
+        if mode == "projects" and name == "KDD":
+            continue
+        if not directory.is_dir():
+            raise ValueError(f"Missing Git directory for {name}. Expected {', '.join(sorted(pins))}")
+        for spec, kind, _ in batch(name, sorted(pins)):
+            if kind != "commit":
+                raise ValueError(f"{name} expected commit {spec}, got {kind}")
+            checked.add((name, spec))
+    return checked
+
+
 class Inventory(unittest.TestCase):
     def test_contracts_and_nodes(self):
         contracts = {f"contracts/{key}.md" for key in OBLIGATIONS}
@@ -150,7 +257,7 @@ class Inventory(unittest.TestCase):
                 command = f"python -m unittest {oracle}"
                 digest = hashlib.sha256((ROOT / oracle).read_text(encoding="utf8").encode("utf8")).hexdigest()
                 deps = ["Git", "Python 3.11", "stdlib"]
-                if module in {"native", "routes"}:
+                if module in {"native", "routes", "identity", "tracking"}:
                     deps.append("Node 24")
                 fields = {
                     "task": f"ladybird_{module}",
@@ -169,6 +276,32 @@ class Inventory(unittest.TestCase):
                 self.assertIn(f"\n`{command}`\n", body)
                 self.assertCountEqual(case_ids(f"knowledge.checks.test_{module}", ROOT / oracle), required(module))
 
+    def test_reviewed_invariants(self):
+        self.assertEqual(set(INVARIANTS), set(OBLIGATIONS))
+        for name, expected in INVARIANTS.items():
+            with self.subTest(contract=name):
+                doc = (KNOWLEDGE / "contracts" / f"{name}.md").read_text(encoding="utf8")
+                sections = re.findall(r"(?ms)^## Invariants\n(.*?)(?=^## |\Z)", doc)
+                self.assertEqual(len(sections), 1, name)
+                digest = hashlib.sha256(sections[0].strip().encode("utf8")).hexdigest()
+                self.assertEqual(digest, expected, f"Review normative changes to {name} against its source")
+
+    def test_project_revisions(self):
+        from knowledge.checks.test_sources import NATIVE, PRIVATE, VARIANTS, SERVICES, COMPOSE, PIONEROS, KDD
+
+        projects = check_revisions("projects")
+        expected = {("ladybird-agentic", ref) for ref in (NATIVE, PRIVATE, VARIANTS, SERVICES, COMPOSE)}
+        self.assertEqual(projects, expected | {("pioneros-ia", PIONEROS)})
+        workflow = (ROOT / ".github/workflows/kdd-knowledge.yml").read_text(encoding="utf8")
+        commands = (KNOWLEDGE / "validacion.md").read_text(encoding="utf8")
+        setup = workflow.split("Check obligations before discovering contracts", 1)[0]
+        for _, pin in projects:
+            self.assertIn(pin, setup)
+            self.assertIn(pin, commands)
+        self.assertIn("uses: MauricioPerera/KDD/.github/actions/validate-contracts@" + KDD, workflow)
+        self.assertIn("kdd-ref: " + KDD, workflow)
+        self.assertIn("git -C ../KDD-validator checkout --detach " + KDD, commands)
+
     def test_verification_path(self):
         procedure = (KNOWLEDGE / "validacion.md").read_text(encoding="utf8")
         command = "python -B -m unittest knowledge/checks/test_inventory.py"
@@ -176,12 +309,27 @@ class Inventory(unittest.TestCase):
                      "--receipt", "git show origin/main:knowledge/index.md", "--compare"):
             self.assertIn(item, procedure)
         workflow = (ROOT / ".github/workflows/kdd-knowledge.yml").read_text(encoding="utf8")
+        setup = "uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+        self.assertEqual(workflow.count(setup), 1)
+        inventory = workflow.index(command.replace("python ", "python3 "))
+        previous = workflow[workflow.index(setup):inventory]
+        self.assertIn("python3 -B -m knowledge.checks.test_inventory --preflight projects", previous)
+        self.assertLess(procedure.index("python -B -m knowledge.checks.test_inventory --preflight all"), procedure.index(command))
+        self.assertRegex(previous, r"(?m)^          python-version: '3\.11'$")
+        self.assertIn("assert sys.version_info[:2] == (3, 11)", previous)
         self.assertLess(workflow.index(command.replace("python ", "python3 ")),
                         workflow.index("uses: MauricioPerera/KDD/"))
         self.assertIn("run-test-commands: 'true'", workflow)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Verify the effective KDD case IDs.")
-    parser.add_argument("--receipt", required=True, type=Path)
-    inspect_receipt(parser.parse_args().receipt)
+    parser = argparse.ArgumentParser(description="Verify pinned commits or effective KDD case IDs.")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--receipt", type=Path)
+    action.add_argument("--preflight", choices=("projects", "all"))
+    args = parser.parse_args()
+    if args.preflight:
+        for name, ref in sorted(check_revisions(args.preflight)):
+            print(name, ref)
+    else:
+        inspect_receipt(args.receipt)

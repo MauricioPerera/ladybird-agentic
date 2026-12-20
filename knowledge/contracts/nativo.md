@@ -48,7 +48,7 @@ Documentá únicamente las rutas y los estados comprobados. Conservá el comport
 
 Compara afirmaciones y rangos de código de las operaciones descritas en este contrato. Examina filtros, transporte HTTP y SSE, negociación de protocolo, uso de credenciales, migración, borrado, validación de aplicaciones y ciclo de automatizaciones. También ejecuta los casos JavaScript de aprobación de WebMCP en Node con un contexto de prueba. La interfaz nativa, el servidor del usuario y la publicación real en GitHub quedan fuera de esa ejecución. Las condiciones de exposición se cotejan también en el [contrato del catálogo](./catalogo.md).
 
-Los enlaces al motor de descargas, la segmentación, la persistencia de cuentas y la grabación multimedia son puntos de entrada. Este contrato no reproduce esos ciclos ni ejecuta las pruebas compiladas de esas bibliotecas. Para verificar cambios en ellos usá las pruebas nativas citadas en cada nodo.
+Los ciclos de almacenamiento, apertura y limpieza se detallan en [persistencia](./persistencia.md). El motor de descargas, la segmentación y la grabación tienen su [propio contrato](./transferencias.md). La prueba de este módulo no ejecuta las pruebas compiladas de esas bibliotecas.
 
 ## Constraints
 

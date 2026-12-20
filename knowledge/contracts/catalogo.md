@@ -14,7 +14,7 @@ budget:
   cyclomatic_max: 1
   nesting_max: 1
 tests: knowledge/checks/test_catalog.py
-tests_sha256: 'a9ce81ac5610e9fc3d46848f624b416c4abb2696e34db19ec60e9f8b61b8c8e3'
+tests_sha256: '40957a6e46ccb0cb89075632708ac69282115fbdc1445c0917864d9aabb10437'
 touch_only: ['knowledge/architecture/catalogo.md']
 deps_allowed: ['Git', 'Python 3.11', 'stdlib']
 forbids: ['runtime-changes', 'credentials', 'network-in-tests']
@@ -45,7 +45,7 @@ Documentá únicamente las rutas y los estados comprobados. Conservá el comport
 
 `python -m unittest knowledge/checks/test_catalog.py`
 
-La prueba extrae el filtro del C++ fijado y compara nombres, grupos y ubicación de cada esquema y método. Contrasta las funciones de `HEAD` y del árbol de trabajo por separado. La prueba de los esquemas individuales verifica el nombre, la sección, el símbolo enlazado y su presencia en el despachador o en la ruta del huésped. No invoca cada herramienta ni prueba el resultado de cada argumento. Para acreditar la ejecución nativa hace falta una prueba del binario.
+La prueba extrae el filtro del C++ fijado y compara nombres, grupos y ubicación de cada esquema y método. Contrasta las funciones de `HEAD` y del árbol de trabajo por separado. La prueba de los esquemas individuales verifica el nombre, la sección, el símbolo enlazado y su presencia en el despachador o en la ruta del huésped. No invoca cada herramienta ni prueba el resultado de cada argumento. Para acreditar la ejecución nativa hace falta una prueba del binario. Para los parámetros y efectos, consultá el [contrato de operaciones](./operaciones.md) y su comprobación desde el constructor nativo.
 
 ## Constraints
 
